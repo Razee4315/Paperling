@@ -34,7 +34,11 @@ const commands: [BindingId, string][] = [
 ];
 const KEY_NAMES: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓" };
 function label(id: BindingId, mac: boolean) {
-  const b: Binding = BINDINGS[id];
+  // WEB-22: some commands ship unbound (null) by default. Every command
+  // listed here must have a default key, so fail the build instead of
+  // printing an empty row if one ever loses it.
+  const b: Binding | null = BINDINGS[id];
+  if (!b) throw new Error(`Shortcut "${id}" has no default binding`);
   return [
     b.mod ? (mac ? "Cmd" : "Ctrl") : b.ctrl ? "Ctrl" : "",
     b.alt ? "Alt" : "",
