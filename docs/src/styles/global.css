@@ -11,13 +11,22 @@
   --display: "Manrope Variable", "Inter Variable", Arial, sans-serif;
   --sans: "Inter Variable", Arial, sans-serif;
   --mono: "JetBrains Mono", monospace;
+  /* WEB-19: one scale for the chrome. The nav, section rhythm and gutters
+     used to be fixed desktop numbers (82px nav, 100px sections, 96px
+     gutters) that made every screen feel zoomed in; they now shrink
+     smoothly with the viewport instead of jumping at breakpoints. */
+  --nav-h: 64px;
+  --section-y: clamp(56px, 7vw, 92px);
+  --gutter: clamp(20px, 5vw, 64px);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
 }
 * {
   box-sizing: border-box;
 }
 html {
   scroll-behavior: smooth;
-  scroll-padding-top: 100px;
+  scroll-padding-top: calc(var(--nav-h) + 20px);
 }
 body {
   margin: 0;
@@ -49,13 +58,13 @@ h2 {
   font-family: var(--display);
 }
 h1 {
-  font-size: clamp(3.6rem, 7.3vw, 7.5rem);
+  font-size: clamp(2.5rem, 5.4vw, 4.75rem);
 }
 h2 {
-  font-size: clamp(2.7rem, 4.7vw, 5rem);
+  font-size: clamp(2rem, 3.4vw, 3.25rem);
 }
 h3 {
-  font-size: 1.35rem;
+  font-size: 1.25rem;
   letter-spacing: -0.035em;
 }
 p {
@@ -96,46 +105,85 @@ main:focus {
   outline: none;
 }
 .wrap {
-  width: min(1220px, calc(100% - 96px));
+  width: min(1160px, calc(100% - 2 * var(--gutter)));
   margin-inline: auto;
 }
 .section {
-  padding-block: 100px;
+  padding-block: var(--section-y);
 }
+/* WEB-21: the underline redraws from the left on hover, like a pen stroke,
+   instead of just changing colour. It stays visible at rest so links read
+   as links. */
 .text-link {
   display: inline-flex;
-  gap: 22px;
+  gap: 10px;
   align-items: center;
-  border-bottom: 1px solid currentColor;
-  padding-bottom: 5px;
+  padding-bottom: 4px;
   font-size: 14px;
   font-weight: 550;
+  background: linear-gradient(currentColor, currentColor) no-repeat 0 100% /
+    100% 1px;
+  transition: color 0.2s;
 }
 .text-link:hover {
   color: var(--clay);
+  animation: underline-redraw 0.55s var(--ease-out);
+}
+@keyframes underline-redraw {
+  0% {
+    background-position: 100% 100%;
+    background-size: 100% 1px;
+  }
+  45% {
+    background-position: 100% 100%;
+    background-size: 0 1px;
+  }
+  46% {
+    background-position: 0 100%;
+    background-size: 0 1px;
+  }
 }
 .button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 25px;
-  padding: 17px 25px;
+  gap: 12px;
+  padding: 13px 20px;
   background: var(--green);
   border: 1px solid var(--green);
-  border-radius: 5px;
+  border-radius: 6px;
   color: #fffdf5;
   font-size: 14px;
   font-weight: 550;
   line-height: 1.4;
   transition:
     background 0.2s,
-    transform 0.2s,
-    box-shadow 0.2s;
+    transform 0.25s var(--ease-spring),
+    box-shadow 0.25s;
 }
 .button:hover {
   background: #173c28;
   transform: translateY(-2px);
-  box-shadow: 0 5px 0 #203d2518;
+  box-shadow: 0 8px 18px -10px #12331e80;
+}
+.button:active {
+  transform: translateY(0) scale(0.98);
+}
+/* The download arrow gives a small hop, hinting at what the button does. */
+.button > span[aria-hidden="true"] {
+  display: inline-block;
+  transition: transform 0.3s var(--ease-spring);
+}
+.button:hover > span[aria-hidden="true"] {
+  animation: arrow-hop 0.6s var(--ease-out);
+}
+@keyframes arrow-hop {
+  40% {
+    transform: translateY(3px);
+  }
+  70% {
+    transform: translateY(-1px);
+  }
 }
 .button.secondary {
   background: transparent;
@@ -146,16 +194,16 @@ main:focus {
   background: var(--sage);
 }
 .button.small {
-  font-size: 12px;
-  padding: 12px 17px;
-  gap: 16px;
+  font-size: 13px;
+  padding: 8px 14px;
+  gap: 8px;
 }
 .actions {
   display: flex;
-  gap: 25px;
+  gap: 20px;
   flex-wrap: wrap;
   align-items: center;
-  margin-top: 30px;
+  margin-top: 26px;
 }
 .fine {
   font: 11px/1.8 var(--mono);
@@ -177,38 +225,117 @@ main:focus {
   position: sticky;
   top: 0;
   z-index: 20;
-  background: #f5f2e9f5;
-  border-bottom: 1px solid var(--line);
-  backdrop-filter: blur(12px);
+  background: #f5f2e9e0;
+  border-bottom: 1px solid transparent;
+  backdrop-filter: blur(14px) saturate(1.2);
+  transition:
+    border-color 0.3s,
+    box-shadow 0.3s,
+    background 0.3s;
+}
+/* WEB-21: at the top of the page the bar melts into the paper; once the
+   page moves it gains a hairline and a soft shadow so it reads as a layer. */
+.site-header.is-scrolled {
+  background: #f5f2e9f2;
+  border-bottom-color: var(--line);
+  box-shadow: 0 8px 24px -18px #12331e55;
+}
+/* A thin reading-progress line along the bar's bottom edge, driven by the
+   scroll position itself (no JS; browsers without scroll timelines skip it). */
+.scroll-progress {
+  display: none;
+}
+@supports (animation-timeline: scroll()) {
+  .scroll-progress {
+    display: block;
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 2px;
+    background: linear-gradient(90deg, var(--green), var(--clay));
+    transform-origin: left;
+    transform: scaleX(0);
+    animation: progress-grow linear both;
+    animation-timeline: scroll(root);
+    pointer-events: none;
+  }
+}
+@keyframes progress-grow {
+  to {
+    transform: scaleX(1);
+  }
 }
 .nav-inner {
-  height: 82px;
+  height: var(--nav-h);
   display: flex;
   align-items: center;
-  gap: 30px;
+  gap: 24px;
 }
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   font-weight: 650;
-  font-size: 22px;
-  letter-spacing: -1px;
+  font-size: 19px;
+  letter-spacing: -0.04em;
+}
+.brand img {
+  width: 26px;
+  height: 26px;
+  transition: transform 0.5s var(--ease-spring);
+}
+.brand:hover img {
+  transform: rotate(-12deg) scale(1.08);
 }
 .brand-dot {
-  font: 13px var(--sans);
+  font: 11px var(--sans);
   color: var(--clay);
   align-self: flex-start;
-  margin-top: 5px;
-  margin-left: -4px;
+  margin-top: 4px;
+  margin-left: -3px;
+  transition: transform 0.6s var(--ease-out);
+}
+.brand:hover .brand-dot {
+  transform: rotate(180deg);
 }
 .desktop-nav {
   display: flex;
-  gap: 30px;
+  gap: 4px;
   margin-inline: auto;
-  font-size: 13px;
+  font-size: 14px;
+}
+.desktop-nav a {
+  position: relative;
+  padding: 6px 12px;
+  border-radius: 6px;
+  color: var(--muted);
+  transition:
+    color 0.2s,
+    background 0.2s;
+}
+/* The active page gets a short ink stroke that grows from the centre;
+   hovering previews the same stroke. */
+.desktop-nav a::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 2px;
+  height: 1.5px;
+  border-radius: 2px;
+  background: currentColor;
+  transform: scaleX(0);
+  transition: transform 0.35s var(--ease-out);
 }
 .desktop-nav a:hover,
+.desktop-nav a[aria-current] {
+  color: var(--ink);
+}
+.desktop-nav a:hover::after,
+.desktop-nav a[aria-current]::after {
+  transform: scaleX(1);
+}
 .desktop-nav a[aria-current] {
   color: var(--clay);
 }
@@ -219,17 +346,17 @@ main:focus {
   display: flex;
   align-items: end;
   justify-content: space-between;
-  gap: 30px;
-  margin-bottom: 38px;
+  gap: 24px;
+  margin-bottom: clamp(24px, 3vw, 36px);
 }
 .section-heading > p {
-  max-width: 330px;
+  max-width: 320px;
   font-size: 14px;
 }
 .screenshot-frame {
   background: var(--green);
-  padding: 16px;
-  border-radius: 9px;
+  padding: clamp(6px, 1.1vw, 12px);
+  border-radius: clamp(6px, 0.8vw, 10px);
   box-shadow: 0 28px 65px -42px #12331e99;
 }
 .screenshot-frame img {
@@ -290,74 +417,90 @@ main:focus {
 }
 .feature-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 20px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(12px, 1.6vw, 18px);
 }
+/* WEB-21: a soft light follows the pointer across the card (--mx/--my are
+   set by motion.ts on fine pointers); everyone else gets the plain lift. */
 .feature-card {
-  padding: 30px;
-  background: var(--surface);
+  padding: clamp(20px, 2.2vw, 26px);
+  background:
+    radial-gradient(
+      320px circle at var(--mx, 50%) var(--my, -40%),
+      #f0cf8340,
+      transparent 70%
+    ),
+    var(--surface);
   border: 1px solid #bec8b6;
   position: relative;
-  border-radius: 5px;
+  border-radius: 10px;
   transition:
-    transform 0.3s,
-    box-shadow 0.3s;
+    transform 0.4s var(--ease-spring),
+    box-shadow 0.4s,
+    border-color 0.3s;
 }
 .feature-card:hover {
-  transform: translateY(-5px);
-  box-shadow: 0 12px 25px -15px #294e3c40;
+  transform: translateY(-4px);
+  border-color: #9fb096;
+  box-shadow: 0 18px 32px -22px #294e3c66;
 }
 .feature-card h3 {
-  font: 34px var(--display);
+  font: 22px var(--display);
   letter-spacing: -0.03em;
-  margin-top: 24px;
-  line-height: 1.1;
+  margin-top: 16px;
+  line-height: 1.15;
 }
 .feature-card p {
-  font-size: 13px;
-  line-height: 1.8;
-  margin-top: 13px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  margin-top: 10px;
 }
 .card-arrow {
   position: absolute;
-  right: 25px;
-  top: 24px;
-  font-size: 24px;
+  right: 20px;
+  top: 18px;
+  font-size: 18px;
+  transition: transform 0.35s var(--ease-spring);
+}
+.feature-card:hover .card-arrow {
+  transform: translate(3px, -3px);
+  color: var(--clay);
 }
 .feature-art {
-  height: 150px;
+  height: 112px;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin: 20px 0 28px;
+  margin: 8px 0 12px;
   position: relative;
 }
 .feature-art img {
-  width: 150px;
-  height: 150px;
+  width: 112px;
+  height: 112px;
   object-fit: contain;
-  transition: transform 0.3s;
+  transition: transform 0.45s var(--ease-spring);
 }
 .feature-card:hover .feature-art img {
-  transform: rotate(-6deg) scale(1.05);
+  transform: rotate(-6deg) scale(1.08) translateY(-4px);
 }
 .toolkit-title {
-  font: 650 24px var(--display);
+  font: 650 21px var(--display);
   letter-spacing: -0.03em;
-  margin: 70px 0 26px;
+  margin: clamp(40px, 5vw, 56px) 0 20px;
+  text-align: center;
 }
 .story-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
   align-items: center;
-  gap: 90px;
+  gap: clamp(40px, 6vw, 80px);
 }
 .story-copy p {
-  margin-top: 25px;
-  max-width: 475px;
+  margin-top: 20px;
+  max-width: 460px;
 }
 .story-copy .text-link {
-  margin-top: 28px;
+  margin-top: 24px;
 }
 .compare-section {
   border-block: 1px solid var(--line);
@@ -365,7 +508,7 @@ main:focus {
 .faq-section {
   display: grid;
   grid-template-columns: 0.85fr 1.15fr;
-  gap: 90px;
+  gap: clamp(40px, 6vw, 80px);
 }
 .faq-list details {
   border-bottom: 1px solid var(--line);
@@ -377,9 +520,10 @@ main:focus {
   gap: 20px;
   align-items: center;
   cursor: pointer;
-  padding: 22px 0;
+  padding: 18px 0;
   font-size: 15px;
   font-weight: 500;
+  transition: color 0.2s;
 }
 .faq-list summary::-webkit-details-marker {
   display: none;
@@ -424,7 +568,7 @@ main:focus {
 }
 .cta-section {
   text-align: center;
-  padding: 85px 0 95px;
+  padding: clamp(60px, 7vw, 88px) 0;
   background: var(--green);
   color: var(--paper);
   position: relative;
@@ -443,14 +587,14 @@ main:focus {
   background: var(--gold);
   border-color: var(--gold);
   color: var(--ink);
-  margin-top: 30px;
+  margin-top: 26px;
 }
 .cta-section .button:hover {
   background: #f7dea6;
 }
 .cta-spark {
   position: absolute;
-  font: 170px var(--display);
+  font: 130px var(--display);
   color: #aac09a;
   opacity: 0.3;
   left: 7%;
@@ -462,13 +606,13 @@ main:focus {
   right: 7%;
   top: auto;
   bottom: 5%;
-  font-size: 100px;
+  font-size: 80px;
 }
 .cta-mascot {
   position: absolute;
   right: 9%;
   top: 12%;
-  width: 170px;
+  width: 130px;
   height: auto;
   transform: rotate(8deg);
 }
@@ -507,14 +651,14 @@ main:focus {
 }
 .lost-mascot {
   display: block;
-  width: 170px;
+  width: 140px;
   height: auto;
   margin-bottom: 18px;
 }
 .page-heading.has-art {
   position: relative;
   max-width: none;
-  padding-right: 300px;
+  padding-right: 240px;
 }
 .page-heading.has-art > * {
   max-width: 880px;
@@ -524,25 +668,32 @@ main:focus {
   right: 0;
   top: 50%;
   translate: 0 -50%;
-  width: 220px;
+  width: 180px;
   height: auto;
+  animation: art-float 7s ease-in-out infinite;
+}
+@keyframes art-float {
+  50% {
+    transform: translateY(-8px) rotate(-2deg);
+  }
 }
 .index-icon {
   display: block;
-  width: 76px;
-  height: 76px;
+  width: 64px;
+  height: 64px;
   object-fit: contain;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
+  transition: transform 0.45s var(--ease-spring);
 }
 .site-footer {
-  padding-top: 75px;
+  padding-top: clamp(44px, 5vw, 64px);
   background: #e9e8dc;
   overflow: hidden;
 }
 .footer-top {
   display: grid;
   grid-template-columns: 1fr 2.5fr;
-  gap: 70px;
+  gap: clamp(32px, 5vw, 64px);
 }
 .footer-intro p {
   font: 25px/1.2 var(--display);
@@ -557,10 +708,10 @@ main:focus {
   gap: 28px;
 }
 .footer-columns h2 {
-  font: 9px var(--mono);
+  font: 10px var(--mono);
   letter-spacing: 0.06em;
   color: var(--muted);
-  margin: 8px 0 21px;
+  margin: 8px 0 16px;
 }
 .footer-columns ul {
   list-style: none;
@@ -568,14 +719,14 @@ main:focus {
   margin: 0;
 }
 .footer-columns li {
-  margin: 10px 0;
-  font-size: 12px;
+  margin: 8px 0;
+  font-size: 13px;
 }
 .footer-more {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 18px;
-  margin-top: 55px;
+  margin-top: 44px;
   font: 10px/1.7 var(--mono);
   color: var(--muted);
 }
@@ -593,8 +744,8 @@ main:focus {
   justify-content: space-between;
   gap: 20px;
   border-top: 1px solid #c4c9b6;
-  margin-top: 55px;
-  padding-top: 20px;
+  margin-top: 44px;
+  padding-top: 18px;
   font: 10px/1.7 var(--mono);
   color: var(--muted);
 }
@@ -614,6 +765,26 @@ main:focus {
   margin: 0.2em 0 0 0.12em;
   color: var(--clay);
 }
+/* WEB-21: the wordmark rises out of the footer edge as you reach the end
+   of the page, and the asterisk turns with it. */
+@supports (animation-timeline: view()) {
+  .footer-wordmark {
+    animation: wordmark-rise linear both;
+    animation-timeline: view();
+    animation-range: entry 0% entry 75%;
+  }
+  .footer-wordmark span {
+    animation: spark-turn linear both;
+    animation-timeline: view();
+    animation-range: entry 0% entry 75%;
+  }
+}
+@keyframes wordmark-rise {
+  from {
+    transform: translateY(45%);
+    opacity: 0.2;
+  }
+}
 .breadcrumbs {
   display: flex;
   gap: 12px;
@@ -626,23 +797,20 @@ main:focus {
   text-decoration: underline;
 }
 .page-heading {
-  padding: 55px 0 60px;
-  max-width: 880px;
-}
-.page-heading h1 {
-  font-size: clamp(3.5rem, 6.5vw, 6.4rem);
+  padding: clamp(28px, 4vw, 48px) 0 clamp(36px, 4.5vw, 52px);
+  max-width: 820px;
 }
 .page-heading > p:last-child {
-  font-size: 18px;
-  line-height: 1.85;
-  margin-top: 27px;
-  max-width: 740px;
+  font-size: 17px;
+  line-height: 1.75;
+  margin-top: 20px;
+  max-width: 680px;
 }
 .article-layout {
   display: grid;
-  grid-template-columns: 1fr 280px;
-  gap: 90px;
-  padding-bottom: 95px;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: clamp(40px, 6vw, 80px);
+  padding-bottom: var(--section-y);
 }
 .prose {
   max-width: 760px;
@@ -696,14 +864,14 @@ main:focus {
 }
 .aside-card {
   background: var(--sage);
-  padding: 27px;
-  border-radius: 5px;
+  padding: 24px;
+  border-radius: 10px;
   align-self: start;
   position: sticky;
-  top: 110px;
+  top: calc(var(--nav-h) + 24px);
 }
 .aside-card h2 {
-  font-size: 30px;
+  font-size: 24px;
 }
 .aside-card p {
   font-size: 13px;
@@ -725,16 +893,23 @@ main:focus {
 }
 .index-card {
   border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 32px;
+  border-radius: 10px;
+  padding: clamp(22px, 2.4vw, 28px);
   display: block;
   transition:
-    background 0.2s,
-    transform 0.2s;
+    background 0.25s,
+    border-color 0.25s,
+    transform 0.35s var(--ease-spring),
+    box-shadow 0.35s;
 }
 .index-card:hover {
   background: var(--sage);
+  border-color: #b5c1ab;
   transform: translateY(-3px);
+  box-shadow: 0 16px 30px -24px #294e3c80;
+}
+.index-card:hover .index-icon {
+  transform: rotate(-6deg) scale(1.06);
 }
 .card-label {
   display: block;
@@ -745,11 +920,11 @@ main:focus {
 .meta-line {
   font-size: 14px;
   color: var(--muted);
-  margin-top: 30px;
+  margin-top: 24px;
 }
 .index-card h2 {
-  font-size: 36px;
-  margin: 20px 0 16px;
+  font-size: 24px;
+  margin: 14px 0 10px;
 }
 .index-card p {
   font-size: 14px;
@@ -811,12 +986,19 @@ td {
 }
 .platform-card {
   border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 30px;
+  border-radius: 10px;
+  padding: clamp(22px, 2.4vw, 28px);
   background: var(--surface);
+  transition:
+    transform 0.35s var(--ease-spring),
+    box-shadow 0.35s;
+}
+.platform-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 16px 30px -24px #294e3c80;
 }
 .platform-card h2 {
-  font-size: 40px;
+  font-size: clamp(26px, 2.6vw, 32px);
 }
 .platform-card p {
   font-size: 14px;
@@ -836,18 +1018,23 @@ td {
 /* Extra specificity so component transitions (buttons, cards) don't cancel the reveal. */
 html [data-reveal].reveal {
   transition:
-    opacity 0.9s cubic-bezier(0.16, 1, 0.3, 1),
-    transform 0.9s cubic-bezier(0.16, 1, 0.3, 1);
+    opacity 0.9s var(--ease-out),
+    transform 0.9s var(--ease-out);
   transition-delay: var(--reveal-delay, 0ms);
 }
 .reveal-wait {
   opacity: 0;
-  transform: translateY(32px);
+  transform: translateY(24px);
+}
+/* WEB-21: big framed pieces (screenshots, the palette) settle in with a
+   small zoom instead of sliding, so they feel placed rather than pushed. */
+[data-reveal="zoom"].reveal-wait {
+  transform: translateY(16px) scale(0.96);
 }
 @keyframes rise-in {
   from {
     opacity: 0;
-    transform: translateY(26px);
+    transform: translateY(20px);
   }
 }
 /* Lenis owns wheel smoothing when active; native smooth scroll would fight it. */
@@ -861,63 +1048,98 @@ html.lenis {
 .lenis.lenis-stopped {
   overflow: clip;
 }
+/* WEB-20: tablets get their own layout instead of a squeezed desktop.
+   Two-column stories stack, the article sidebar moves under the text, and
+   feature cards turn into compact rows with the art beside the copy. */
 @media (max-width: 1000px) {
-  .wrap {
-    width: calc(100% - 56px);
-  }
-  .feature-card {
-    padding: 24px;
-  }
   .cta-mascot {
-    width: 120px;
+    width: 104px;
     right: 4%;
   }
   .page-heading.has-art {
-    padding-right: 220px;
+    padding-right: 190px;
   }
   .heading-art {
-    width: 170px;
-  }
-  .story-grid,
-  .faq-section {
-    gap: 45px;
+    width: 150px;
   }
   .footer-top {
-    gap: 35px;
     grid-template-columns: 1fr 3fr;
   }
   .footer-columns {
     gap: 15px;
   }
   .article-layout {
-    gap: 45px;
-    grid-template-columns: 1fr 240px;
+    grid-template-columns: minmax(0, 1fr) 240px;
   }
   .nav-inner {
-    gap: 20px;
+    gap: 16px;
   }
-  .desktop-nav {
-    gap: 22px;
+}
+@media (max-width: 900px) {
+  .feature-grid {
+    grid-template-columns: 1fr;
+  }
+  .feature-card {
+    display: grid;
+    grid-template-columns: 96px 1fr;
+    grid-template-rows: auto 1fr;
+    column-gap: 22px;
+    align-items: start;
+    padding: 20px 48px 20px 20px;
+  }
+  .feature-art {
+    grid-row: 1 / 3;
+    height: 96px;
+    margin: 0;
+  }
+  .feature-art img {
+    width: 96px;
+    height: 96px;
+  }
+  .feature-card h3 {
+    margin-top: 6px;
+  }
+  /* WEB-20: the line breaks in these headings stay. Hiding a <br> with
+     display:none glued the words together ("placeto", "yournext"). */
+  .feature-card p {
+    margin-top: 6px;
+  }
+  .story-grid,
+  .faq-section {
+    grid-template-columns: 1fr;
+  }
+  .footer-top {
+    grid-template-columns: 1fr;
+    gap: 36px;
+  }
+  .article-layout {
+    grid-template-columns: 1fr;
+  }
+  .aside-card {
+    position: static;
   }
 }
 @media (max-width: 720px) {
-  .wrap {
-    width: calc(100% - 40px);
+  :root {
+    --nav-h: 58px;
   }
   .nav-inner {
-    height: 70px;
-    gap: 14px;
+    gap: 10px;
   }
   .brand {
-    font-size: 20px;
+    font-size: 18px;
+  }
+  .brand img {
+    width: 24px;
+    height: 24px;
   }
   .brand-dot {
     display: none;
   }
   .nav-inner > .button {
     margin-left: auto;
-    padding: 10px 12px;
-    gap: 8px;
+    padding: 7px 12px;
+    font-size: 12.5px;
   }
   .desktop-nav {
     display: none;
@@ -927,46 +1149,92 @@ html.lenis {
   }
   .mobile-menu summary {
     list-style: none;
-    width: 32px;
-    height: 38px;
+    width: 40px;
+    height: 40px;
+    margin-right: -8px;
     display: grid;
     place-items: center;
+    border-radius: 8px;
     cursor: pointer;
   }
   .mobile-menu summary::-webkit-details-marker {
     display: none;
   }
+  /* WEB-21: the two lines fold into a cross while the menu is open. */
   .menu-lines {
+    position: relative;
     width: 20px;
     height: 12px;
-    border-block: 1.5px solid var(--ink);
+  }
+  .menu-lines::before,
+  .menu-lines::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 1.5px;
+    border-radius: 2px;
+    background: var(--ink);
+    transition:
+      top 0.3s var(--ease-out),
+      transform 0.3s var(--ease-out);
+  }
+  .menu-lines::before {
+    top: 0;
+  }
+  .menu-lines::after {
+    top: 10.5px;
+  }
+  .mobile-menu[open] .menu-lines::before {
+    top: 5.25px;
+    transform: rotate(45deg);
+  }
+  .mobile-menu[open] .menu-lines::after {
+    top: 5.25px;
+    transform: rotate(-45deg);
   }
   .mobile-menu nav {
     position: absolute;
-    top: 69px;
+    top: 100%;
     left: 0;
     right: 0;
     background: var(--paper);
-    border-bottom: 1px solid var(--line);
-    padding: 20px;
-    box-shadow: 0 15px 30px #203d2515;
+    border-block: 1px solid var(--line);
+    padding: 8px var(--gutter) 16px;
+    box-shadow: 0 24px 40px -20px #203d2540;
+    animation: menu-drop 0.35s var(--ease-out) both;
   }
   .mobile-menu a {
     display: block;
-    padding: 12px;
+    padding: 13px 0;
+    font-size: 16px;
+    font-weight: 550;
+    border-bottom: 1px solid #cdd0bf80;
+    animation: rise-in 0.45s var(--ease-out) both;
   }
-  .actions {
-    gap: 20px;
+  .mobile-menu a:last-child {
+    border-bottom: 0;
+  }
+  .mobile-menu a:nth-child(2) {
+    animation-delay: 40ms;
+  }
+  .mobile-menu a:nth-child(3) {
+    animation-delay: 80ms;
+  }
+  .mobile-menu a:nth-child(4) {
+    animation-delay: 120ms;
+  }
+  .mobile-menu a:nth-child(5) {
+    animation-delay: 160ms;
   }
   .toolkit-title {
-    margin-top: 50px;
-    font-size: 21px;
+    font-size: 19px;
   }
   .cta-mascot {
     position: static;
     display: block;
-    width: 110px;
-    margin: 0 auto 14px;
+    width: 92px;
+    margin: 0 auto 12px;
   }
   .page-heading.has-art {
     padding-right: 0;
@@ -974,85 +1242,58 @@ html.lenis {
   .heading-art {
     position: static;
     translate: none;
-    width: 120px;
-    margin-bottom: 16px;
+    width: 108px;
+    margin-bottom: 14px;
   }
   .lost-mascot {
-    width: 130px;
+    width: 120px;
   }
   .index-icon {
-    width: 60px;
-    height: 60px;
-  }
-  .section {
-    padding-block: 65px;
+    width: 56px;
+    height: 56px;
   }
   .section-heading {
     align-items: start;
     flex-direction: column;
-    gap: 23px;
+    gap: 14px;
   }
   .section-heading > p {
     max-width: none;
   }
-  .section-heading h2 {
-    font-size: 45px;
-  }
-  .screenshot-frame {
-    padding: 8px;
-    border-radius: 5px;
-  }
   .shot-caption {
     font-size: 13px;
   }
-  .feature-grid {
-    grid-template-columns: 1fr;
-  }
   .feature-card {
-    padding: 30px;
+    grid-template-columns: 64px 1fr;
+    column-gap: 16px;
+    padding: 18px 40px 18px 16px;
   }
   .feature-art {
-    height: 120px;
+    height: 64px;
   }
-  .feature-card h3 {
-    font-size: 35px;
+  .feature-art img {
+    width: 64px;
+    height: 64px;
   }
-  .story-grid,
-  .faq-section {
-    grid-template-columns: 1fr;
-    gap: 40px;
-  }
-  .faq-section h2 {
-    font-size: 45px;
+  .card-arrow {
+    right: 16px;
+    top: 16px;
   }
   .cta-section {
-    padding: 65px 20px;
-  }
-  .cta-section h2 {
-    font-size: 56px;
+    padding-inline: 4px;
   }
   .cta-spark {
-    font-size: 85px;
-    left: -20px;
+    font-size: 70px;
+    left: -16px;
     top: 0;
   }
   .cta-spark.right {
-    right: -18px;
-    font-size: 65px;
-  }
-  .footer-top {
-    grid-template-columns: 1fr;
-    gap: 42px;
-  }
-  .footer-intro p br {
-    display: none;
-  }
-  .footer-intro p {
-    margin: 15px 0;
+    right: -14px;
+    font-size: 54px;
   }
   .footer-columns {
     grid-template-columns: 1fr 1fr;
-    gap: 25px 15px;
+    gap: 22px 15px;
   }
   .footer-columns > div:last-child {
     grid-column: 1 / -1;
@@ -1063,45 +1304,24 @@ html.lenis {
     gap: 0 15px;
   }
   .footer-columns li {
-    font-size: 11px;
+    margin: 0;
+  }
+  /* Comfortable tap targets for the footer links on phones. */
+  .footer-columns li a {
+    display: inline-block;
+    padding: 6px 0;
   }
   .footer-base {
     flex-wrap: wrap;
-    gap: 15px;
-    font-size: 8px;
-    margin-top: 35px;
+    gap: 10px 18px;
+    margin-top: 32px;
   }
   .footer-more {
     gap: 6px 15px;
-    font-size: 8px;
-    margin-top: 35px;
-  }
-  .site-footer {
-    padding-top: 50px;
-  }
-  .footer-wordmark {
-    font-size: 21vw;
-    margin-top: 25px;
-  }
-  .page-heading {
-    padding: 35px 0 45px;
-  }
-  .page-heading h1 {
-    font-size: 54px;
+    margin-top: 32px;
   }
   .page-heading > p:last-child {
     font-size: 16px;
-  }
-  .article-layout {
-    grid-template-columns: 1fr;
-    gap: 35px;
-    padding-bottom: 65px;
-  }
-  .aside-card {
-    position: static;
-  }
-  .prose h2 {
-    font-size: 33px;
   }
   .prose {
     font-size: 15px;
@@ -1110,21 +1330,20 @@ html.lenis {
   .platform-grid {
     grid-template-columns: 1fr;
   }
-  .index-card {
-    padding: 25px;
-  }
-  .index-card h2 {
-    font-size: 34px;
-  }
   .breadcrumbs {
-    font-size: 10px;
-    margin-top: 25px;
+    margin-top: 20px;
   }
   .table-scroll {
     max-width: 100%;
   }
   .notice {
-    padding: 19px;
+    padding: 18px;
+  }
+}
+@keyframes menu-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1172,6 +1391,25 @@ h2 em {
   font-style: normal;
   color: var(--green);
 }
+/* WEB-21: the accented half of each headline gets a highlighter stroke
+   that is drawn in when the heading scrolls into view. At rest (no JS,
+   reduced motion, print) the stroke is simply there. */
+h2 em {
+  background: linear-gradient(#f0cf8399, #f0cf8399) no-repeat 0 90% / 100%
+    0.26em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+[data-reveal] h2 em {
+  transition: background-size 0.9s var(--ease-out)
+    calc(var(--reveal-delay, 0ms) + 0.35s);
+}
+.reveal-wait h2 em {
+  background-size: 0 0.26em;
+}
+.cta-section h2 em {
+  background: none;
+}
 h1 {
   font-weight: 720;
 }
@@ -1181,32 +1419,33 @@ h2 {
 .section-heading h2,
 .story-grid h2,
 .faq-section h2 {
-  font-size: clamp(2.3rem, 3.7vw, 3.8rem);
+  font-size: clamp(1.85rem, 3vw, 2.85rem);
 }
 .page-heading h1 {
-  font-size: clamp(3rem, 5.2vw, 5.3rem);
+  font-size: clamp(2.2rem, 4.6vw, 4rem);
 }
-.feature-card h3,
+.feature-card h3 {
+  font-weight: 650;
+}
 .index-card h2 {
-  font-size: 28px;
   font-weight: 650;
 }
 .footer-intro p {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 550;
 }
 .footer-wordmark {
   font-weight: 750;
-  font-size: clamp(5rem, 18vw, 21rem);
+  font-size: clamp(4rem, 13vw, 13rem);
 }
 .cta-section h2 {
-  font-size: clamp(2.8rem, 5.2vw, 5.3rem);
+  font-size: clamp(2rem, 4.2vw, 3.6rem);
 }
 .prose h2 {
-  font-size: 29px;
+  font-size: clamp(22px, 2.2vw, 27px);
 }
 .comparison-body {
-  padding-bottom: 80px;
+  padding-bottom: var(--section-y);
 }
 .comparison-prose {
   max-width: 1050px;
@@ -1228,29 +1467,15 @@ h2 {
 }
 .origin-quote {
   margin: 20px 0;
-  padding-left: 25px;
+  padding-left: 22px;
   border-left: 3px solid var(--clay);
-  font-size: 23px;
-  line-height: 1.65;
-  letter-spacing: -0.035em;
+  font-size: clamp(18px, 1.8vw, 21px);
+  line-height: 1.6;
+  letter-spacing: -0.03em;
 }
 @media (max-width: 720px) {
-  .section-heading h2,
-  .story-grid h2,
-  .faq-section h2 {
-    font-size: 36px;
-  }
-  .page-heading h1 {
-    font-size: 42px;
-  }
-  .cta-section h2 {
-    font-size: 40px;
-  }
   .footer-wordmark {
     font-size: 18vw;
-  }
-  .origin-quote {
-    font-size: 20px;
   }
   .comparison-prose th,
   .comparison-prose td {

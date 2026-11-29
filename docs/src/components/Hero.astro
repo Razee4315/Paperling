@@ -136,7 +136,7 @@ const tokens: Token[] = [
   .hero {
     position: relative;
     overflow: clip;
-    padding-top: clamp(48px, 8vh, 96px);
+    padding-top: clamp(36px, 6vh, 68px);
     --px: 0;
     --py: 0;
   }
@@ -144,7 +144,7 @@ const tokens: Token[] = [
   .ruled {
     position: absolute;
     inset: 0 0 auto;
-    height: 760px;
+    height: 640px;
     background: repeating-linear-gradient(
       to bottom,
       transparent 0 39px,
@@ -170,10 +170,12 @@ const tokens: Token[] = [
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: var(--clay);
-    margin-bottom: 26px;
+    margin-bottom: 18px;
   }
   .hero-title {
-    font-size: clamp(3.4rem, 7.4vw, 7.4rem);
+    /* WEB-19: was up to 7.4rem (118px); the headline now tops out at
+       76px so the screenshot is in view on a laptop's first screen. */
+    font-size: clamp(2.5rem, 5.4vw, 4.75rem);
     line-height: 1;
     letter-spacing: -0.055em;
     font-weight: 740;
@@ -209,8 +211,19 @@ const tokens: Token[] = [
     content: "**";
     max-width: 2ch;
   }
+  /* WEB-21: once the Markdown has rendered, a highlighter stroke is drawn
+     under the emphasis, matching the section headings further down. */
   .l2 em {
-    animation: md-emph 0.7s ease 1.35s both;
+    background: linear-gradient(#f0cf8399, #f0cf8399) no-repeat 0 88% / 100%
+      0.24em;
+    animation:
+      md-emph 0.7s ease 1.35s both,
+      hl-draw 0.9s var(--ease-out) 1.9s both;
+  }
+  @keyframes hl-draw {
+    from {
+      background-size: 0 0.24em;
+    }
   }
   /* A caret that types, then steps out of the way. */
   .l2::after {
@@ -239,19 +252,19 @@ const tokens: Token[] = [
     }
   }
   .lede {
-    max-width: 460px;
-    margin-top: 28px;
+    max-width: 440px;
+    margin-top: 20px;
     text-wrap: balance;
-    font-size: 17px;
+    font-size: 16.5px;
     line-height: 1.7;
   }
   .hero-actions {
     display: flex;
-    gap: 28px;
+    gap: 22px;
     align-items: center;
     flex-wrap: wrap;
     justify-content: center;
-    margin-top: 34px;
+    margin-top: 28px;
   }
   .hero-copy > * {
     animation: rise-in 0.9s cubic-bezier(0.16, 1, 0.3, 1) both;
@@ -270,8 +283,8 @@ const tokens: Token[] = [
   .tokens {
     position: absolute;
     z-index: 3;
-    inset: 40px 0 auto;
-    height: min(640px, 72vh);
+    inset: 24px 0 auto;
+    height: min(500px, 62vh);
     pointer-events: none;
   }
   .token {
@@ -304,16 +317,16 @@ const tokens: Token[] = [
     grid-area: 1 / 1;
     display: grid;
     place-items: center;
-    min-height: 54px;
-    padding: 12px 18px;
-    border-radius: 10px;
+    min-height: 44px;
+    padding: 9px 14px;
+    border-radius: 9px;
     backface-visibility: hidden;
     white-space: nowrap;
   }
   .src {
     background: #203d2c;
     color: #e8ecdf;
-    font: 14px var(--mono);
+    font: 12.5px var(--mono);
     box-shadow:
       0 1px 0 #ffffff14 inset,
       0 18px 30px -18px #12331e99;
@@ -323,11 +336,11 @@ const tokens: Token[] = [
     background: var(--surface);
     border: 1px solid var(--line);
     color: var(--ink);
-    font: 16px var(--sans);
+    font: 14.5px var(--sans);
     box-shadow: 0 18px 30px -20px #12331e66;
   }
   .out :global(.t-h) {
-    font: 750 24px/1 var(--display);
+    font: 750 20px/1 var(--display);
     letter-spacing: -0.04em;
   }
   .out :global(.t-task) {
@@ -434,13 +447,36 @@ const tokens: Token[] = [
   .demo {
     position: relative;
     z-index: 2;
-    margin-top: clamp(56px, 8vh, 88px);
-    padding-bottom: 46px;
+    width: min(1040px, calc(100% - 2 * var(--gutter)));
+    margin-top: clamp(40px, 6vh, 64px);
+    padding-bottom: 40px;
     perspective: 1600px;
     animation: rise-in 1s cubic-bezier(0.16, 1, 0.3, 1) 1.8s both;
   }
   .demo-tilt {
     transform-origin: 50% 100%;
+  }
+  /* A soft pool of light under the page, slowly breathing. */
+  .demo::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 8% 6% 18%;
+    background: radial-gradient(
+      closest-side,
+      #f0cf8370,
+      #e1e7d860 55%,
+      transparent
+    );
+    filter: blur(30px);
+    animation: glow-breathe 7s ease-in-out infinite;
+    pointer-events: none;
+  }
+  @keyframes glow-breathe {
+    50% {
+      opacity: 0.55;
+      transform: scale(1.06);
+    }
   }
   @supports (animation-timeline: view()) {
     .demo-tilt {
@@ -465,26 +501,28 @@ const tokens: Token[] = [
   }
   @media (max-width: 720px) {
     .hero {
-      padding-top: 56px;
+      padding-top: 40px;
     }
     .eyebrow {
       font-size: 11px;
-      margin-bottom: 22px;
+      margin-bottom: 16px;
     }
+    /* WEB-20: sized so "**Beautifully read.**" still fits on a 360px phone
+       while the Markdown markers are showing; it used to overflow by ~20px. */
     .hero-title {
-      font-size: clamp(2.4rem, 11.6vw, 4.4rem);
+      font-size: clamp(1.9rem, 8.6vw, 3.4rem);
     }
     .lede {
       font-size: 15px;
-      margin-top: 22px;
+      margin-top: 16px;
     }
     .hero-actions {
-      gap: 20px;
-      margin-top: 28px;
+      gap: 18px;
+      margin-top: 24px;
     }
     .demo {
-      margin-top: 56px;
-      padding-bottom: 30px;
+      margin-top: 40px;
+      padding-bottom: 28px;
     }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -495,6 +533,7 @@ const tokens: Token[] = [
     }
     .hero-copy > *,
     .l2 em,
+    .demo::before,
     .token,
     .token-float,
     .demo,
