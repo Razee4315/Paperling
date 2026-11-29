@@ -46,7 +46,7 @@ const views = [
   <div
     id="themes"
     data-showcase
-    data-reveal
+    data-reveal="zoom"
     style={`--frame:${views[0].frame}`}
   >
     <div class="switch" role="tablist" aria-label="Explore Paperling views">
@@ -100,7 +100,7 @@ const views = [
 
 <style>
   .showcase {
-    padding-top: 66px;
+    padding-top: clamp(36px, 4.5vw, 56px);
   }
   .switch {
     position: relative;
@@ -118,7 +118,7 @@ const views = [
     background: none;
     color: var(--ink);
     border-radius: 100px;
-    padding: 10px 20px;
+    padding: 8px 18px;
     font-size: 13px;
     font-weight: 550;
     transition: color 0.35s;
@@ -176,7 +176,7 @@ const views = [
   }
   .stage {
     display: grid;
-    padding: 16px;
+    padding: clamp(8px, 1.1vw, 12px);
     border-radius: 12px;
     background: var(--frame);
     box-shadow: 0 30px 70px -44px #12331e99;

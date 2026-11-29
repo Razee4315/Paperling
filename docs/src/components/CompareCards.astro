@@ -34,7 +34,7 @@ const cards = order.flatMap((slug) =>
     display: flex;
     flex-direction: column;
     gap: 6px;
-    padding: 24px 24px 22px;
+    padding: 20px 20px 18px;
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: 10px;
@@ -73,7 +73,7 @@ const cards = order.flatMap((slug) =>
     transition: color 0.3s;
   }
   .name {
-    font: 700 30px/1.1 var(--display);
+    font: 700 24px/1.1 var(--display);
     letter-spacing: -0.04em;
   }
   .verdict {
@@ -109,9 +109,15 @@ const cards = order.flatMap((slug) =>
       grid-template-columns: 1fr 1fr;
     }
   }
+  /* WEB-20: one card per row on phones, without the tall gap above the
+     "Compare" link that the grid layout needs. */
   @media (max-width: 560px) {
     .cards {
       grid-template-columns: 1fr;
+      gap: 10px;
+    }
+    .go {
+      padding-top: 10px;
     }
   }
   @media (prefers-reduced-motion: reduce) {

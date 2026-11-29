@@ -51,6 +51,7 @@ export function initMotion(): void {
       observer!.observe(el);
     });
     initSmoothScroll().then((instance) => (lenis = instance));
+    initSpotlight();
   }
   preference.addEventListener("change", stop);
   window.addEventListener("beforeprint", stop);
@@ -59,6 +60,23 @@ export function initMotion(): void {
       const el = e.target.closest("[data-reveal]");
       if (el) settle(el);
     }
+  });
+}
+
+// WEB-21: feature cards carry a soft light under the pointer. CSS reads
+// --mx/--my; without them (touch, reduced motion) the light sits off-card.
+function initSpotlight(): void {
+  if (!window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+  document.querySelectorAll<HTMLElement>(".feature-card").forEach((card) => {
+    card.addEventListener("pointermove", (e) => {
+      const r = card.getBoundingClientRect();
+      card.style.setProperty("--mx", e.clientX - r.left + "px");
+      card.style.setProperty("--my", e.clientY - r.top + "px");
+    });
+    card.addEventListener("pointerleave", () => {
+      card.style.removeProperty("--mx");
+      card.style.removeProperty("--my");
+    });
   });
 }
 

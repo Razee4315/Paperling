@@ -11,7 +11,7 @@ const links = [
 <header class="site-header">
   <div class="wrap nav-inner">
     <a class="brand" href={url()} aria-label="Paperling home">
-      <img src={url("icon.svg")} alt="" width="29" height="29" />
+      <img src={url("icon.svg")} alt="" width="26" height="26" />
       Paperling<span class="brand-dot">✳</span>
     </a>
     <nav class="desktop-nav" aria-label="Main navigation">
@@ -38,8 +38,29 @@ const links = [
       </nav>
     </details>
   </div>
+  <span class="scroll-progress" aria-hidden="true"></span>
 </header>
 <script>
+  // WEB-21: the bar picks up a hairline and shadow once the page has moved.
+  const header = document.querySelector<HTMLElement>(".site-header");
+  if (header) {
+    let ticking = false;
+    const sync = () => {
+      header.classList.toggle("is-scrolled", window.scrollY > 8);
+      ticking = false;
+    };
+    window.addEventListener(
+      "scroll",
+      () => {
+        if (!ticking) {
+          ticking = true;
+          requestAnimationFrame(sync);
+        }
+      },
+      { passive: true },
+    );
+    sync();
+  }
   const menu = document.querySelector<HTMLDetailsElement>(".mobile-menu");
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && menu?.open) {
