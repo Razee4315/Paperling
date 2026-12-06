@@ -76,6 +76,9 @@ export function resolveLocale(preference: LocalePreference): Locale {
 
 let preference: LocalePreference = storedPreference();
 let current: Locale = resolveLocale(preference);
+// Incremented when a lazily-loaded dictionary finishes loading so `useI18n()`
+// subscribers re-render even though `current` (the locale string) already updated.
+let dictRevision = 0;
 const listeners = new Set<() => void>();
 
 /** `<html lang>` drives hyphenation, font fallback and screen-reader
@@ -93,6 +96,13 @@ function emit(): void {
 
 export const getLocale = (): Locale => current;
 export const getLocalePreference = (): LocalePreference => preference;
+export const getDictRevision = (): number => dictRevision;
+
+/** Notify React subscribers that a lazy locale dictionary finished loading. */
+export function notifyLocaleDictLoaded(): void {
+    dictRevision += 1;
+    emit();
+}
 
 export function subscribeLocale(listener: () => void): () => void {
     listeners.add(listener);
@@ -102,16 +112,18 @@ export function subscribeLocale(listener: () => void): () => void {
 /**
  * Change the stored preference. Persists, re-resolves, re-tags `<html>` and
  * notifies subscribers. Idempotent: re-selecting the current value (or the
- * event echo of our own change) does nothing.
+ * event echo of our own change, or Alt-Tab focus sync with an unchanged OS
+ * locale) does nothing — avoiding redundant localStorage writes and DOM churn.
  */
 export function changeLocale(next: LocalePreference): void {
     const resolved = resolveLocale(next);
     const changed = next !== preference || resolved !== current;
+    if (!changed) return;
     preference = next;
     current = resolved;
     storePreference(next);
     applyDocumentLocale(current);
-    if (changed) emit();
+    emit();
 }
 
 /** React binding: the locale this component should render in. Re-renders the

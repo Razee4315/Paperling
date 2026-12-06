@@ -7,12 +7,16 @@
  * wiring: the panel renders from the dictionary, re-renders on a switch, and
  * the search still finds a command by either its English or translated name.
  */
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterEach, beforeEach } from "vitest";
 import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
-import { changeLocale } from "../i18n";
+import { changeLocale, ensureAllLocalesLoaded } from "../i18n";
 import { getBinding, resetAllBindings } from "../config/keybindings";
 import { getDirectionChordEnabled } from "../utils/persistence";
 import { ShortcutSettings } from "./ShortcutSettings";
+
+beforeAll(async () => {
+    await ensureAllLocalesLoaded();
+});
 
 afterEach(() => {
     cleanup();

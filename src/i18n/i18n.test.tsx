@@ -4,7 +4,7 @@
  * depends on: key lookup, fallback, interpolation, locale detection, the
  * persisted preference and the window-event bridge.
  */
-import { describe, it, expect, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import en from "./en";
 import zhCN from "./zh-CN";
@@ -13,6 +13,8 @@ import {
     LOCALES,
     changeLocale,
     detectSystemLocale,
+    ensureAllLocalesLoaded,
+    ensureLocaleLoaded,
     formatNumber,
     getLocale,
     getLocalePreference,
@@ -22,6 +24,10 @@ import {
     type TKey,
 } from "./index";
 import { getLocalePreference as storedPreference } from "../utils/persistence";
+
+beforeAll(async () => {
+    await ensureAllLocalesLoaded();
+});
 
 afterEach(() => {
     cleanup();
@@ -220,6 +226,23 @@ describe("persistence and side effects", () => {
         changeLocale("zh-CN");
         expect(formatNumber(1234)).toBe((1234).toLocaleString("zh-CN"));
     });
+
+    it("skips localStorage writes on window focus when system locale is unchanged", () => {
+        // Ensure we are in system preference (en) before spying.
+        changeLocale("system");
+        const setItem = vi.spyOn(Storage.prototype, "setItem");
+        try {
+            window.dispatchEvent(new Event("focus"));
+            expect(setItem).not.toHaveBeenCalled();
+        } finally {
+            setItem.mockRestore();
+        }
+    });
+
+    it("resolves ensureLocaleLoaded for both English and lazy non-English locales", async () => {
+        await expect(ensureLocaleLoaded("en")).resolves.toBe(en);
+        await expect(ensureLocaleLoaded("zh-CN")).resolves.toBe(zhCN);
+    });
 });
 
 describe("useI18n()", () => {
@@ -249,6 +272,16 @@ describe("useI18n()", () => {
         render(<Probe />);
         window.dispatchEvent(new CustomEvent("paperling:locale-change", { detail: { preference: "zh-CN" } }));
         await waitFor(() => expect(screen.getByTestId("label").textContent).toBe("语言"));
+    });
+
+    it("lazy-loads an unloaded locale and re-renders useI18n() automatically when the chunk arrives", async () => {
+        delete DICTS.es;
+        render(<Probe />);
+        expect(screen.getByTestId("label").textContent).toBe("Language");
+
+        changeLocale("es");
+        await waitFor(() => expect(screen.getByTestId("label").textContent).toBe("Idioma"));
+        expect(screen.getByTestId("locale").textContent).toBe("es");
     });
 
     it("does not re-render when the same language is selected again", () => {

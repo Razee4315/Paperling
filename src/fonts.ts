@@ -69,11 +69,11 @@ if (typeof document !== "undefined") {
 // so a typical session shipped four extra families' CSS + woff2 for nothing.
 // QUALITY-03.
 
-// Material Symbols Outlined — every UI icon. The package ships the variable
-// woff2 with the wght axis (100..700); FILL/GRAD/opsz are tuned via inline
-// `font-variation-settings` in `index.css`, so the same icon glyphs render
-// even when offline.
-import "material-symbols/outlined.css";
+// Material Symbols Outlined — every UI icon, subset to only the ligature icons
+// Paperling actually uses (scripts/subset-material-symbols.py, ~81 KB vs 4.00 MB
+// upstream). Preserves all 4 variable axes (FILL/GRAD/opsz/wght) tuned via
+// `font-variation-settings` in `index.css`. Verified by materialIcons.test.ts.
+import "./assets/fonts/material-symbols.css";
 
 // On-demand loaders for the alternate body fonts. Each resolves to a separate
 // async chunk so the woff2 + CSS only download when the user actually selects

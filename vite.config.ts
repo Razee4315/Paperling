@@ -1,13 +1,37 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+
+/**
+ * Strip legacy .woff and .ttf fallbacks from KaTeX's stylesheet before Vite's
+ * CSS asset pipeline emits them (saves ~817 KB of duplicate math fonts). Every
+ * Tauri WebView (WebView2, WKWebView, WebKitGTK, Android API 24+) natively
+ * supports WOFF2.
+ */
+function stripLegacyKatexFonts(): Plugin {
+  return {
+    name: "paperling:strip-legacy-katex-fonts",
+    enforce: "pre",
+    transform(code, id) {
+      if (id.includes("?raw")) return null;
+      const cleanId = id.split("?")[0];
+      if (!/[\\/]katex[\\/]dist[\\/]katex(?:\.min)?\.css$/.test(cleanId)) return null;
+      const stripped = code.replace(
+        /,url\(fonts\/KaTeX_[^)]+\.woff\)\s*format\(["']woff["']\),url\(fonts\/KaTeX_[^)]+\.ttf\)\s*format\(["']truetype["']\)/g,
+        "",
+      );
+      if (stripped === code) return null;
+      return { code: stripped, map: null };
+    },
+  };
+}
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
-  plugins: [react(), tailwindcss()],
+  plugins: [stripLegacyKatexFonts(), react(), tailwindcss()],
 
   // CodeMirror ships as a family of packages that each `instanceof`-check
   // objects from @codemirror/state; some @codemirror/lang-* packages carry

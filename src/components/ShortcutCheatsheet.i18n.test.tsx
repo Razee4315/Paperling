@@ -4,11 +4,15 @@
  * both fixes the untranslated dialog and guarantees the two surfaces agree on a
  * command's name.
  */
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
-import { changeLocale } from "../i18n";
+import { changeLocale, ensureAllLocalesLoaded } from "../i18n";
 import { disableBinding, resetAllBindings, setBindingOverride } from "../config/keybindings";
 import { ShortcutCheatsheet } from "./ShortcutCheatsheet";
+
+beforeAll(async () => {
+    await ensureAllLocalesLoaded();
+});
 
 afterEach(() => {
     cleanup();
