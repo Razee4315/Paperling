@@ -2,14 +2,16 @@
 /**
  * Patch the Tauri-generated Android project for three things the template lacks:
  *
- * 1. "Open with" / "Always" for .md files. Android delivers these as ACTION_VIEW
- *    intents carrying a content:// URI — there is no command line on Android, so
- *    the desktop CLI-arg path never sees them. This patch adds an intent-filter
- *    (text/markdown, text/x-markdown, text/plain) to the manifest and intent
- *    capture in MainActivity: the file is copied from the content resolver into
- *    the app's cache dir and a small incoming.json marker is written. The Rust
- *    command `get_incoming_file` hands that to the frontend (take-once), which
- *    opens it like any other note.
+ * 1. "Open with" / "Always" for .md and local .html files. Android delivers
+ *    these as ACTION_VIEW intents carrying a content:// or file:// URI — there
+ *    is no command line on Android, so the desktop CLI-arg path never sees
+ *    them. This patch adds intent-filters (markdown/text, plus a scheme-guarded
+ *    content/file filter for text/html and application/xhtml+xml without
+ *    CATEGORY_BROWSABLE so web links never route here) to the manifest and
+ *    intent capture in MainActivity: the file is copied from the content
+ *    resolver into the app's cache dir and a small incoming.json marker is
+ *    written. The Rust command `get_incoming_file` hands that to the frontend
+ *    (take-once), which opens it like any other note.
  *
  * 2. System-bar insets. The template calls enableEdgeToEdge(), so the webview
  *    draws UNDER the status and navigation bars, and Android WebView reports
@@ -62,6 +64,18 @@ const INTENT_FILTER_XML = `\
                 <data android:mimeType="text/markdown" />
                 <data android:mimeType="text/x-markdown" />
                 <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- ANDR-05 (#319): appear in "Open with" for local HTML files only.
+                 Explicitly constrained to content:// and file:// schemes and
+                 omitting CATEGORY_BROWSABLE so Paperling never appears for
+                 http:// or https:// browser links. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="text/html" />
+                <data android:mimeType="application/xhtml+xml" />
             </intent-filter>
 `;
 
@@ -387,7 +401,7 @@ const ACTIVITY_BODY = `\
         (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
       takePersistableGrant(uri, grantFlags)
       val writable = isDocumentWritable(uri, (grantFlags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0)
-      val name = queryDisplayName(uri) ?: "picked.md"
+      val name = resolveImportedName(uri, data?.type, "picked.md", "picked.html")
       val safe = name.replace(Regex("[/\\\\\\\\:*?\\"<>|]"), "_")
       val outFile = importToCache(uri, safe) ?: run {
         webviewEval("window.__paperlingPickDone && window.__paperlingPickDone(false)")
@@ -422,6 +436,9 @@ const ACTIVITY_BODY = `\
   private fun handleOpenIntent(intent: Intent?) {
     if (intent?.action != Intent.ACTION_VIEW) return
     val uri = intent.data ?: return
+    // ANDR-05 (#319): defense-in-depth scheme guard alongside the manifest's
+    // content/file intent-filter so web links can never enter the import path.
+    if (uri.scheme != "content" && uri.scheme != "file") return
     try {
       val grantFlags = intent.flags and
         (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -429,7 +446,7 @@ const ACTIVITY_BODY = `\
         takePersistableGrant(uri, grantFlags)
       }
       val writable = isDocumentWritable(uri, (grantFlags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0)
-      val name = queryDisplayName(uri) ?: "opened.md"
+      val name = resolveImportedName(uri, intent.type, "opened.md", "opened.html")
       val safe = name.replace(Regex("[/\\\\\\\\:*?\\"<>|]"), "_")
       val outFile = importToCache(uri, safe) ?: return
       rememberSourceUri(outFile, uri, writable)
@@ -641,22 +658,48 @@ const ACTIVITY_BODY = `\
     }
   }
 
+  // ANDR-05 (#319): MIME-aware fallback filename and .html extension repair.
+  // File managers and MediaStore providers sometimes supply a blank display
+  // name or a bare numeric ID (e.g. "12345") for local HTML files; ensuring
+  // the cached copy ends in .html/.htm lets the frontend route it into the
+  // sanitized HTML reader instead of opening raw markup as markdown.
+  private fun resolveImportedName(
+    uri: Uri,
+    intentType: String?,
+    defaultMdName: String,
+    defaultHtmlName: String,
+  ): String {
+    val providerType = try { contentResolver.getType(uri) } catch (_: Exception) { null }
+    val mime = (intentType?.takeIf { it.isNotBlank() && it != "*/*" } ?: providerType)
+      ?.substringBefore(';')
+      ?.trim()
+      ?.lowercase()
+    val isHtml = mime == "text/html" || mime == "application/xhtml+xml"
+    val display = queryDisplayName(uri) ?: return if (isHtml) defaultHtmlName else defaultMdName
+    if (isHtml && !display.lowercase().endsWith(".html") && !display.lowercase().endsWith(".htm")) {
+      return "$display.html"
+    }
+    return display
+  }
+
   private fun queryDisplayName(uri: Uri): String? {
     if (uri.scheme == "file") {
       val path = uri.path ?: return null
-      return File(path).name
+      return File(path).name.takeIf { it.isNotBlank() }
     }
     try {
       contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) {
           val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-          if (idx >= 0) return cursor.getString(idx)
+          if (idx >= 0) {
+            cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { return it }
+          }
         }
       }
     } catch (e: Exception) {
       // Fall through to the last path segment.
     }
-    return uri.lastPathSegment
+    return uri.lastPathSegment?.takeIf { it.isNotBlank() }
   }
 }
 `;
@@ -694,7 +737,7 @@ if (manifest.includes(MANIFEST_MARKER)) {
     manifest = manifest.replace(activityClose, `${INTENT_FILTER_XML}    ${activityClose}`);
     if (!manifest.includes(MANIFEST_MARKER)) fail("Manifest patch did not apply (marker missing).", manifest, manifestPath);
     writeFileSync(manifestPath, manifest);
-    console.log(`Patched ${manifestPath}: + VIEW intent-filter (markdown/text)`);
+    console.log(`Patched ${manifestPath}: + VIEW intent-filters (markdown/text, local html)`);
 }
 
 // ---- 1b. AndroidManifest.xml: keep secrets and notes out of backups ----
