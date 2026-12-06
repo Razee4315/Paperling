@@ -61,16 +61,25 @@ export function detectMobileDevice(s: MobileSignals): boolean {
     return s.maxTouchPoints > 1 && s.coarsePointer;
 }
 
-function queryOverride(): boolean | null {
+const BOOT_SEARCH_PARAMS: URLSearchParams | null = (() => {
+    if (typeof window === "undefined") return null;
     try {
-        const value = new URLSearchParams(window.location.search).get("mobile");
-        if (value === "1" || value === "true") return true;
-        if (value === "0" || value === "false") return false;
+        return new URLSearchParams(window.location.search);
     } catch {
-        /* parse failure just means "no override" */
+        /* parse failure just means "no overrides" */
+        return null;
     }
+})();
+
+function parseQueryBool(name: string): boolean | null {
+    const value = BOOT_SEARCH_PARAMS?.get(name);
+    if (value === "1" || value === "true") return true;
+    if (value === "0" || value === "false") return false;
     return null;
 }
+
+const MOBILE_OVERRIDE: boolean | null = parseQueryBool("mobile");
+const MAC_WINDOW_OVERRIDE: boolean | null = parseQueryBool("macwindow");
 
 function collectSignals(): MobileSignals {
     return {
@@ -83,8 +92,7 @@ function collectSignals(): MobileSignals {
 
 function computeIsMobile(): boolean {
     if (typeof window === "undefined" || typeof navigator === "undefined") return false;
-    const override = queryOverride();
-    if (override !== null) return override;
+    if (MOBILE_OVERRIDE !== null) return MOBILE_OVERRIDE;
     return detectMobileDevice(collectSignals());
 }
 
@@ -107,17 +115,6 @@ export function detectMacWindow(s: { tauri: boolean; mobile: boolean; userAgent:
     return s.tauri && !s.mobile && /macintosh|mac os x/i.test(s.userAgent || "");
 }
 
-function macWindowOverride(): boolean | null {
-    try {
-        const value = new URLSearchParams(window.location.search).get("macwindow");
-        if (value === "1" || value === "true") return true;
-        if (value === "0" || value === "false") return false;
-    } catch {
-        /* parse failure just means "no override" */
-    }
-    return null;
-}
-
 /**
  * Boot-time verdict, immutable like `IS_MOBILE`. `?macwindow=1` shows the Mac
  * layout (no window buttons, room for the traffic lights) in a desktop browser,
@@ -125,7 +122,7 @@ function macWindowOverride(): boolean | null {
  */
 export const MAC_WINDOW: boolean =
     typeof window !== "undefined" && typeof navigator !== "undefined"
-        ? (macWindowOverride() ?? detectMacWindow({ tauri: isTauri(), mobile: IS_MOBILE, userAgent: navigator.userAgent }))
+        ? (MAC_WINDOW_OVERRIDE ?? detectMacWindow({ tauri: isTauri(), mobile: IS_MOBILE, userAgent: navigator.userAgent }))
         : false;
 
 /**
@@ -136,10 +133,17 @@ export const MAC_WINDOW: boolean =
 export const MAC_LIGHTS_INSET = 86;
 
 /** Coarse-pointer touch device (drives hover-reveal fixes); computed once. */
-export const IS_TOUCH: boolean =
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+export const IS_TOUCH: boolean = (() => {
+    try {
+        return (
+            typeof window !== "undefined" &&
+            typeof window.matchMedia === "function" &&
+            window.matchMedia("(hover: none) and (pointer: coarse)").matches
+        );
+    } catch {
+        return false;
+    }
+})();
 
 /**
  * Adds the resolved shell classes to `<html>` so CSS can restyle everything
@@ -152,16 +156,9 @@ export function initPlatformClass(target: Document = document): string[] {
     const classes: string[] = [];
     const root = target.documentElement;
     if (IS_MOBILE) classes.push("mobile");
-    try {
-        if (typeof window.matchMedia === "function" && window.matchMedia("(hover: none) and (pointer: coarse)").matches) {
-            classes.push("touch");
-        }
-        // A forced `?mobile=1` on a desktop browser must still get touch
-        // behavior, otherwise the phone shell renders with hover-only controls.
-        if (!classes.includes("touch") && queryOverride() === true) classes.push("touch");
-    } catch {
-        /* matchMedia unavailable — mobile class alone still works */
-    }
+    // A forced `?mobile=1` on a desktop browser must still get touch
+    // behavior, otherwise the phone shell renders with hover-only controls.
+    if (IS_TOUCH || MOBILE_OVERRIDE === true) classes.push("touch");
     if (classes.length) root.classList.add(...classes);
     return classes;
 }

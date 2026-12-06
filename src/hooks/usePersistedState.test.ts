@@ -14,10 +14,10 @@ describe("usePersistedState", () => {
     expect(load).toHaveBeenCalledTimes(1);
   });
 
-  it("persists the loaded value on mount (idempotent write)", () => {
+  it("skips redundant persistence on initial mount", () => {
     const persist = vi.fn();
     renderHook(() => usePersistedState(() => "v", persist));
-    expect(persist).toHaveBeenCalledWith("v");
+    expect(persist).not.toHaveBeenCalled();
   });
 
   it("persists the new value whenever state changes", () => {

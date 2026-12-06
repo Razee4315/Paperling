@@ -78,6 +78,13 @@ export function useGlobalShortcuts(handlers: ShortcutHandlers) {
             // vim's Ctrl+W delete-word also closed the tab, and vim's Ctrl+E /
             // Ctrl+O scroll/jump also toggled modes / opened files. SHC-01.
             if (e.defaultPrevented) return;
+            // Fast-path exit for ordinary typing keystrokes: every built-in
+            // shortcut, alias, and user-recordable override requires a modifier
+            // (Ctrl/Meta/Alt), F1–F12, or `?`. Skips DOM querySelector and 27+
+            // shortcut checks on every plain character press.
+            if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key !== "?" && !/^F([1-9]|1[0-2])$/.test(e.key)) {
+                return;
+            }
             // A modal dialog owns the keyboard. App shortcuts used to fire
             // BEHIND it: Alt+Arrows / Ctrl+Tab behind the disk-conflict dialog
             // switched tabs and silently resolved it, Ctrl+W behind a

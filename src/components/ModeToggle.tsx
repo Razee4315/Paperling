@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useI18n } from "../i18n";
 
 export type ViewMode = "preview" | "code" | "split";
@@ -15,7 +16,7 @@ interface ModeToggleProps {
 const buttonBase =
     "btn-press flex items-center gap-2 px-3 py-2 rounded-full transition-all duration-200";
 
-export function ModeToggle({ mode, onSetMode, aiPanelOpen, aiPanelWidth = 400, rightPanelWidth }: ModeToggleProps) {
+export const ModeToggle = memo(function ModeToggle({ mode, onSetMode, aiPanelOpen, aiPanelWidth = 400, rightPanelWidth }: ModeToggleProps) {
     const { t } = useI18n();
     return (
         <div
@@ -71,4 +72,4 @@ export function ModeToggle({ mode, onSetMode, aiPanelOpen, aiPanelWidth = 400, r
             </div>
         </div>
     );
-}
+});

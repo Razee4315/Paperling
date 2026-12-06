@@ -11,12 +11,33 @@ describe("fontDiscovery (SET-03)", () => {
         vi.restoreAllMocks();
     });
 
-    it("exposes a curated candidate list that includes the bundled fonts", () => {
+    it("exposes a curated deduplicated candidate list that includes the bundled fonts", () => {
         const candidates = candidateFontFamilies();
         expect(candidates).toContain("Inter");
         expect(candidates).toContain("Segoe UI");
         expect(candidates).toContain("Helvetica Neue");
         expect(candidates.length).toBeGreaterThan(80);
+        expect(new Set(candidates).size).toBe(candidates.length);
+    });
+
+    it("probes via offscreen Canvas 2D measureText without touching DOM layout when available", async () => {
+        delete (window as unknown as { queryLocalFonts?: unknown }).queryLocalFonts;
+        let currentFont = "";
+        const fakeCtx = {
+            set font(v: string) { currentFont = v; },
+            get font() { return currentFont; },
+            measureText: () => ({ width: currentFont.includes('"Inter"') ? 512 : 400 }),
+        };
+        const getContextSpy = vi
+            .spyOn(HTMLCanvasElement.prototype, "getContext")
+            .mockReturnValue(fakeCtx as unknown as CanvasRenderingContext2D);
+        try {
+            const fonts = await getInstalledFontFamilies();
+            expect(fonts).toEqual(["Inter"]);
+            expect(getContextSpy).toHaveBeenCalledWith("2d");
+        } finally {
+            getContextSpy.mockRestore();
+        }
     });
 
     it("uses queryLocalFonts when available and permitted, sorted + deduped", async () => {

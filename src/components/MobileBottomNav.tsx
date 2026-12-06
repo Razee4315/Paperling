@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { ViewMode } from "./ModeToggle";
 import { useI18n } from "../i18n";
 
@@ -29,7 +30,7 @@ interface NavButton {
  * the desktop StatusBar it replaces), and hidden while the on-screen keyboard
  * is open (html.kb-open) so it never sits behind the IME.
  */
-export function MobileBottomNav({ hasFile, mode, onSetMode, onOpenFiles, onToggleOutline, outlineOpen }: MobileBottomNavProps) {
+export const MobileBottomNav = memo(function MobileBottomNav({ hasFile, mode, onSetMode, onOpenFiles, onToggleOutline, outlineOpen }: MobileBottomNavProps) {
     const { t } = useI18n();
     const buttons: NavButton[] = [
         { id: "files", icon: "folder_open", label: t("mobileNav.files"), onSelect: onOpenFiles },
@@ -81,4 +82,4 @@ export function MobileBottomNav({ hasFile, mode, onSetMode, onOpenFiles, onToggl
             ))}
         </nav>
     );
-}
+});

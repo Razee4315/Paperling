@@ -37,7 +37,7 @@ import {
   type DirtyTab,
   type TabState,
 } from "../utils/tabsModel";
-import { loadBufferBackups, saveBufferBackups } from "../utils/bufferBackup";
+import { loadBufferBackups, matchesBackupOriginal, saveBufferBackups } from "../utils/bufferBackup";
 import { dirOf, joinPath, lastUsedDirectory, suggestFileName } from "../utils/saveName";
 import { DOCUMENT_EXTENSIONS, isHtmlPath } from "../utils/documentPaths";
 
@@ -168,11 +168,21 @@ export function useFileSession({
   const knownMtimeRef = useRef(0);
   // Paths whose background autosave is parked because the file changed on disk
   // under a dirty buffer (keyed by pathKey(path) for Windows case-folding). EXT-03.
-  const parkedAutosavePathsRef = useRef<Map<string, number>>(new Map());
+  const parkedAutosavePathsRef = useRef<Map<string, number>>(null!);
+  if (parkedAutosavePathsRef.current === null) parkedAutosavePathsRef.current = new Map();
   // One-shot "keep mine" records for files whose mtime never comes back usable
   // (EXT-10): after the user resolves a content-compared conflict with
   // "keep mine", the next write to that path is granted without re-asking.
-  const keepMineMtimelessRef = useRef<Set<string>>(new Set());
+  const keepMineMtimelessRef = useRef<Set<string>>(null!);
+  if (keepMineMtimelessRef.current === null) keepMineMtimelessRef.current = new Set();
+  // Monotonic sequence for active-tab navigation / file loads so a slow read
+  // that finishes after the user switched tabs appends in the background
+  // instead of clobbering live edits.
+  const loadSeqRef = useRef(0);
+  const loadingCountRef = useRef(0);
+  // Tracks whether localStorage currently holds a buffer backup so clean tab
+  // switches skip redundant saveBufferBackups / localStorage.removeItem work.
+  const hadBackupsRef = useRef(false);
   // Latest content + originalContent + filePath are kept synchronously in refs
   // via `commitLive` and `setContent` so rapid same-tick actions never read
   // pre-render values (TABS-21).
@@ -324,6 +334,7 @@ export function useFileSession({
       snapshotActiveTab();
       const target = tabsRef.current.find((tab) => tab.id === id);
       if (!target) return;
+      loadSeqRef.current += 1;
       setActiveTab(id);
       applyTabToLive(target);
     },
@@ -345,13 +356,18 @@ export function useFileSession({
   // Load a file directly from disk into the tab model. Resolves false only
   // when `keepEdits` declined the load (see below), true otherwise.
   const loadFileDirect = useCallback(
-    async (path: string, { keepEdits = false }: { keepEdits?: boolean } = {}): Promise<boolean> => {
+    async (
+      path: string,
+      { keepEdits = false, prefetched }: { keepEdits?: boolean; prefetched?: FileData } = {},
+    ): Promise<boolean> => {
       const outgoing = filePathRef.current;
+      const mySeq = keepEdits ? loadSeqRef.current : ++loadSeqRef.current;
       // Preserve the file we're leaving in its tab before overwriting live state.
       snapshotActiveTab();
+      loadingCountRef.current += 1;
       setIsLoading(true);
       try {
-        const fileData = await readTextFile<FileData>(path);
+        const fileData = prefetched ?? (await readTextFile<FileData>(path));
         // The user left this file while the watcher's reload was reading it.
         // Applying the read would pull them back and overwrite the tab's
         // unsaved text. The tab refreshes through the background check. EXT-11.
@@ -363,6 +379,30 @@ export function useFileSession({
         // note. Decline, and let the caller raise the conflict dialog. EXT-09.
         if (keepEdits && samePath(filePathRef.current, path) && contentRef.current !== originalContentRef.current) {
           return false;
+        }
+        const loaded = {
+          filePath: fileData.path,
+          fileName: fileData.name,
+          content: fileData.content,
+          originalContent: fileData.content,
+          fileSize: fileData.size,
+          knownMtime: fileData.modified ?? 0,
+        };
+        // A newer navigation/open/new-file/tutorial landed while this read was
+        // in flight: append cleanly as a background tab instead of stealing
+        // focus or clobbering the active tab's live edits.
+        if (!keepEdits && mySeq !== loadSeqRef.current) {
+          addRecentFile(fileData.path, fileData.name);
+          const existing = findTabByPath(tabsRef.current, fileData.path);
+          if (!existing) {
+            commitTabs([...tabsRef.current, { id: newTabId(), ...loaded }]);
+          }
+          return true;
+        }
+        // Snapshot again in case the user typed into the outgoing tab while the
+        // disk read was in flight.
+        if (!samePath(filePathRef.current, fileData.path)) {
+          snapshotActiveTab();
         }
         // A fresh load is a clean slate for every overlay: a review pending from
         // the PREVIOUS file must not survive into this one (its merge view would
@@ -389,14 +429,6 @@ export function useFileSession({
         setLastFile(fileData.path);
         // Upsert the tab: reuse an existing tab for this path (e.g. a reload),
         // otherwise open a new one. Either way it becomes active. TABS-01.
-        const loaded = {
-          filePath: fileData.path,
-          fileName: fileData.name,
-          content: fileData.content,
-          originalContent: fileData.content,
-          fileSize: fileData.size,
-          knownMtime: fileData.modified ?? 0,
-        };
         const existing = findTabByPath(tabsRef.current, fileData.path);
         if (existing) {
           commitTabs(tabsRef.current.map((tab) => (tab.id === existing.id ? { ...tab, ...loaded } : tab)));
@@ -427,7 +459,8 @@ export function useFileSession({
         // Surface the actual Rust error so size/not-found failures reach the user.
         showToast(errMessage(error) || t("toast.failedToOpenFile"), "error");
       } finally {
-        setIsLoading(false);
+        loadingCountRef.current = Math.max(0, loadingCountRef.current - 1);
+        if (loadingCountRef.current === 0) setIsLoading(false);
       }
       return true;
     },
@@ -646,7 +679,9 @@ export function useFileSession({
   // like any other saved location (tabs, recents, autosave).
   const saveViaDownloads = useCallback(
     async (name: string, data: string): Promise<string | null> => {
-      const result = await saveToDownloads(normalizeMarkdownFileName(name), data);
+      const normalized = normalizeMarkdownFileName(name);
+      const mime = isHtmlPath(normalized) ? "text/html" : "text/markdown";
+      const result = await saveToDownloads(normalized, data, mime);
       if (!result.ok || !result.path) {
         showToast(result.error || t("toast.couldNotSaveToDownloads"), "error");
         return null;
@@ -731,6 +766,7 @@ export function useFileSession({
   // stays open in its tab, so nothing is discarded). Reuses a pristine empty
   // untitled tab if one exists, and numbers new ones Untitled-N.md. TABS-01/08.
   const handleNewFile = useCallback(() => {
+    loadSeqRef.current += 1;
     // Snapshot FIRST: the active tab's stored entry lags the live buffer until
     // the next switch, so a freshly-typed Untitled tab still looked "pristine
     // and empty" and New File silently did nothing. TABS-17.
@@ -769,6 +805,7 @@ export function useFileSession({
   // the current file is left untouched. Split view shows source and result.
   const openTutorial = useCallback(
     (tutorialContent: string) => {
+      loadSeqRef.current += 1;
       const name = "Welcome to Paperling.md";
       // Normalize line endings ONCE, up front: the editor's doc normalizes
       // \r\n to \n on insert, so a CRLF tutorial.md (Windows checkout) made
@@ -825,12 +862,86 @@ export function useFileSession({
         // the OS dialog was last. SAVE-05.
         defaultPath: dirOf(filePathRef.current) ?? lastUsedDirectory(getRecentFiles()) ?? undefined,
       });
-      if (typeof selected === "string") await loadFile(selected);
-      else if (Array.isArray(selected)) for (const path of selected) await loadFile(path);
+      if (typeof selected === "string") {
+        await loadFile(selected);
+      } else if (Array.isArray(selected) && selected.length > 0) {
+        if (selected.length === 1) {
+          await loadFile(selected[0]);
+          return;
+        }
+        const uniquePaths: string[] = [];
+        for (const p of selected) {
+          if (!uniquePaths.some((u) => samePath(u, p))) uniquePaths.push(p);
+        }
+        const mySeq = ++loadSeqRef.current;
+        const toRead = uniquePaths.filter((p) => !findTabByPath(tabsRef.current, p));
+        if (toRead.length > 0) {
+          snapshotActiveTab();
+          loadingCountRef.current += 1;
+          setIsLoading(true);
+          try {
+            const results = await Promise.allSettled(toRead.map((p) => readTextFile<FileData>(p)));
+            const newTabs: TabState[] = [];
+            for (const res of results) {
+              if (res.status === "fulfilled") {
+                const fileData = res.value;
+                if (findTabByPath(tabsRef.current, fileData.path) || findTabByPath(newTabs, fileData.path)) continue;
+                addRecentFile(fileData.path, fileData.name);
+                newTabs.push({
+                  id: newTabId(),
+                  filePath: fileData.path,
+                  fileName: fileData.name,
+                  content: fileData.content,
+                  originalContent: fileData.content,
+                  fileSize: fileData.size,
+                  knownMtime: fileData.modified ?? 0,
+                });
+              } else {
+                console.error("Failed to load file:", res.reason);
+                showToast(errMessage(res.reason) || t("toast.failedToOpenFile"), "error");
+              }
+            }
+            if (newTabs.length > 0) {
+              if (mySeq === loadSeqRef.current) {
+                snapshotActiveTab();
+                const prevLive = liveRef.current;
+                const activeIdx = tabsRef.current.findIndex((tab) => tab.id === activeTabIdRef.current);
+                const active = activeIdx >= 0 ? tabsRef.current[activeIdx] : undefined;
+                const pristine =
+                  active && !active.filePath && !prevLive.filePath && prevLive.content === "" && prevLive.originalContent === "";
+                if (pristine) {
+                  const next = [...tabsRef.current];
+                  next.splice(activeIdx, 1, ...newTabs);
+                  commitTabs(next);
+                } else {
+                  commitTabs([...tabsRef.current, ...newTabs]);
+                }
+              } else {
+                commitTabs([...tabsRef.current, ...newTabs]);
+              }
+            }
+          } finally {
+            loadingCountRef.current = Math.max(0, loadingCountRef.current - 1);
+            if (loadingCountRef.current === 0) setIsLoading(false);
+          }
+        }
+        if (mySeq === loadSeqRef.current) {
+          for (let i = uniquePaths.length - 1; i >= 0; i--) {
+            const target = findTabByPath(tabsRef.current, uniquePaths[i]);
+            if (target) {
+              if (target.id !== activeTabIdRef.current) {
+                activateTab(target.id);
+                if (getOpenInReader()) setMode("preview");
+              }
+              break;
+            }
+          }
+        }
+      }
     } catch (error) {
       console.error("Failed to open file dialog:", error);
     }
-  }, [loadFile]);
+  }, [activateTab, commitTabs, loadFile, newTabId, setMode, showToast, snapshotActiveTab]);
 
   // Save As — always prompts for a new path, even if a path is already set.
   const handleSaveAs = useCallback(async () => {
@@ -982,7 +1093,10 @@ export function useFileSession({
     setConflictPrompt(null);
     if (path) void loadFileDirect(path);
   }, [loadFileDirect, setConflictPrompt]);
-  const reloadKeepingEdits = useCallback((path: string) => loadFileDirect(path, { keepEdits: true }), [loadFileDirect]);
+  const reloadKeepingEdits = useCallback(
+    (path: string, prefetched?: FileData) => loadFileDirect(path, { keepEdits: true, prefetched }),
+    [loadFileDirect],
+  );
   useExternalChangeWatcher({
     filePathRef,
     contentRef,
@@ -1059,13 +1173,20 @@ export function useFileSession({
       }
     }
     if (dirtyBackgroundTabs.length === 0) return;
+    let cancelled = false;
     const timer = window.setTimeout(async () => {
       for (const tab of dirtyBackgroundTabs) {
+        if (cancelled) return;
         const path = tab.filePath!;
         const key = pathKey(path);
         if (parkedAutosavePathsRef.current.has(key)) continue;
+        const currentBefore = tabsRef.current.find((t) => t.id === tab.id);
+        if (!currentBefore || currentBefore.id === activeTabIdRef.current || currentBefore.content !== tab.content) {
+          continue;
+        }
         try {
           const info = await invoke<{ modified: number }>("get_file_info", { path });
+          if (cancelled) return;
           const decision = decideDiskChange(tab.knownMtime, info?.modified ?? 0);
           if (decision.kind === "changed") {
             const alreadyParked = parkedAutosavePathsRef.current.has(key);
@@ -1083,6 +1204,7 @@ export function useFileSession({
               keepMineMtimelessRef.current.delete(key);
             } else {
               const disk = await readTextFile<{ content: string }>(path, { recordHistory: false }).catch(() => null);
+              if (cancelled) return;
               if (disk !== null && typeof disk.content === "string" && disk.content !== tab.originalContent) {
                 const alreadyParked = parkedAutosavePathsRef.current.has(key);
                 parkedAutosavePathsRef.current.set(key, info?.modified ?? 0);
@@ -1095,6 +1217,12 @@ export function useFileSession({
                 continue;
               }
             }
+          }
+          // Re-verify right before writing: the tab may have become active, been
+          // closed, or been edited while the stat/read was in flight.
+          const currentNow = tabsRef.current.find((t) => t.id === tab.id);
+          if (cancelled || !currentNow || currentNow.id === activeTabIdRef.current || currentNow.content !== tab.content) {
+            continue;
           }
           const mtime = await saveTextFile(path, tab.content, { background: true });
           // Only mark saved if the snapshot still holds exactly what we wrote.
@@ -1110,19 +1238,25 @@ export function useFileSession({
         }
       }
     }, 1500);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [autoSaveEnabled, commitTabs, showToast, tabs]);
 
   // External-change detection for BACKGROUND tabs. The active tab is handled by
   // useExternalChangeWatcher; clean background tabs refresh silently, while a
-  // dirty one advances its mtime and shows a one-time warning. TABS-06. Runs on
-  // focus and on the visible-window interval; `checking` keeps a slow pass from
-  // overlapping the next tick. EXT-07.
+  // dirty one parks its path and shows a one-time warning. TABS-06. Runs on
+  // focus and on a 5 s visible-window interval (batching all changed background
+  // tabs into a single commitTabs update per tick); `checking` keeps a slow
+  // pass from overlapping the next tick. EXT-07.
   useEffect(() => {
+    const BACKGROUND_EXTERNAL_CHECK_MS = 5000;
     let checking = false;
     const checkBackgroundTabs = async () => {
       const activeId = activeTabIdRef.current;
       const backgroundTabs = tabsRef.current.filter((tab) => tab.id !== activeId && tab.filePath);
+      const pendingUpdates = new Map<string, (current: TabState) => TabState>();
       for (const tab of backgroundTabs) {
         // A background autosave of this tab overlapping the stat would read
         // as an external change (EXT-08); leave it to the next tick.
@@ -1139,32 +1273,33 @@ export function useFileSession({
           if (decision.kind === "unchanged") continue;
           if (decision.kind === "compare" && !(info.modified > 0)) continue;
           if (latest.content === latest.originalContent) {
+            let fileData: FileData | null = null;
             if (decision.kind === "compare" && latest.knownMtime > 0) {
-              const probe = await readTextFile<{ content: string }>(tab.filePath!, { recordHistory: false }).catch(() => null);
-              if (probe !== null && typeof probe.content === "string" && probe.content === latest.originalContent) {
-                commitTabs(
-                  tabsRef.current.map((current) =>
-                    current.id === tab.id && current.knownMtime === latest.knownMtime
-                      ? { ...current, knownMtime: info.modified }
-                      : current,
-                  ),
-                );
-                continue;
+              const probe = await readTextFile<FileData>(tab.filePath!, { recordHistory: false }).catch(() => null);
+              if (probe !== null && typeof probe.content === "string") {
+                if (probe.content === latest.originalContent) {
+                  const expectedMtime = latest.knownMtime;
+                  const newMtime = info.modified;
+                  pendingUpdates.set(tab.id, (current) =>
+                    current.knownMtime === expectedMtime ? { ...current, knownMtime: newMtime } : current,
+                  );
+                  continue;
+                }
+                // Content changed on an mtime rollback: reuse the already-read FileData.
+                fileData = probe;
               }
             }
-            const fileData = await readTextFile<FileData>(tab.filePath!);
-            commitTabs(
-              tabsRef.current.map((current) =>
-                current.id === tab.id
-                  ? {
-                      ...current,
-                      content: fileData.content,
-                      originalContent: fileData.content,
-                      fileSize: fileData.size,
-                      knownMtime: fileData.modified ?? 0,
-                    }
-                  : current,
-              ),
+            const loaded = fileData ?? (await readTextFile<FileData>(tab.filePath!));
+            pendingUpdates.set(tab.id, (current) =>
+              current.id === tab.id && current.id !== activeTabIdRef.current && current.content === current.originalContent
+                ? {
+                    ...current,
+                    content: loaded.content,
+                    originalContent: loaded.content,
+                    fileSize: loaded.size,
+                    knownMtime: loaded.modified ?? 0,
+                  }
+                : current,
             );
           } else {
             let changed = decision.kind === "changed";
@@ -1186,6 +1321,17 @@ export function useFileSession({
           // Missing files and stat failures are surfaced when the tab is saved.
         }
       }
+      if (pendingUpdates.size > 0) {
+        let changed = false;
+        const nextTabs = tabsRef.current.map((current) => {
+          const apply = pendingUpdates.get(current.id);
+          if (!apply) return current;
+          const updated = apply(current);
+          if (updated !== current) changed = true;
+          return updated;
+        });
+        if (changed) commitTabs(nextTabs);
+      }
     };
     return subscribeExternalChecks(() => {
       if (checking) return;
@@ -1193,7 +1339,7 @@ export function useFileSession({
       void checkBackgroundTabs().finally(() => {
         checking = false;
       });
-    });
+    }, BACKGROUND_EXTERNAL_CHECK_MS);
   }, [commitTabs, showToast]);
 
   // Persist the whole open-tab session so a relaunch reopens every saved tab,
@@ -1222,6 +1368,16 @@ export function useFileSession({
   // debounce window of work. Clean tabs are skipped (disk holds their state),
   // so saved/closed/reverted tabs age out of the store automatically.
   useEffect(() => {
+    // Fast path: 0 dirty tabs, 0 pending boot backups, and nothing stored in
+    // localStorage — clean tab switches skip timers and storage churn entirely.
+    if (
+      !booting &&
+      !hadBackupsRef.current &&
+      content === originalContent &&
+      !tabs.some((tab) => tab.id !== activeTabIdRef.current && tab.content !== tab.originalContent)
+    ) {
+      return;
+    }
     const id = window.setTimeout(() => {
       const liveBackups = collectBufferBackups(tabsRef.current, activeTabIdRef.current, liveRef.current, currentLineRef.current);
       // HOT-08 (#228): the first note is editable before every disk read
@@ -1234,7 +1390,10 @@ export function useFileSession({
         if (live.content === backup.content) return [];
         return [{ ...backup, filePath: null, fileName: `Recovered ${backup.fileName}` }];
       }) : [];
-      saveBufferBackups([...pending, ...liveBackups]);
+      const combined = [...pending, ...liveBackups];
+      if (combined.length === 0 && !hadBackupsRef.current) return;
+      saveBufferBackups(combined);
+      hadBackupsRef.current = combined.length > 0;
     }, 800);
     return () => window.clearTimeout(id);
   }, [booting, tabs, content, originalContent]);
@@ -1250,13 +1409,16 @@ export function useFileSession({
     if (bootResolved) return;
     bootResolved = true;
     const backups = loadBufferBackups();
+    hadBackupsRef.current = backups.length > 0;
     pendingBootBackupsRef.current = backups;
     void (async () => {
       let cliFile: string | null = null;
-      try {
-        cliFile = await invoke<string | null>("get_cli_file");
-      } catch {
-        // Browser development mode or an older backend: restore only.
+      if (!IS_MOBILE) {
+        try {
+          cliFile = await invoke<string | null>("get_cli_file");
+        } catch {
+          // Browser development mode or an older backend: restore only.
+        }
       }
       // Android "Open with": the Kotlin side copies the picked file into the
       // app cache and leaves a marker; pull it once. On the phone it wins the
@@ -1313,53 +1475,104 @@ export function useFileSession({
       let activeId: string | null = null;
       let recoveredCount = 0;
       const readOrder = activePath ? [activePath, ...paths.filter((p) => !samePath(p, activePath))] : paths;
-      for (const path of readOrder) {
+
+      const handleReadSuccess = (path: string, fileData: FileData) => {
         const pKey = pathKey(path);
-        try {
-          const fileData = await readTextFile<FileData>(path);
+        const id = newTabId();
+        const backup = backupByPath.get(pKey) ?? backupByPath.get(pathKey(fileData.path));
+        const hasBackup = backup !== undefined && backup.content !== fileData.content;
+        if (hasBackup) recoveredCount += 1;
+        if (hasBackup && backup && !matchesBackupOriginal(backup, fileData.content)) {
+          parkedAutosavePathsRef.current.set(pathKey(fileData.path), fileData.modified ?? 0);
+        }
+        const entry: TabState = {
+          id,
+          filePath: fileData.path,
+          fileName: fileData.name,
+          content: hasBackup && backup ? backup.content : fileData.content,
+          originalContent: fileData.content,
+          fileSize: fileData.size,
+          knownMtime: fileData.modified ?? 0,
+          cursorLine: backup?.cursorLine ?? cursorByPath.get(pKey),
+        };
+        loaded.push(entry);
+        if (samePath(path, activePath)) activeId = id;
+        return { entry, backup };
+      };
+
+      const handleReadFailure = (path: string, error: unknown) => {
+        const pKey = pathKey(path);
+        const backup = backupByPath.get(pKey);
+        if (backup) {
+          recoveredCount += 1;
           const id = newTabId();
-          const backup = backupByPath.get(pKey) ?? backupByPath.get(pathKey(fileData.path));
-          const hasBackup = backup !== undefined && backup.content !== fileData.content;
-          if (hasBackup) recoveredCount += 1;
-          if (hasBackup && backup && backup.originalContent !== fileData.content) {
-            parkedAutosavePathsRef.current.set(pathKey(fileData.path), fileData.modified ?? 0);
-          }
           loaded.push({
             id,
-            filePath: fileData.path,
-            fileName: fileData.name,
-            content: hasBackup && backup ? backup.content : fileData.content,
-            originalContent: fileData.content,
-            fileSize: fileData.size,
-            knownMtime: fileData.modified ?? 0,
-            cursorLine: backup?.cursorLine ?? cursorByPath.get(pKey),
+            filePath: null,
+            fileName: backup.fileName,
+            content: backup.content,
+            originalContent: backup.originalContent ?? (backup.content === "" ? "\0" : ""),
+            fileSize: new TextEncoder().encode(backup.content).length,
+            knownMtime: 0,
+            cursorLine: backup.cursorLine,
           });
           if (samePath(path, activePath)) activeId = id;
-          if (samePath(path, activePath) && tabsRef.current.length === 0) {
-            const first = loaded[loaded.length - 1];
+        }
+        const message = errMessage(error);
+        if (forcedFile && samePath(path, forcedFile)) showToast(t("toast.couldNotOpenFile", { name: message || path }), "error");
+        else if (/too large/i.test(message)) showToast(t("toast.couldNotRestore", { path, message }), "error");
+      };
+
+      // Paint the active tab first, then yield a frame before reading remaining
+      // background session tabs concurrently in a bounded pool of 6 (BOOT-03).
+      if (readOrder.length > 0) {
+        const firstPath = readOrder[0];
+        try {
+          const fileData = await readTextFile<FileData>(firstPath);
+          const { entry: first, backup } = handleReadSuccess(firstPath, fileData);
+          if (samePath(firstPath, activePath) && tabsRef.current.length === 0) {
             pendingBootBackupsRef.current = pendingBootBackupsRef.current.filter((candidate) => candidate !== backup);
-            publishedIds.add(id);
+            publishedIds.add(first.id);
             commitTabs([first]);
-            setActiveTab(id);
+            setActiveTab(first.id);
             applyTabToLive(first);
             if (getOpenInReader()) setMode("preview");
             await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
           }
         } catch (error) {
-          const backup = backupByPath.get(pKey);
-          if (backup) {
-            recoveredCount += 1;
-            const id = newTabId();
-            loaded.push({ id, filePath: null, fileName: backup.fileName, content: backup.content,
-              originalContent: backup.originalContent, fileSize: new TextEncoder().encode(backup.content).length,
-              knownMtime: 0, cursorLine: backup.cursorLine });
-            if (samePath(path, activePath)) activeId = id;
-          }
-          const message = errMessage(error);
-          if (forcedFile && samePath(path, forcedFile)) showToast(t("toast.couldNotOpenFile", { name: message || path }), "error");
-          else if (/too large/i.test(message)) showToast(t("toast.couldNotRestore", { path, message }), "error");
+          handleReadFailure(firstPath, error);
         }
       }
+
+      const bgPaths = readOrder.slice(1);
+      if (bgPaths.length > 0) {
+        const BOOT_CONCURRENCY = 6;
+        type BgOutcome = { ok: true; path: string; fileData: FileData } | { ok: false; path: string; error: unknown };
+        const bgResults = new Array<BgOutcome>(bgPaths.length);
+        let nextIdx = 0;
+        const workerCount = Math.min(BOOT_CONCURRENCY, bgPaths.length);
+        await Promise.allSettled(
+          Array.from({ length: workerCount }, async () => {
+            while (nextIdx < bgPaths.length) {
+              const idx = nextIdx++;
+              const path = bgPaths[idx];
+              try {
+                // Skip IndexedDB fileHistory writes for restored background tabs
+                // so cold boot doesn't queue N history transactions.
+                const fileData = await readTextFile<FileData>(path, { recordHistory: false });
+                bgResults[idx] = { ok: true, path, fileData };
+              } catch (error) {
+                bgResults[idx] = { ok: false, path, error };
+              }
+            }
+          }),
+        );
+        for (const outcome of bgResults) {
+          if (outcome.ok) handleReadSuccess(outcome.path, outcome.fileData);
+          else handleReadFailure(outcome.path, outcome.error);
+        }
+      }
+
       // Untitled dirty buffers become tabs of their own.
       for (const b of untitledBackups) {
         recoveredCount += 1;
@@ -1369,7 +1582,7 @@ export function useFileSession({
           filePath: null,
           fileName: b.fileName,
           content: b.content,
-          originalContent: b.originalContent,
+          originalContent: b.originalContent ?? "",
           fileSize: new TextEncoder().encode(b.content).length,
           knownMtime: 0,
           cursorLine: b.cursorLine,
@@ -1380,6 +1593,11 @@ export function useFileSession({
       // Save As or explicit Close/Discard while a background read is held
       // must not resurrect its stale launch snapshot at the final merge.
       loaded = loaded.filter((tab) => !publishedIds.has(tab.id));
+      const pathOrderIndex = (tab: TabState) => {
+        if (!tab.filePath) return paths.length;
+        const idx = paths.findIndex((p) => samePath(p, tab.filePath));
+        return idx === -1 ? paths.length : idx;
+      };
       if (recoveredCount > 0) {
         showToast(
           recoveredCount === 1
@@ -1418,14 +1636,12 @@ export function useFileSession({
         });
         const merged = [...fresh, ...tabsRef.current];
         // Retain the original tab-strip order despite active-first reads.
-        merged.sort((a, b) => {
-          const index = (tab: TabState) => tab.filePath ? paths.indexOf(tab.filePath) : paths.length;
-          return index(a) - index(b);
-        });
+        merged.sort((a, b) => pathOrderIndex(a) - pathOrderIndex(b));
         commitTabs(merged);
         setBooting(false);
         return;
       }
+      loaded.sort((a, b) => pathOrderIndex(a) - pathOrderIndex(b));
       if (!activeId || !loaded.some((tab) => tab.id === activeId)) activeId = loaded[0].id;
       const activeTab = loaded.find((tab) => tab.id === activeId)!;
       bumpDocSwap();

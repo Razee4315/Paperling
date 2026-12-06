@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { collectBufferBackups, type TabState } from "./tabsModel";
-import { loadBufferBackups, saveBufferBackups, type BufferBackup } from "./bufferBackup";
+import { loadBufferBackups, matchesBackupOriginal, saveBufferBackups, type BufferBackup } from "./bufferBackup";
 
 const tab = (over: Partial<TabState> & { id: string }): TabState => ({
   filePath: null,
@@ -63,6 +63,27 @@ describe("bufferBackup store", () => {
     ]);
     const loaded = loadBufferBackups();
     expect(loaded.map((b) => b.fileName)).toEqual(["ok.md"]);
+  });
+
+  it("compacts saved-path backups to a fingerprint while preserving legacy originalContent compatibility", () => {
+    const original = "original baseline ".repeat(500);
+    saveBufferBackups([
+      { filePath: "C:/note.md", fileName: "note.md", content: "edited text", originalContent: original, cursorLine: 12 },
+    ]);
+    const raw = localStorage.getItem("paperling.buffer-backup.v1")!;
+    expect(raw).not.toContain("original baseline");
+    const [compact] = loadBufferBackups();
+    expect(compact.originalContent).toBeUndefined();
+    expect(compact.originalLength).toBe(original.length);
+    expect(typeof compact.originalHash).toBe("string");
+    expect(matchesBackupOriginal(compact, original)).toBe(true);
+    expect(matchesBackupOriginal(compact, `${original}!`)).toBe(false);
+    expect(matchesBackupOriginal(compact, `${original.slice(0, -1)}X`)).toBe(false);
+
+    // Legacy backups carrying full originalContent still work seamlessly.
+    const legacy: BufferBackup = { filePath: "C:/note.md", fileName: "note.md", content: "edited", originalContent: "base" };
+    expect(matchesBackupOriginal(legacy, "base")).toBe(true);
+    expect(matchesBackupOriginal(legacy, "changed")).toBe(false);
   });
 });
 

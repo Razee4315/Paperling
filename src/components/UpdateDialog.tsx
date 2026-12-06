@@ -66,16 +66,22 @@ const NOTES_COMPONENTS: Components = {
     ),
 };
 
+const NOTES_REMARK_PLUGINS = [remarkGfm];
+
 /**
  * Checks GitHub Releases (latest.json) once on startup and, if a newer signed
  * build exists, offers Update / Skip-this-version / Later. "Skip" is remembered
  * per version; "Later" just dismisses until the next launch. The check is
  * silent on failure — dev builds and offline machines must never see an error
  * popup they can't act on.
+ *
+ * When `initialUpdate` is supplied by the parent's lightweight startup check
+ * (PERF-BOOT), this component skips its own timer so `UpdateDialog` and its
+ * `react-markdown` dependency are only ever loaded when an update exists.
  */
-export function UpdateDialog() {
+export function UpdateDialog({ initialUpdate, onDismiss }: { initialUpdate?: Update | null; onDismiss?: () => void } = {}) {
     const { t } = useI18n();
-    const [update, setUpdate] = useState<Update | null>(null);
+    const [update, setUpdate] = useState<Update | null>(initialUpdate ?? null);
     const [phase, setPhase] = useState<Phase>("available");
     // 0..1 once the content length is known; -1 = indeterminate.
     const [progress, setProgress] = useState(0);
@@ -89,6 +95,10 @@ export function UpdateDialog() {
     // version line, never a wall of raw markdown.
     const notes = useMemo(() => (update?.body ? cleanReleaseNotes(update.body) : ""), [update]);
 
+    useEffect(() => {
+        if (initialUpdate !== undefined) setUpdate(initialUpdate);
+    }, [initialUpdate]);
+
     // Escape dismisses like "Later", and Tab stays inside the dialog — the
     // same keyboard contract as the Settings modal. Disabled while busy: a
     // download/install in flight can't be cancelled, so dismissal would only
@@ -99,6 +109,7 @@ export function UpdateDialog() {
             if (e.key === "Escape") {
                 e.preventDefault();
                 setUpdate(null);
+                onDismiss?.();
             }
         };
         document.addEventListener("keydown", onKey);
@@ -107,9 +118,10 @@ export function UpdateDialog() {
             document.removeEventListener("keydown", onKey);
             detach();
         };
-    }, [update, busy]);
+    }, [update, busy, onDismiss]);
 
     useEffect(() => {
+        if (initialUpdate !== undefined) return;
         let cancelled = false;
         const timer = window.setTimeout(() => {
             if (cancelled) return;
@@ -128,11 +140,14 @@ export function UpdateDialog() {
             cancelled = true;
             window.clearTimeout(timer);
         };
-    }, []);
+    }, [initialUpdate]);
 
     if (!update) return null;
 
-    const dismiss = () => setUpdate(null);
+    const dismiss = () => {
+        setUpdate(null);
+        onDismiss?.();
+    };
 
     const skipVersion = () => {
         setSkippedUpdateVersion(update.version);
@@ -188,7 +203,7 @@ export function UpdateDialog() {
                                 {t("dialog.whatsNew")}
                             </div>
                             <div className="max-h-52 overflow-y-auto pr-1 -mr-1">
-                                <Markdown remarkPlugins={[remarkGfm]} components={NOTES_COMPONENTS}>
+                                <Markdown remarkPlugins={NOTES_REMARK_PLUGINS} components={NOTES_COMPONENTS}>
                                     {notes}
                                 </Markdown>
                             </div>
