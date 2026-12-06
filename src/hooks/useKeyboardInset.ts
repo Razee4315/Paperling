@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { keyboardInset } from "../utils/keyboardInset";
+import { IS_MOBILE } from "../utils/platform";
 
 /**
  * Publishes the on-screen keyboard's height as the CSS variable
@@ -24,6 +25,9 @@ export function useKeyboardInset(): void {
         if (!visual) return;
 
         let keyboardOpen = false;
+        let lastInset = 0;
+        let revealTimer: number | undefined;
+        root.style.setProperty("--keyboard-inset", "0px");
 
         const apply = () => {
             const inset = keyboardInset({
@@ -32,6 +36,8 @@ export function useKeyboardInset(): void {
                 offsetTop: visual.offsetTop,
                 scale: visual.scale,
             });
+            if (inset === lastInset) return;
+            lastInset = inset;
             keyboardOpen = inset > 0;
             root.style.setProperty("--keyboard-inset", `${inset}px`);
             // Consumers key off this class to yield space to the IME (e.g. the
@@ -44,9 +50,11 @@ export function useKeyboardInset(): void {
 
         const revealFocusedField = () => {
             if (!keyboardOpen) return;
+            if (revealTimer !== undefined) window.clearTimeout(revealTimer);
             // The keyboard opening (or a second tap into another field) lands
             // after the focus event; give the IME a beat to settle first.
-            window.setTimeout(() => {
+            revealTimer = window.setTimeout(() => {
+                revealTimer = undefined;
                 const active = document.activeElement;
                 if (!(active instanceof HTMLElement)) return;
                 if (!/(input|textarea)/i.test(active.tagName) && !active.isContentEditable) return;
@@ -65,15 +73,20 @@ export function useKeyboardInset(): void {
 
         apply();
         visual.addEventListener("resize", apply);
-        visual.addEventListener("scroll", apply);
         window.addEventListener("resize", apply);
-        window.addEventListener("focusin", revealFocusedField);
+        if (IS_MOBILE) {
+            visual.addEventListener("scroll", apply);
+            window.addEventListener("focusin", revealFocusedField);
+        }
 
         return () => {
+            if (revealTimer !== undefined) window.clearTimeout(revealTimer);
             visual.removeEventListener("resize", apply);
-            visual.removeEventListener("scroll", apply);
             window.removeEventListener("resize", apply);
-            window.removeEventListener("focusin", revealFocusedField);
+            if (IS_MOBILE) {
+                visual.removeEventListener("scroll", apply);
+                window.removeEventListener("focusin", revealFocusedField);
+            }
             root.style.removeProperty("--keyboard-inset");
             root.classList.remove("kb-open");
         };

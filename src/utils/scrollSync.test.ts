@@ -141,6 +141,17 @@ describe("line-anchored sync (SYNC-01) and mode handoff (MODE-01)", () => {
         expect(code.lines).toEqual([]);
         expect(code.fractions).toEqual([]);
     });
+
+    it("does not invoke getTopLine on notify() while sync is disabled until handoff/lastTopLine needs it", () => {
+        const sync = createScrollSync();
+        const getTopLine = vi.fn(() => 88);
+        sync.register("preview", { setFraction: () => {}, getTopLine });
+        sync.notify("preview", 0.25);
+        sync.notify("preview", 0.5);
+        expect(getTopLine).not.toHaveBeenCalled();
+        expect(sync.lastTopLine("preview")).toBe(88);
+        expect(getTopLine).toHaveBeenCalledTimes(1);
+    });
 });
 
 describe("offsetToLine / lineToOffset", () => {

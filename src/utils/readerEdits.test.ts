@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyReaderChange, applyReaderEdit, readerChange, readerEditRange, readerHtmlToMarkdown, readerIslands } from "./readerEdits";
+import { applyReaderChange, applyReaderEdit, computeLineStarts, preloadReaderConverter, readerChange, readerEditRange, readerHtmlToMarkdown, readerIslands } from "./readerEdits";
 
 describe("Reader block edits (READ-02)", () => {
     it("changes only the selected duplicate paragraph, preserving CRLF, frontmatter and diagrams", () => {
@@ -69,5 +69,36 @@ describe("Reader block edits (READ-02)", () => {
         expect(applyReaderChange(after, change, true)).toBe(before);
         expect(applyReaderChange(after.replace("changed", "external"), change, true)).toBeNull();
         expect(readerChange(before, before)).toBeNull();
+    });
+
+    it("computeLineStarts matches single-call readerEditRange across LF and CRLF (PERF-A3)", () => {
+        for (const eol of ["\n", "\r\n"]) {
+            const doc = ["# Title", "", "Alpha **one**", "", "- [ ] task [[Link]] #tag", "- [x] done", ""].join(eol);
+            const starts = computeLineStarts(doc);
+            for (const [s, e, tag] of [
+                [1, 1, "H1"],
+                [3, 3, "P"],
+                [5, 6, "UL"],
+            ] as const) {
+                const withTable = readerEditRange(doc, s, e, tag, starts);
+                const withoutTable = readerEditRange(doc, s, e, tag);
+                expect(withTable).toEqual(withoutTable);
+                expect(withTable).not.toBeNull();
+            }
+            expect(readerEditRange(doc, 99, 99, "P", starts)).toBeNull();
+        }
+    });
+
+    it("produces matching Markdown before and after lazy-loading Turndown (PERF-A3)", async () => {
+        const samples = [
+            "<p>Hello <strong>world</strong> and <em>italic</em> <code>code</code> <del>old</del></p>",
+            '<h3>Heading <a href="https://example.com">link</a></h3>',
+            '<ol start="3"><li>third</li><li>fourth</li></ol>',
+            '<ul><li><input type="checkbox" data-md-src="[X]"> ship <mark data-md-src="==fast==">fast</mark></li></ul>',
+        ];
+        const before = samples.map((html) => readerHtmlToMarkdown(html, false));
+        await preloadReaderConverter();
+        const after = samples.map((html) => readerHtmlToMarkdown(html, false));
+        expect(before).toEqual(after);
     });
 });

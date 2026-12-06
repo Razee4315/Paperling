@@ -507,12 +507,44 @@ export interface PrepareExportOptions {
     lightDiagrams?: boolean;
     /** Optional diagram renderer override (primarily for tests). */
     renderMermaid?: (code: string) => Promise<string>;
+    /** Fold DOCX-specific KaTeX/checkbox flattening into the same DOMParser pass. */
+    forDocx?: boolean;
+}
+
+const BLOB_INLINE_CONCURRENCY = 6;
+
+function applyDocxTransforms(doc: Document, root: HTMLElement): void {
+    root.querySelectorAll(".katex").forEach((katexEl) => {
+        const tex = katexEl.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim()
+            || katexEl.querySelector(".katex-mathml")?.textContent?.trim()
+            || katexEl.textContent?.trim()
+            || "";
+        const code = doc.createElement("code");
+        code.textContent = tex;
+        katexEl.replaceWith(code);
+    });
+
+    root.querySelectorAll('input[type="checkbox"]').forEach((box) => {
+        const marker = doc.createTextNode(box.hasAttribute("checked") ? "☑ " : "☐ ");
+        box.replaceWith(marker);
+    });
+}
+
+let katexCssCache: string | null = null;
+async function loadKatexCss(): Promise<string> {
+    if (katexCssCache !== null) return katexCssCache;
+    const mod = await import("katex/dist/katex.min.css?raw");
+    katexCssCache = mod.default;
+    return katexCssCache;
 }
 
 export async function prepareExportHtml(rawHtml: string, opts: PrepareExportOptions = {}): Promise<string> {
     const doc = new DOMParser().parseFromString(`<div id="__export_root">${rawHtml}</div>`, "text/html");
     const root = doc.getElementById("__export_root");
     if (!root) return rawHtml;
+
+    // Preload KaTeX CSS on demand only when the exported HTML actually contains KaTeX markup.
+    const katexCssPromise = !opts.forDocx && rawHtml.includes("katex") ? loadKatexCss() : null;
 
     root.querySelectorAll("button").forEach((b) => b.remove());
     root.querySelectorAll(".material-symbols-outlined").forEach((s) => s.remove());
@@ -557,24 +589,39 @@ export async function prepareExportHtml(rawHtml: string, opts: PrepareExportOpti
     // (PERF-02); unwrap them so exported HTML is plain markdown output.
     root.querySelectorAll(".md-block").forEach((wrapper) => wrapper.replaceWith(...Array.from(wrapper.childNodes)));
 
-    for (const img of Array.from(root.querySelectorAll("img"))) {
-        const src = img.getAttribute("src") || "";
-        if (!src.startsWith("blob:")) continue;
-        try {
-            const blob = await (await fetch(src)).blob();
-            const dataUri = await new Promise<string>((resolve, reject) => {
-                const fr = new FileReader();
-                fr.onload = () => resolve(fr.result as string);
-                fr.onerror = () => reject(fr.error);
-                fr.readAsDataURL(blob);
-            });
-            img.setAttribute("src", dataUri);
-        } catch (err) {
-            // Blob already revoked or unreadable — leave the src; the alt text
-            // still communicates what belonged there.
-            console.warn("Could not inline blob image for export:", err);
-        }
+    if (opts.forDocx) {
+        applyDocxTransforms(doc, root);
     }
+
+    const blobImages = Array.from(root.querySelectorAll("img")).filter((img) =>
+        (img.getAttribute("src") || "").startsWith("blob:"),
+    );
+    if (blobImages.length > 0) {
+        let nextIdx = 0;
+        const workers = Array.from({ length: Math.min(BLOB_INLINE_CONCURRENCY, blobImages.length) }, async () => {
+            while (nextIdx < blobImages.length) {
+                const img = blobImages[nextIdx++];
+                const src = img.getAttribute("src") || "";
+                try {
+                    const blob = await (await fetch(src)).blob();
+                    const dataUri = await new Promise<string>((resolve, reject) => {
+                        const fr = new FileReader();
+                        fr.onload = () => resolve(fr.result as string);
+                        fr.onerror = () => reject(fr.error);
+                        fr.readAsDataURL(blob);
+                    });
+                    img.setAttribute("src", dataUri);
+                } catch (err) {
+                    // Blob already revoked or unreadable — leave the src; the alt text
+                    // still communicates what belonged there.
+                    console.warn("Could not inline blob image for export:", err);
+                }
+            }
+        });
+        await Promise.all(workers);
+    }
+
+    if (katexCssPromise) await katexCssPromise;
 
     return root.innerHTML;
 }
@@ -588,13 +635,10 @@ function escapeHtml(text: string): string {
         .replace(/"/g, '&quot;');
 }
 
-// Generate standalone HTML document
-// KaTeX's stylesheet inlined into exports: the preview's DOM carries the
-// rendered KaTeX spans, whose layout depends entirely on this CSS. Without it,
-// every formula in an exported HTML/PDF rendered as jumbled, unpositioned
-// spans (EXPORT-01). Font URLs degrade gracefully to system serifs offline.
-import katexCss from "katex/dist/katex.min.css?raw";
-
+// Generate standalone HTML document. KaTeX CSS is loaded lazily on demand by
+// `loadKatexCss()` (triggered in `prepareExportHtml` / `exportToHTML` /
+// `exportToPDF` when the HTML contains `katex`) so the ~26 KB stylesheet stays
+// out of the exportUtils chunk when exporting non-math notes (EXPORT-01).
 export function generateHTML(
     htmlContent: string,
     title: string,
@@ -602,7 +646,8 @@ export function generateHTML(
     font: FontFamily,
     fontSize: FontSize,
     includeFooter: boolean = true,
-    customFont: string = ''
+    customFont: string = '',
+    katexCssOverride?: string
 ): string {
     const css = generateExportCSS(theme, font, fontSize, customFont);
     const safeTitle = escapeHtml(title);
@@ -616,6 +661,8 @@ export function generateHTML(
         ? `<footer class="export-footer">Exported from Paperling on ${date}</footer>`
         : '';
 
+    const katexCss = htmlContent.includes('katex') ? (katexCssOverride ?? katexCssCache ?? '') : '';
+
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -625,7 +672,7 @@ export function generateHTML(
     <meta name="date" content="${new Date().toISOString()}">
     <title>${safeTitle}</title>
     <style>${css}</style>
-    ${htmlContent.includes('katex') ? `<style>${katexCss}</style>` : ''}
+    ${katexCss ? `<style>${katexCss}</style>` : ''}
 </head>
 <body>
     <article>
@@ -649,7 +696,8 @@ export async function exportToHTML(
 ): Promise<boolean> {
     const title = fileName.replace(/\.(md|markdown)$/i, '');
     const cleaned = await prepareExportHtml(htmlContent);
-    const fullHTML = generateHTML(cleaned, title, theme, font, fontSize, true, customFont);
+    const katexCss = cleaned.includes('katex') ? await loadKatexCss() : undefined;
+    const fullHTML = generateHTML(cleaned, title, theme, font, fontSize, true, customFont, katexCss);
 
     // Use Tauri save dialog
     const filePath = await save({
@@ -708,20 +756,7 @@ export function prepareDocxHtml(html: string): string {
     const root = doc.getElementById("__docx_root");
     if (!root) return html;
 
-    root.querySelectorAll(".katex").forEach((katexEl) => {
-        const tex = katexEl.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim()
-            || katexEl.querySelector(".katex-mathml")?.textContent?.trim()
-            || katexEl.textContent?.trim()
-            || "";
-        const code = doc.createElement("code");
-        code.textContent = tex;
-        katexEl.replaceWith(code);
-    });
-
-    root.querySelectorAll('input[type="checkbox"]').forEach((box) => {
-        const marker = doc.createTextNode(box.hasAttribute("checked") ? "☑ " : "☐ ");
-        box.replaceWith(marker);
-    });
+    applyDocxTransforms(doc, root);
 
     return root.innerHTML;
 }
@@ -740,7 +775,7 @@ export async function exportToDocx(
     }
 
     const title = fileName.replace(/\.(md|markdown)$/i, '');
-    const cleaned = prepareDocxHtml(await prepareExportHtml(htmlContent));
+    const cleaned = await prepareExportHtml(htmlContent, { forDocx: true });
     // A minimal, unthemed document — the converter maps semantic HTML to Word
     // styles, so we deliberately don't inject the screen theme's colors here.
     const docHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body><article>${cleaned}</article></body></html>`;
@@ -950,7 +985,8 @@ export async function exportToPDF(
     // Same cleanup as HTML export — strips UI chrome (copy buttons, heading
     // anchor icons), re-renders diagrams in light palette, and inlines blob: images.
     const cleaned = await prepareExportHtml(htmlContent, { lightDiagrams: true });
-    const fullHTML = generateHTML(cleaned, title, 'light', font, fontSize, true, customFont);
+    const katexCss = cleaned.includes('katex') ? await loadKatexCss() : undefined;
+    const fullHTML = generateHTML(cleaned, title, 'light', font, fontSize, true, customFont, katexCss);
 
     const canSaveSilently =
         typeof navigator !== 'undefined' &&

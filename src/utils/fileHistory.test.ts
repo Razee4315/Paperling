@@ -147,4 +147,33 @@ describe("createFileHistory", () => {
         await history.record("/fresh.md", "new", "opened", 9_999_999);
         expect(rows.length).toBeLessThanOrEqual(MAX_TOTAL_SNAPSHOTS);
     });
+
+    it("skips excess pruning on coalesced saves and prefers listIds over full body list on inserts", async () => {
+        const { backend, rows } = memoryBackend();
+        const listSpy = vi.spyOn(backend, "list");
+        const listIdsSpy = vi.fn(async (key: string) =>
+            rows.filter((r) => r.key === key).map((r) => r.id!).reverse(),
+        );
+        backend.listIds = listIdsSpy;
+
+        const history = createFileHistory(() => backend);
+        // Initial open + first save are inserts: listIds runs, full list() is never called.
+        await history.record("/a.md", "v1", "opened", 1000);
+        await history.record("/a.md", "v2", "saved", 2000);
+        expect(listSpy).not.toHaveBeenCalled();
+        expect(listIdsSpy).toHaveBeenCalledTimes(2);
+
+        // Coalesced save inside the 5-min window: replaces in place, so neither listIds nor list runs.
+        listIdsSpy.mockClear();
+        await history.record("/a.md", "v3", "saved", 3000);
+        expect(listIdsSpy).not.toHaveBeenCalled();
+        expect(listSpy).not.toHaveBeenCalled();
+
+        // Exceeding MAX_SNAPSHOTS_PER_FILE still prunes the oldest via listIds.
+        for (let i = 0; i < MAX_SNAPSHOTS_PER_FILE + 3; i++) {
+            await history.record("/a.md", `snap-${i}`, "opened", 4000 + i);
+        }
+        expect(listSpy).not.toHaveBeenCalled();
+        expect(rows.filter((r) => r.key === "/a.md")).toHaveLength(MAX_SNAPSHOTS_PER_FILE);
+    });
 });

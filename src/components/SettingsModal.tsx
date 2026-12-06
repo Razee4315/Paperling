@@ -23,7 +23,11 @@ import {
     getReopenSession, setReopenSession,
     getRemoteImages, setRemoteImages,
     getReaderEditing, setReaderEditing,
-    getReadableLineLength, setReadableLineLength,
+    getReadingWidthMode, setReadingWidthMode,
+    getReadingWidthPx, setReadingWidthPx,
+    applyReadingWidth,
+    READING_WIDTH_DEFAULT_PX, READING_WIDTH_MIN_PX, READING_WIDTH_MAX_PX, READING_WIDTH_STEP_PX,
+    type ReadingWidthMode,
     getTextDirection, setTextDirection,
     getDirectionChordEnabled, setDirectionChordEnabled,
     getZenMode, setZenMode,
@@ -46,6 +50,12 @@ import {
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { isValidEndpoint, endpointLeaksKey, runAIAction } from "../utils/aiAssist";
 import mascotWave from "../assets/mascot/mascot-wave.png";
+import {
+    ReadingWidthDefaultIcon,
+    ReadingWidthFullIcon,
+    ReadingWidthCustomIcon,
+    ReadingWidthDiagram,
+} from "./ReadingWidthIcons";
 
 // Platform-aware AI shortcut hint (Windows/Linux: Alt+J; macOS: ⌘J). Windows
 // can't use Ctrl+J because WebView2 reserves it for its Downloads UI.
@@ -219,6 +229,104 @@ function DirectionRow({ value, showChordHint, onChange }: { value: TextDirection
     );
 }
 
+const READING_WIDTH_OPTIONS: Array<{
+    id: ReadingWidthMode;
+    labelKey: TKey;
+    Icon: typeof ReadingWidthDefaultIcon;
+}> = [
+    { id: "default", labelKey: "settings.readingWidthDefault", Icon: ReadingWidthDefaultIcon },
+    { id: "full", labelKey: "settings.readingWidthFull", Icon: ReadingWidthFullIcon },
+    { id: "custom", labelKey: "settings.readingWidthCustom", Icon: ReadingWidthCustomIcon },
+];
+
+/** Adjustable document width in reading mode (#320, RLL-01). */
+function ReadingWidthRow({
+    mode,
+    customPx,
+    onModeChange,
+    onCustomPxInput,
+    onCustomPxCommit,
+}: {
+    mode: ReadingWidthMode;
+    customPx: number;
+    onModeChange: (m: ReadingWidthMode) => void;
+    onCustomPxInput: (px: number) => void;
+    onCustomPxCommit: (px: number) => void;
+}) {
+    const { t } = useI18n();
+    const displayLabel = mode === "full" ? "100%" : `${mode === "custom" ? customPx : READING_WIDTH_DEFAULT_PX} px`;
+    return (
+        <div className="w-full px-3.5 py-3 space-y-2.5">
+            <div className="w-full flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                <div className="flex flex-col items-start min-w-0">
+                    <span id="setting-reading-width" className="text-sm font-medium text-[var(--text-primary)]">{t("settings.readingWidth")}</span>
+                    <span className="text-[11px] text-[var(--text-muted)] mt-0.5">{t("settings.readingWidthHint")}</span>
+                </div>
+                <div role="radiogroup" aria-labelledby="setting-reading-width" className="flex flex-wrap min-w-0 rounded-[var(--radius-md)] border border-[var(--border)] overflow-hidden">
+                    {READING_WIDTH_OPTIONS.map(({ id, labelKey, Icon }) => {
+                        const active = mode === id;
+                        return (
+                            <button
+                                key={id}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                onClick={() => onModeChange(id)}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium transition-colors ${active
+                                    ? "bg-[var(--accent)] text-[var(--accent-text)]"
+                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}
+                            >
+                                <Icon className="shrink-0" />
+                                {t(labelKey)}
+                            </button>
+                        );
+                    })}
+                </div>
+            </div>
+
+            <ReadingWidthDiagram
+                mode={mode}
+                customPx={customPx}
+                minPx={READING_WIDTH_MIN_PX}
+                maxPx={READING_WIDTH_MAX_PX}
+            />
+
+            {mode === "custom" && (
+                <div className="flex items-center gap-3 pt-0.5">
+                    <input
+                        type="range"
+                        min={READING_WIDTH_MIN_PX}
+                        max={READING_WIDTH_MAX_PX}
+                        step={READING_WIDTH_STEP_PX}
+                        value={customPx}
+                        aria-label={t("settings.readingWidth")}
+                        onChange={(e) => onCustomPxInput(Number(e.target.value))}
+                        onPointerUp={(e) => onCustomPxCommit(Number((e.target as HTMLInputElement).value))}
+                        onKeyUp={(e) => onCustomPxCommit(Number((e.target as HTMLInputElement).value))}
+                        onBlur={(e) => onCustomPxCommit(Number(e.target.value))}
+                        className="flex-1 accent-[var(--accent)] cursor-pointer"
+                    />
+                    <span className="text-xs font-mono tabular-nums text-[var(--text-secondary)] w-16 text-right shrink-0">
+                        {displayLabel}
+                    </span>
+                    {customPx !== READING_WIDTH_DEFAULT_PX && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                onCustomPxInput(READING_WIDTH_DEFAULT_PX);
+                                onCustomPxCommit(READING_WIDTH_DEFAULT_PX);
+                            }}
+                            className="shrink-0 px-2 py-0.5 text-[11px] rounded-[var(--radius-sm)] border border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                            {t("settings.readingWidthReset")}
+                        </button>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+}
+
 /**
  * Interface language (I18N-01 / I18N-02). "Follow system" is offered first and
  * is the default, matching Theme's System option; all concrete languages are
@@ -285,7 +393,22 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     const [reopenSession, setReopenSessionLocal] = useState(getReopenSession);
     const [remoteImages, setRemoteImagesLocal] = useState(getRemoteImages);
     const [readerEditing, setReaderEditingLocal] = useState(getReaderEditing);
-    const [readableLength, setReadableLengthLocal] = useState(getReadableLineLength);
+    const [readingWidthMode, setReadingWidthModeLocal] = useState<ReadingWidthMode>(getReadingWidthMode);
+    const [readingWidthPx, setReadingWidthPxLocal] = useState<number>(getReadingWidthPx);
+    const customCssTimerRef = useRef<number | null>(null);
+    const pendingCustomCssRef = useRef<string | null>(null);
+    const flushCustomCss = useCallback(() => {
+        if (customCssTimerRef.current !== null) {
+            window.clearTimeout(customCssTimerRef.current);
+            customCssTimerRef.current = null;
+        }
+        if (pendingCustomCssRef.current !== null) {
+            setCustomCss(pendingCustomCssRef.current);
+            pendingCustomCssRef.current = null;
+            window.dispatchEvent(new CustomEvent("paperling:custom-css-change"));
+        }
+    }, []);
+    useEffect(() => () => flushCustomCss(), [flushCustomCss]);
     const [textDirection, setTextDirectionLocal] = useState(getTextDirection);
     const [directionChord, setDirectionChordLocal] = useState(getDirectionChordEnabled);
     useEffect(() => {
@@ -412,14 +535,16 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
 
     // `matches` takes the English keyword(s) AND the translated row label, so a
     // search works in either language regardless of which one the UI is in.
+    const trimmedFilter = filter.trim();
+    const normalizedFilter = trimmedFilter.toLowerCase();
     const matches = (...texts: string[]) =>
-        !filter || texts.some((text) => text.toLowerCase().includes(filter.trim().toLowerCase()));
+        !normalizedFilter || texts.some((text) => text.toLowerCase().includes(normalizedFilter));
     // Searching for the section itself ("shortcuts", "keyboard"…) shows every
     // row; a command name ("bold") narrows the list.
-    const shortcutRowFilter = /^(shortcuts?|keyboard|key ?bindings?|hotkeys?|rebind)$/i.test(filter.trim()) ? "" : filter;
+    const shortcutRowFilter = /^(shortcuts?|keyboard|key ?bindings?|hotkeys?|rebind)$/i.test(trimmedFilter) ? "" : filter;
     const noResults =
-        !!filter.trim() &&
-        !sections.some((s) => sectionKeywords(s.id).includes(filter.trim().toLowerCase()));
+        !!trimmedFilter &&
+        !sections.some((s) => sectionKeywords(s.id).includes(normalizedFilter));
 
     return (
         <div className="fixed inset-0 z-[100] flex items-center justify-center" role="dialog" aria-modal="true" aria-label={t("settings.title")}>
@@ -429,12 +554,13 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 ref={dialogRef}
                 className="settings-shell relative z-10 w-[min(820px,95vw)] h-[min(600px,90dvh)] flex bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl overflow-hidden animate-fade-in"
             >
-                {/* Font suggestions (SET-03): filled on first focus of the
-                    custom-font input from the lazily-discovered installed
-                    families; the datalist filters natively as the user types. */}
-                <datalist id="paperling-installed-fonts">
-                    {fontSuggestions.map((f) => <option key={f} value={f} />)}
-                </datalist>
+                {/* Font suggestions (SET-03): only mount the potentially 500-option
+                    datalist while on Appearance (PERF-SET). */}
+                {section === "appearance" && (
+                    <datalist id="paperling-installed-fonts">
+                        {fontSuggestions.map((f) => <option key={f} value={f} />)}
+                    </datalist>
+                )}
                 {/* Sidebar — narrower below `sm` so the content pane keeps a
                     usable width when the 95vw modal shrinks on small screens.
                     On mobile the shell CSS turns this into a horizontal icon
@@ -748,9 +874,27 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                     )}
                                 </SettingsGroup>
                                 <SettingsGroup title={t("settings.groupReading")}>
-                                    {matches("readable line length preview width column", t("settings.readableLength")) && (
-                                        <ToggleRow label={t("settings.readableLength")} description={t("settings.readableLengthHint")} checked={readableLength}
-                                            onChange={(v) => { setReadableLengthLocal(v); setReadableLineLength(v); fire("paperling:readable-toggle", v); }} />
+                                    {matches("readable line length preview reading width column custom full default", t("settings.readingWidth"), t("settings.readableLength")) && (
+                                        <ReadingWidthRow
+                                            mode={readingWidthMode}
+                                            customPx={readingWidthPx}
+                                            onModeChange={(nextMode) => {
+                                                setReadingWidthModeLocal(nextMode);
+                                                setReadingWidthMode(nextMode);
+                                                applyReadingWidth(nextMode, readingWidthPx);
+                                                fire("paperling:readable-toggle", nextMode !== "full");
+                                                window.dispatchEvent(new CustomEvent("paperling:reading-width-change", { detail: { mode: nextMode, px: readingWidthPx } }));
+                                            }}
+                                            onCustomPxInput={(nextPx) => {
+                                                setReadingWidthPxLocal(nextPx);
+                                                applyReadingWidth("custom", nextPx);
+                                            }}
+                                            onCustomPxCommit={(nextPx) => {
+                                                setReadingWidthPx(nextPx);
+                                                applyReadingWidth("custom", nextPx);
+                                                window.dispatchEvent(new CustomEvent("paperling:reading-width-change", { detail: { mode: "custom", px: nextPx } }));
+                                            }}
+                                        />
                                     )}
                                     {matches("edit reader wysiwyg rich text", t("settings.readerEditing")) && (
                                         <ToggleRow label={t("settings.readerEditing")} description={t("settings.readerEditingHint")} checked={readerEditing}
@@ -786,10 +930,13 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                                 rows={5}
                                                 placeholder=".markdown-body h1 { color: tomato; }"
                                                 onChange={(e) => {
-                                                    setCustomCssLocal(e.target.value);
-                                                    setCustomCss(e.target.value);
-                                                    window.dispatchEvent(new CustomEvent("paperling:custom-css-change"));
+                                                    const next = e.target.value;
+                                                    setCustomCssLocal(next);
+                                                    pendingCustomCssRef.current = next;
+                                                    if (customCssTimerRef.current !== null) window.clearTimeout(customCssTimerRef.current);
+                                                    customCssTimerRef.current = window.setTimeout(flushCustomCss, 220);
                                                 }}
+                                                onBlur={flushCustomCss}
                                                 className="mt-2 w-full px-2 py-1.5 font-mono text-xs rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] resize-y"
                                             />
                                         </label>

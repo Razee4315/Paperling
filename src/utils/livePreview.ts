@@ -20,7 +20,15 @@ export interface LivePreviewMarks {
 }
 
 /** Blocks whose contents are literal or have their own layout. */
-const OPAQUE = /^(FencedCode|CodeBlock|HTMLBlock|Table|CommentBlock)$/;
+const OPAQUE = new Set(["FencedCode", "CodeBlock", "HTMLBlock", "Table", "CommentBlock"]);
+const ATX_HEADING_LEVEL: Record<string, number> = {
+    ATXHeading1: 1,
+    ATXHeading2: 2,
+    ATXHeading3: 3,
+    ATXHeading4: 4,
+    ATXHeading5: 5,
+    ATXHeading6: 6,
+};
 
 /**
  * What to hide and which lines are headings between `from` and `to`. Pure, so
@@ -35,11 +43,15 @@ const OPAQUE = /^(FencedCode|CodeBlock|HTMLBlock|Table|CommentBlock)$/;
  */
 export function livePreviewMarks(state: EditorState, from: number, to: number, tree: ReturnType<typeof syntaxTree> = syntaxTree(state)): LivePreviewMarks {
     const doc = state.doc;
-    // Lines being worked on keep their syntax.
-    const active = state.selection.ranges.map((range) => [doc.lineAt(range.from).number, doc.lineAt(range.to).number] as const);
+    // Lines being worked on keep their syntax. Store [lineFrom, lineTo] offset
+    // bounds so `isActive(pos)` is pure integer comparison (no doc.lineAt per node).
+    const active = state.selection.ranges.map((range) => [doc.lineAt(range.from).from, doc.lineAt(range.to).to] as const);
     const isActive = (pos: number) => {
-        const line = doc.lineAt(pos).number;
-        return active.some(([first, last]) => line >= first && line <= last);
+        for (let i = 0; i < active.length; i++) {
+            const [first, last] = active[i];
+            if (pos >= first && pos <= last) return true;
+        }
+        return false;
     };
     const hidden: LivePreviewMarks["hidden"] = [];
     const headings: LivePreviewMarks["headings"] = [];
@@ -50,19 +62,19 @@ export function livePreviewMarks(state: EditorState, from: number, to: number, t
         to,
         enter(node) {
             const name = node.name;
-            if (OPAQUE.test(name)) return false;
-            const heading = /^ATXHeading([1-6])$/.exec(name);
-            if (heading) {
+            if (OPAQUE.has(name)) return false;
+            const headingLevel = ATX_HEADING_LEVEL[name];
+            if (headingLevel !== undefined) {
                 // Sized whether or not the caret is on it, so moving through a
                 // note does not make lines jump in height.
-                headings.push({ pos: doc.lineAt(node.from).from, level: Number(heading[1]) });
+                headings.push({ pos: doc.lineAt(node.from).from, level: headingLevel });
                 return;
             }
             if (name === "HeaderMark") {
                 const parent = node.node.parent;
                 // Only the opening run of #; a closing "##" and Setext
                 // underlines are left alone.
-                if (parent && /^ATXHeading/.test(parent.name) && node.from === parent.from) {
+                if (parent && ATX_HEADING_LEVEL[parent.name] !== undefined && node.from === parent.from) {
                     hide(node.from, doc.sliceString(node.to, node.to + 1) === " " ? node.to + 1 : node.to);
                 }
                 return;
@@ -76,7 +88,7 @@ export function livePreviewMarks(state: EditorState, from: number, to: number, t
                 // Inline links only: [text](url) has the marks "[", "]", "(", ")".
                 // Reference links and autolinks keep their source.
                 const marks = node.node.getChildren("LinkMark");
-                if (marks.length >= 4 && node.node.getChild("URL") && doc.lineAt(node.from).number === doc.lineAt(node.to).number) {
+                if (marks.length >= 4 && node.node.getChild("URL") && node.to <= doc.lineAt(node.from).to) {
                     hide(marks[0].from, marks[0].to);
                     hide(marks[1].from, node.to);
                 }

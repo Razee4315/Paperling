@@ -84,12 +84,24 @@ function bytesToDataUrl(bytes: ArrayBuffer, mime: string): string {
 async function inlineLocalAssets(doc: Document, baseDir: string, assets: HtmlAssetReader) {
     let budget = MAX_LOCAL_ASSET_BYTES;
 
+    // Deduplicate concurrent reads per relative path so repeated <link> or <img>
+    // references hit IPC and base64 encoding only once.
+    const textPromises = new Map<string, Promise<string>>();
+    const readTextOnce = (rel: string): Promise<string> => {
+        let p = textPromises.get(rel);
+        if (!p) {
+            p = assets.readText(baseDir, rel);
+            textPromises.set(rel, p);
+        }
+        return p;
+    };
+
     const sheets = [...doc.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet"][href]')].slice(0, MAX_LOCAL_STYLESHEETS);
     await Promise.all(sheets.map(async (link) => {
         const rel = localAssetPath(link.getAttribute("href"));
         if (!rel || !/\.css$/i.test(rel)) return;
         try {
-            const css = await assets.readText(baseDir, rel);
+            const css = await readTextOnce(rel);
             if (css.length > budget) return;
             budget -= css.length;
             const style = doc.createElement("style");
@@ -100,6 +112,19 @@ async function inlineLocalAssets(doc: Document, baseDir: string, assets: HtmlAss
         } catch { /* a missing stylesheet leaves the page unstyled, as in a browser */ }
     }));
 
+    const imagePromises = new Map<string, Promise<{ byteLength: number; dataUrl: string }>>();
+    const readImageOnce = (rel: string, mime: string): Promise<{ byteLength: number; dataUrl: string }> => {
+        let p = imagePromises.get(rel);
+        if (!p) {
+            p = assets.readImage(baseDir, rel).then((bytes) => ({
+                byteLength: bytes.byteLength,
+                dataUrl: bytesToDataUrl(bytes, mime),
+            }));
+            imagePromises.set(rel, p);
+        }
+        return p;
+    };
+
     const images = [...doc.querySelectorAll<HTMLImageElement>("img[src]")].slice(0, MAX_LOCAL_IMAGES);
     await Promise.all(images.map(async (img) => {
         const rel = localAssetPath(img.getAttribute("src"));
@@ -107,10 +132,10 @@ async function inlineLocalAssets(doc: Document, baseDir: string, assets: HtmlAss
         const mime = IMAGE_MIME[rel.split(".").pop()?.toLowerCase() ?? ""];
         if (!mime) return;
         try {
-            const bytes = await assets.readImage(baseDir, rel);
-            if (bytes.byteLength > budget) return;
-            budget -= bytes.byteLength;
-            img.setAttribute("src", bytesToDataUrl(bytes, mime));
+            const { byteLength, dataUrl } = await readImageOnce(rel, mime);
+            if (byteLength > budget) return;
+            budget -= byteLength;
+            img.setAttribute("src", dataUrl);
         } catch { /* the broken-image icon is the honest result */ }
     }));
 }

@@ -47,6 +47,7 @@ export function MoreMenu({
     const { t } = useI18n();
     const [isOpen, setIsOpen] = useState(false);
     const [isRecentOpen, setIsRecentOpen] = useState(false);
+    const [recentFocusNonce, setRecentFocusNonce] = useState(0);
     const [recentFiles, setRecentFiles] = useState<RecentFile[]>([]);
     const [submenuSide, setSubmenuSide] = useState<'right' | 'left'>('right');
     const [submenuStyle, setSubmenuStyle] = useState<React.CSSProperties>({});
@@ -98,6 +99,7 @@ export function MoreMenu({
     const openRecentSubmenu = useCallback((focus = false) => {
         clearCloseTimer();
         focusRecentRef.current = focus;
+        if (focus) setRecentFocusNonce((n) => n + 1);
         setRecentFiles(getRecentFiles());
         updateSubmenuPosition();
         setIsRecentOpen(true);
@@ -108,7 +110,7 @@ export function MoreMenu({
         focusRecentRef.current = false;
         const submenu = submenuRef.current;
         (submenu?.querySelector<HTMLButtonElement>('button:not([disabled])') ?? submenu)?.focus();
-    });
+    }, [isRecentOpen, recentFocusNonce]);
 
     useEffect(() => {
         if (!isRecentOpen) return;
@@ -237,13 +239,15 @@ export function MoreMenu({
         navigateMenu(e, submenuRef.current);
     };
 
-    const findAndOutputItems: MoreMenuItem[] = [
-        { label: t('moreMenu.find'), icon: 'search', shortcut: formatShortcut('find'), action: onFind },
-        { label: t('moreMenu.findReplace'), icon: 'find_replace', shortcut: formatShortcut('replace'), action: onReplace },
-        { label: t('moreMenu.findInFiles'), icon: 'manage_search', shortcut: formatShortcut('searchInFolder'), action: onFindInFiles },
-        ...(onSaveAs ? [{ label: t('moreMenu.saveAs'), icon: 'save_as', shortcut: formatShortcut('saveAs'), action: onSaveAs, dividerBefore: true }] : []),
-        ...(onPrint ? [{ label: t('moreMenu.print'), icon: 'print', action: onPrint, dividerBefore: !onSaveAs }] : []),
-    ];
+    const findAndOutputItems: MoreMenuItem[] = isOpen
+        ? [
+              { label: t('moreMenu.find'), icon: 'search', shortcut: formatShortcut('find'), action: onFind },
+              { label: t('moreMenu.findReplace'), icon: 'find_replace', shortcut: formatShortcut('replace'), action: onReplace },
+              { label: t('moreMenu.findInFiles'), icon: 'manage_search', shortcut: formatShortcut('searchInFolder'), action: onFindInFiles },
+              ...(onSaveAs ? [{ label: t('moreMenu.saveAs'), icon: 'save_as', shortcut: formatShortcut('saveAs'), action: onSaveAs, dividerBefore: true }] : []),
+              ...(onPrint ? [{ label: t('moreMenu.print'), icon: 'print', action: onPrint, dividerBefore: !onSaveAs }] : []),
+          ]
+        : [];
 
     return (
         <div ref={menuRef} className="relative no-drag">

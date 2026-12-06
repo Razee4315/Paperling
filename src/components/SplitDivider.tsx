@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { memo, useCallback, useEffect, useRef } from "react";
 
 interface SplitDividerProps {
     onDrag: (ratio: number) => void;
@@ -22,7 +22,7 @@ export function contentBox(el: HTMLElement): { left: number; width: number } {
     return { left: rect.left + pl, width: Math.max(1, rect.width - pl - pr) };
 }
 
-export function SplitDivider({ onDrag, containerRef }: SplitDividerProps) {
+export const SplitDivider = memo(function SplitDivider({ onDrag, containerRef }: SplitDividerProps) {
     const draggingRef = useRef(false);
 
     const computeRatio = useCallback((clientX: number) => {
@@ -96,4 +96,4 @@ export function SplitDivider({ onDrag, containerRef }: SplitDividerProps) {
             <div className="absolute inset-y-0 -left-1 -right-1 group-hover:bg-[var(--accent)]/10" />
         </div>
     );
-}
+});

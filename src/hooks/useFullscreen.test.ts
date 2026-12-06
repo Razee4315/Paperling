@@ -123,4 +123,17 @@ describe("useFullscreen on a frameless window (Windows, Linux)", () => {
         expect(calls).toEqual(["unmaximize", "setFullscreen(true)", "setFullscreen(false)", "maximize"]);
         expect(hook.result.current.isFullscreen).toBe(false);
     });
+
+    it("ignores a rapid double-F11 while a transition is already in flight", async () => {
+        vi.useFakeTimers();
+        const { hook, calls } = await setup(false);
+        await act(async () => {
+            const first = hook.result.current.toggleFullscreen();
+            const second = hook.result.current.toggleFullscreen();
+            await vi.advanceTimersByTimeAsync(500);
+            await Promise.all([first, second]);
+        });
+        expect(calls).toEqual(["setFullscreen(true)"]);
+        expect(hook.result.current.isFullscreen).toBe(true);
+    });
 });

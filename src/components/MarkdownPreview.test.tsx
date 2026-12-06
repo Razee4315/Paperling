@@ -10,7 +10,7 @@ import { render, cleanup, waitFor, fireEvent, screen, act } from "@testing-libra
 import { invoke } from "@tauri-apps/api/core";
 import { setRemoteImages } from "../utils/persistence";
 import config from "../../src-tauri/tauri.conf.json";
-import { MarkdownPreview, sourceLineOf } from "./MarkdownPreview";
+import { MarkdownPreview, reconcileBlockKeys, sourceLineOf } from "./MarkdownPreview";
 import { useState } from "react";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -701,5 +701,162 @@ describe("block-by-block rendering (PERF-02)", () => {
             URL.createObjectURL = origCreateObjectURL;
             URL.revokeObjectURL = origRevokeObjectURL;
         }
+    });
+});
+
+describe("shared frozen processor & security equivalence (PERF-A1)", () => {
+    it("strips dangerous raw HTML and javascript: URLs while preserving safe markup", async () => {
+        const md = [
+            '<script>window.__pwned = true</script>',
+            '<iframe src="https://evil.example"></iframe>',
+            '<img src="x" onerror="alert(1)" />',
+            '[bad](javascript:alert(1))',
+            '<svg onload="alert(1)"></svg>',
+            '<details><summary>Safe</summary>\n\n==kept== and <kbd>Ctrl</kbd>\n\n</details>',
+        ].join("\n\n");
+        const { container } = renderPreview(md);
+        await waitFor(() => expect(container.querySelector("details")).toBeTruthy());
+        expect(container.querySelector("script")).toBeNull();
+        expect(container.querySelector("iframe")).toBeNull();
+        expect(container.querySelector("[onerror]")).toBeNull();
+        expect(container.querySelector("[onload]")).toBeNull();
+        const links = Array.from(container.querySelectorAll("a"));
+        for (const a of links) {
+            expect(a.getAttribute("href") ?? "").not.toMatch(/^\s*javascript:/i);
+        }
+        expect(container.querySelector("mark")?.textContent).toBe("kept");
+        expect(container.querySelector("kbd")?.textContent).toBe("Ctrl");
+    });
+
+    it("highlights tagged fenced code blocks lazily, leaves untagged blocks plain, and ignores unknown languages", async () => {
+        const md = [
+            "```js",
+            "const answer = 42;",
+            "```",
+            "",
+            "```",
+            "plain untagged code",
+            "```",
+            "",
+            "```nonexistentlangxyz",
+            "unknown lang body",
+            "```",
+        ].join("\n");
+        const { container } = renderPreview(md);
+        const codes = await waitFor(() => {
+            const list = Array.from(container.querySelectorAll("pre > code"));
+            expect(list).toHaveLength(3);
+            return list;
+        });
+        expect(codes[0].className).toContain("hljs");
+        expect(codes[0].className).toContain("language-js");
+        expect(codes[0].querySelector(".hljs-keyword")).toBeTruthy();
+        // detect: false -> untagged block stays plain without hljs spans.
+        expect(codes[1].className).not.toContain("hljs");
+        expect(codes[1].querySelector("span")).toBeNull();
+        // Unknown language does not throw and keeps its text intact.
+        expect(codes[2].textContent).toContain("unknown lang body");
+    });
+});
+
+describe("stable block keys across in-place edits (PERF-A4)", () => {
+    it("reconcileBlockKeys preserves keys for prefix, suffix, and in-place edited chunk", () => {
+        let id = 0;
+        const alloc = () => `k${++id}`;
+        const initial = reconcileBlockKeys(
+            null,
+            [
+                { key: "a:0", text: "# One", lineOffset: 0 },
+                { key: "b:0", text: "Middle v1", lineOffset: 2 },
+                { key: "c:0", text: "# Two", lineOffset: 4 },
+            ],
+            alloc,
+        );
+        expect(initial.map((b) => b.stableKey)).toEqual(["k1", "k2", "k3"]);
+
+        // Editing only the middle chunk preserves all 3 keys in place.
+        const edited = reconcileBlockKeys(
+            initial,
+            [
+                { key: "a:0", text: "# One", lineOffset: 0 },
+                { key: "b2:0", text: "Middle v2", lineOffset: 2 },
+                { key: "c:0", text: "# Two", lineOffset: 4 },
+            ],
+            alloc,
+        );
+        expect(edited.map((b) => b.stableKey)).toEqual(["k1", "k2", "k3"]);
+
+        // Inserting a new chunk allocates a fresh key only for the inserted one.
+        const inserted = reconcileBlockKeys(
+            edited,
+            [
+                { key: "a:0", text: "# One", lineOffset: 0 },
+                { key: "b2:0", text: "Middle v2", lineOffset: 2 },
+                { key: "new:0", text: "Brand new", lineOffset: 4 },
+                { key: "c:0", text: "# Two", lineOffset: 6 },
+            ],
+            alloc,
+        );
+        expect(inserted.map((b) => b.stableKey)).toEqual(["k1", "k2", "k4", "k3"]);
+    });
+
+    it("reconciles an edited chunk in place without remounting its LocalImage", async () => {
+        const imgMd = "![inline](data:image/png;base64,iVBORw0KGgo=)";
+        const { container, rerender } = renderPreview(`Intro v1\n\n${imgMd}`, { docKey: "doc-1" });
+        const imgBefore = await waitFor(() => {
+            const img = container.querySelector("img");
+            expect(img).toBeTruthy();
+            return img!;
+        });
+        rerender(
+            <MarkdownPreview
+                content={`Intro v2 edited\n\n${imgMd}`}
+                fileName="test.md"
+                fileSize={64}
+                onEditClick={() => {}}
+                docKey="doc-1"
+            />,
+        );
+        await screen.findByText("Intro v2 edited");
+        const imgAfter = container.querySelector("img");
+        expect(imgAfter).toBe(imgBefore);
+    });
+});
+
+describe("lazy Reader editing resolution (PERF-A3)", () => {
+    it("resolves later blocks accurately after an earlier block changes length", async () => {
+        const note = "# First\n\nSecond paragraph.\n\nThird paragraph.\n";
+        function Editable() {
+            const [content, setContent] = useState(note);
+            return (
+                <>
+                    <output aria-label="Source Markdown">{content}</output>
+                    <MarkdownPreview
+                        content={content}
+                        liveContent={content}
+                        fileName="test.md"
+                        fileSize={content.length}
+                        onEditClick={() => {}}
+                        onContentChange={setContent}
+                        docKey="lazy-1"
+                    />
+                </>
+            );
+        }
+        render(<Editable />);
+        startReaderSession();
+        // Edit the first paragraph (grows its byte length).
+        fireEvent.pointerDown(screen.getByText("Second paragraph.", { selector: "p" }));
+        let block = screen.getByRole("textbox", { name: "Reader text block" });
+        block.textContent = "Second paragraph with many extra characters added.";
+        fireEvent.input(block);
+        // Now click the third paragraph, which was never resolved upfront.
+        fireEvent.pointerDown(screen.getByText("Third paragraph.", { selector: "p" }));
+        block = screen.getByRole("textbox", { name: "Reader text block" });
+        block.textContent = "Third updated.";
+        fireEvent.input(block);
+        expect(screen.getByLabelText("Source Markdown").textContent).toBe(
+            "# First\n\nSecond paragraph with many extra characters added.\n\nThird updated.\n",
+        );
     });
 });

@@ -19,7 +19,7 @@
 /** Common families across Windows / macOS / Linux / Android, plus fonts the
  *  bundled markdown previews realistically encounter. Probing an absent name
  *  costs one width comparison, so generosity here is cheap. */
-const CANDIDATE_FAMILIES = [
+const CANDIDATE_FAMILIES: readonly string[] = [...new Set([
     // Windows core
     "Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara",
     "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New",
@@ -41,7 +41,7 @@ const CANDIDATE_FAMILIES = [
     "Hoefler Text", "Lucida Grande", "Luminari", "Marker Felt", "Menlo",
     "Monaco", "Noteworthy", "Optima", "Palatino", "Papyrus", "Phinster",
     "Rockwell", "San Francisco", "Savoye LET", "SignPainter", "Skia",
-    "Snell Roundhand", "Tahoma", "Trattatello", "Zapfino",
+    "Snell Roundhand", "Trattatello", "Zapfino",
     // Linux / cross-platform classics
     "Cantarell", "DejaVu Sans", "DejaVu Sans Mono", "DejaVu Serif",
     "FreeMono", "FreeSans", "FreeSerif", "Fira Code", "Fira Sans", "Hack",
@@ -51,9 +51,8 @@ const CANDIDATE_FAMILIES = [
     "Source Code Pro", "Source Sans Pro", "Source Serif Pro", "Ubuntu",
     "Ubuntu Mono",
     // Bundled with Paperling (always available)
-    "Inter", "Merriweather", "Lora", "Source Serif 4", "Fira Sans",
-    "JetBrains Mono",
-];
+    "Inter", "Merriweather", "Lora", "Source Serif 4",
+])];
 
 interface WideWindow { queryLocalFonts?: () => Promise<Array<{ family: string }>> }
 
@@ -64,20 +63,23 @@ const API_TIMEOUT_MS = 2500;
 
 /** Strategy 1: exact enumeration where the API exists and is permitted. */
 async function viaLocalFontsApi(): Promise<string[]> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
         const fonts = (window as WideWindow).queryLocalFonts;
         if (typeof fonts !== "function") return [];
         const list = await Promise.race([
             fonts.call(window),
-            new Promise<never>((_, reject) =>
-                setTimeout(() => reject(new Error("font api timeout")), API_TIMEOUT_MS),
-            ),
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error("font api timeout")), API_TIMEOUT_MS);
+            }),
         ]);
         return [...new Set(list.map((f) => f.family))].sort((a, b) => a.localeCompare(b));
     } catch {
         // Denied / unsupported / no gesture / hung prompt — fall through to
         // probing.
         return [];
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
     }
 }
 
@@ -86,38 +88,74 @@ const TEST_STRING = "mmmwwwiiilll1iltyLI@%";
  *  rendering through it changes ANY base measurement. */
 const BASE_FAMILIES = ["monospace", "serif", "sans-serif"] as const;
 
-function measureWidth(family: string, base: string): number {
-    const span = document.createElement("span");
-    span.style.position = "absolute";
-    span.style.left = "-9999px";
-    span.style.top = "0";
-    span.style.whiteSpace = "nowrap";
-    span.style.fontSize = "72px";
-    span.style.fontFamily = family ? `"${family}", ${base}` : base;
-    span.textContent = TEST_STRING;
-    document.body.appendChild(span);
-    const width = span.getBoundingClientRect().width;
-    span.remove();
-    return width;
+/** Offscreen Canvas 2D text measurement — zero DOM mutation or layout reflows. */
+function viaCanvasProbing(): string[] | null {
+    if (typeof document === "undefined") return null;
+    try {
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d");
+        if (!ctx || typeof ctx.measureText !== "function") return null;
+        const measure = (family: string, base: string): number => {
+            ctx.font = family ? `72px "${family}", ${base}` : `72px ${base}`;
+            return ctx.measureText(TEST_STRING).width;
+        };
+        const baseWidths = BASE_FAMILIES.map((b) => measure("", b));
+        const found: string[] = [];
+        for (const family of CANDIDATE_FAMILIES) {
+            for (let i = 0; i < BASE_FAMILIES.length; i++) {
+                // >0.5px at 72px font size = genuinely different glyphs, not rounding.
+                if (Math.abs(measure(family, BASE_FAMILIES[i]) - baseWidths[i]) > 0.5) {
+                    found.push(family);
+                    break;
+                }
+            }
+        }
+        return found.sort((a, b) => a.localeCompare(b));
+    } catch {
+        return null;
+    }
+}
+
+/** Single-pass DOM fallback when Canvas 2D context is unavailable (e.g. jsdom).
+ *  Appends all spans in one offscreen container so layout runs at most once. */
+function viaBatchedDomProbing(): string[] {
+    if (typeof document === "undefined" || !document.body) return [];
+    const container = document.createElement("div");
+    container.style.cssText =
+        "position:absolute;left:-9999px;top:0;visibility:hidden;white-space:nowrap;font-size:72px;";
+    const makeSpan = (fontFamily: string) => {
+        const span = document.createElement("span");
+        span.style.fontFamily = fontFamily;
+        span.textContent = TEST_STRING;
+        container.appendChild(span);
+        return span;
+    };
+    const baseSpans = BASE_FAMILIES.map((b) => makeSpan(b));
+    const candidateSpans = CANDIDATE_FAMILIES.map((family) => ({
+        family,
+        spans: BASE_FAMILIES.map((base) => makeSpan(`"${family}", ${base}`)),
+    }));
+    document.body.appendChild(container);
+    try {
+        const baseWidths = baseSpans.map((s) => s.getBoundingClientRect().width);
+        const found: string[] = [];
+        for (const { family, spans } of candidateSpans) {
+            for (let i = 0; i < spans.length; i++) {
+                if (Math.abs(spans[i].getBoundingClientRect().width - baseWidths[i]) > 0.5) {
+                    found.push(family);
+                    break;
+                }
+            }
+        }
+        return found.sort((a, b) => a.localeCompare(b));
+    } finally {
+        container.remove();
+    }
 }
 
 /** Strategy 2: permission-free width probing against the candidate list. */
 function viaProbing(): string[] {
-    const baseWidths = new Map<string, number>(
-        BASE_FAMILIES.map((b) => [b, measureWidth("", b)]),
-    );
-    const found: string[] = [];
-    for (const family of CANDIDATE_FAMILIES) {
-        for (const base of BASE_FAMILIES) {
-            const baseW = baseWidths.get(base)!;
-            // >0.5px at 72px font size = genuinely different glyphs, not rounding.
-            if (Math.abs(measureWidth(family, base) - baseW) > 0.5) {
-                found.push(family);
-                break;
-            }
-        }
-    }
-    return found.sort((a, b) => a.localeCompare(b));
+    return viaCanvasProbing() ?? viaBatchedDomProbing();
 }
 
 let cache: string[] | null = null;

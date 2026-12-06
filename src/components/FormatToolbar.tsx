@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { EditorResult, EditorState } from "../utils/editorActions";
 import { formatShortcut, aiShortcutLabel } from "../config/keybindings";
 import { wrapSelection, insertLink, toggleLinePrefix } from "../utils/editorActions";
@@ -39,7 +40,7 @@ function ToolButton({ icon, title, onClick }: ToolButtonProps) {
 
 const Sep = () => <div className="w-px h-5 bg-[var(--border)] mx-0.5" />;
 
-export function FormatToolbar({ getState, apply, insert, onAIAssist }: FormatToolbarProps) {
+export const FormatToolbar = memo(function FormatToolbar({ getState, apply, insert, onAIAssist }: FormatToolbarProps) {
     const { t } = useI18n();
     const wrap = (left: string, right: string, ph: string) => () => {
         const st = getState();
@@ -135,4 +136,4 @@ export function FormatToolbar({ getState, apply, insert, onAIAssist }: FormatToo
             )}
         </div>
     );
-}
+});

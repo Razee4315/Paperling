@@ -3,12 +3,16 @@
  * the row exists, picking 简体中文 re-renders the whole panel without a reload,
  * the choice is persists, and settings search works in Chinese.
  */
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterEach, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { ThemeProvider } from "../context/ThemeContext";
-import { changeLocale, getLocale } from "../i18n";
+import { changeLocale, ensureAllLocalesLoaded, getLocale } from "../i18n";
 import { getAutoCloseBrackets, getLocalePreference } from "../utils/persistence";
 import { SettingsModal } from "./SettingsModal";
+
+beforeAll(async () => {
+    await ensureAllLocalesLoaded();
+});
 
 afterEach(() => {
     cleanup();

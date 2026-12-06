@@ -38,7 +38,7 @@ import {
 } from "../utils/editorActions";
 import { FindBar, findSeedFromSelection, type FindController, type FindOpts } from "./FindBar";
 import { replaceOne, replaceAllMatches, isValidPattern } from "../utils/findReplace";
-import { findHighlightField, setFindMatches } from "../utils/editorFindHighlight";
+import { findHighlightField, hasFindHighlights, setActiveFindMatch, setFindMatches } from "../utils/editorFindHighlight";
 import {
     collectUnifiedMatches,
     docRanges,
@@ -65,7 +65,7 @@ import { textDirectionExtension } from "../utils/editorDirection";
 import { IS_MOBILE } from "../utils/platform";
 import { invoke } from "@tauri-apps/api/core";
 import { matchWikilinkPrefix, rankFileNames, toWikiName } from "../utils/wikilinkComplete";
-import { applyTableOp, findTableAt, locateCell, type Align } from "../utils/tableModel";
+import { applyTableOp, type Align, type TableOp } from "../utils/tableModel";
 import { toCmKey, isMac } from "../config/keybindings";
 import { linkAt, type EditorLink } from "../utils/editorLinks";
 import { locateText } from "../utils/revealText";
@@ -298,6 +298,30 @@ function isInSyntaxNode(view: EditorView, pos: number, names: Set<string>): bool
 }
 const CODE_BLOCK_NODES = new Set(["FencedCode", "CodeBlock"]);
 const CODE_OR_INLINE_NODES = new Set(["FencedCode", "CodeBlock", "InlineCode"]);
+// Matches lines where `handleEnter` can act (blockquotes, bullet/numbered/task lists).
+// Plain prose, headings, fences, and blank lines fail this in O(line) and skip `doc.toString()`.
+const ENTER_SPECIAL_LINE_RE = /^\s*(?:>\s+|(?:[-*+]|\d+\.)\s+)/;
+const PASTE_URL_RE = /^https?:\/\/\S+$/;
+const TABLE_SEPARATOR_RE = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+
+interface AppliedCompSettings {
+    wordWrap: boolean;
+    folding: boolean;
+    spellCheck: boolean;
+    autoCloseBrackets: boolean;
+    livePreview: boolean;
+    vimMode: boolean;
+    textDirection: TextDirection;
+    keymapVersion: number;
+}
+
+interface CachedEditorState {
+    state: CMEditorState;
+    scroll: StateEffect<unknown>;
+    text: string;
+    settingsVersion: number;
+    settings: AppliedCompSettings;
+}
 
 function isInFrontmatterRange(doc: CMEditorState["doc"], pos: number): boolean {
     if (doc.lines < 2 || doc.line(1).text.trimEnd() !== "---") return false;
@@ -393,6 +417,9 @@ function CodeEditorImpl({
     const [reviewActive, setReviewActive] = useState(false);
     // Floating table toolbar: set when the caret is inside a markdown table.
     const [tableUI, setTableUI] = useState<{ x: number; y: number; align: Align } | null>(null);
+    const tableUIRef = useRef(tableUI);
+    tableUIRef.current = tableUI;
+    const tableUIAnchor = useMemo(() => (tableUI ? { x: tableUI.x, y: tableUI.y } : null), [tableUI?.x, tableUI?.y]);
 
     // Latest props read by the once-created CodeMirror extensions, kept in refs so
     // the view never has to be torn down and rebuilt on a callback/flag change.
@@ -410,9 +437,11 @@ function CodeEditorImpl({
     // it, the very next paste event consumes it and skips HTML conversion
     // (PASTE-03).
     const forcePlainTextRef = useRef(false);
-    // Base names (without .md) of the sibling files, for `[[` autocomplete. Kept
-    // in a ref so the once-created completion source always sees the latest list.
-    const wikiNamesRef = useRef<string[]>([]);
+    // Sibling markdown files in the active folder, for `[[` autocomplete. Kept
+    // as `{ path, name }` entries keyed by folder so switching tabs within the
+    // same folder skips redundant `list_directory_files` IPC while still
+    // excluding the currently active file.
+    const wikiEntriesRef = useRef<Array<{ path: string; name: string }>>([]);
     const aiConfigRef = useRef(aiConfig); aiConfigRef.current = aiConfig;
     const typewriterRef = useRef(typewriterMode); typewriterRef.current = typewriterMode;
     const slashStateRef = useRef(slashState); slashStateRef.current = slashState;
@@ -438,7 +467,7 @@ function CodeEditorImpl({
     // switch replaced the text wholesale and wiped the history: the caret
     // jumped to the start of its line, the viewport jumped, and Ctrl+Z no
     // longer worked after looking at another tab.
-    const stateCacheRef = useRef(new Map<string, { state: CMEditorState; scroll: StateEffect<unknown> }>());
+    const stateCacheRef = useRef(new Map<string, CachedEditorState>());
     const docKeyRef = useRef(docKey);
     docKeyRef.current = docKey;
     const shownKeyRef = useRef(docKey);
@@ -454,7 +483,10 @@ function CodeEditorImpl({
     directionChordEnabledRef.current = directionChordEnabled;
     const dirChordRef = useRef(createDirectionChord());
     const buildEditingKeymapRef = useRef<() => Extension>(() => []);
-    const appliedCompsRef = useRef({
+    const buildFreshStateRef = useRef<(doc: string) => CMEditorState>(() => CMEditorState.create());
+    const settingsVersionRef = useRef(0);
+    const keymapVersionRef = useRef(0);
+    const appliedCompsRef = useRef<AppliedCompSettings>({
         wordWrap,
         folding,
         spellCheck,
@@ -462,6 +494,7 @@ function CodeEditorImpl({
         livePreview,
         vimMode: false,
         textDirection,
+        keymapVersion: 0,
     });
 
     // Reconfigurable extensions.
@@ -497,7 +530,11 @@ function CodeEditorImpl({
         const textBefore = line.text.slice(0, context.pos - line.from);
         const m = matchWikilinkPrefix(textBefore);
         if (!m) return null;
-        const names = rankFileNames(wikiNamesRef.current, m.query);
+        const fp = filePathRef.current;
+        const candidates = fp
+            ? wikiEntriesRef.current.filter((e) => e.path !== fp).map((e) => e.name)
+            : wikiEntriesRef.current.map((e) => e.name);
+        const names = rankFileNames(candidates, m.query);
         if (names.length === 0) return null;
         const from = line.from + m.from;
         // closeBrackets usually inserts `]]` already; only add it if it's missing.
@@ -517,31 +554,35 @@ function CodeEditorImpl({
         return { from, options, validFor: /^[^\]\n|]*$/ };
     }, []);
 
-    // Refresh the sibling-file list for `[[` autocomplete when the open file (and
-    // thus its folder) changes, and when the window regains focus (files may have
-    // been added/removed elsewhere). Excludes the open file itself.
+    // Derive the containing folder so switching tabs within the same folder
+    // does not re-fetch `list_directory_files`.
+    const wikiDir = useMemo(() => {
+        if (!filePath) return null;
+        const norm = filePath.replace(/\\/g, "/");
+        const lastSlash = norm.lastIndexOf("/");
+        return lastSlash > 0 ? filePath.slice(0, lastSlash) : null;
+    }, [filePath]);
+
+    // Refresh the sibling-file list for `[[` autocomplete when the folder
+    // changes, and when the window regains focus (files may have been
+    // added/removed elsewhere). The open file itself is filtered at lookup time.
     useEffect(() => {
         let cancelled = false;
-        const fp = filePath;
-        const norm = fp ? fp.replace(/\\/g, "/") : "";
-        const lastSlash = norm.lastIndexOf("/");
-        const dir = fp && lastSlash > 0 ? fp.slice(0, lastSlash) : null;
-        if (!dir) { wikiNamesRef.current = []; return; }
+        if (!wikiDir) { wikiEntriesRef.current = []; return; }
         const load = () => {
-            invoke<{ name: string; path: string }[]>("list_directory_files", { directory: dir })
+            invoke<{ name: string; path: string }[]>("list_directory_files", { directory: wikiDir })
                 .then((entries) => {
                     if (cancelled) return;
-                    wikiNamesRef.current = entries
-                        .filter((e) => e.path !== fp)
-                        .map((e) => toWikiName(e.name))
-                        .filter(Boolean);
+                    wikiEntriesRef.current = entries
+                        .map((e) => ({ path: e.path, name: toWikiName(e.name) }))
+                        .filter((e) => Boolean(e.name));
                 })
-                .catch(() => { if (!cancelled) wikiNamesRef.current = []; });
+                .catch(() => { if (!cancelled) wikiEntriesRef.current = []; });
         };
         load();
         window.addEventListener("focus", load);
         return () => { cancelled = true; window.removeEventListener("focus", load); };
-    }, [filePath]);
+    }, [wikiDir]);
 
     const openAIBubble = useCallback(() => {
         const view = viewRef.current;
@@ -592,7 +633,15 @@ function CodeEditorImpl({
                 },
                 {
                     key: "Enter",
-                    run: (v) => runAction(v, (st) => handleEnter(st, { inCodeBlock: isInSyntaxNode(v, v.state.selection.main.head, CODE_BLOCK_NODES) })),
+                    run: (v) => {
+                        if (v.state.selection.ranges.length > 1) return false;
+                        const sel = v.state.selection.main;
+                        if (!sel.empty) return false;
+                        const line = v.state.doc.lineAt(sel.from);
+                        const beforeCaret = line.text.slice(0, sel.from - line.from);
+                        if (!ENTER_SPECIAL_LINE_RE.test(beforeCaret)) return false;
+                        return runAction(v, (st) => handleEnter(st, { inCodeBlock: isInSyntaxNode(v, sel.head, CODE_BLOCK_NODES) }));
+                    },
                 },
                 { key: toCmKey("bold"), run: (v) => wrapEachRange(v, "**") || (applyResultToView(v, wrapSelection(toEdState(v), "**", "**", "bold")), true) },
                 { key: toCmKey("italic"), run: (v) => wrapEachRange(v, "*") || (applyResultToView(v, wrapSelection(toEdState(v), "*", "*", "italic")), true) },
@@ -700,6 +749,8 @@ function CodeEditorImpl({
                 ? tr("toast.directionChordRtl")
                 : tr("toast.directionChordAuto"));
         };
+        let mouseMoveRaf = 0;
+        let lastMouseEvent: MouseEvent | null = null;
         const pasteHandler = EditorView.domEventHandlers({
             paste: (event, view) => handlePaste(event, view),
             keydown: (event) => {
@@ -725,9 +776,27 @@ function CodeEditorImpl({
                 return true;
             },
             mousemove: (event, view) => {
-                const pointer = modHeld(event) && !!onOpenLinkRef.current && !!linkUnder(view, event);
-                const want = pointer ? "pointer" : "";
-                if (view.contentDOM.style.cursor !== want) view.contentDOM.style.cursor = want;
+                if (!modHeld(event) || !onOpenLinkRef.current) {
+                    if (mouseMoveRaf) {
+                        cancelAnimationFrame(mouseMoveRaf);
+                        mouseMoveRaf = 0;
+                    }
+                    lastMouseEvent = null;
+                    if (view.contentDOM.style.cursor !== "") view.contentDOM.style.cursor = "";
+                    return false;
+                }
+                lastMouseEvent = event;
+                if (!mouseMoveRaf) {
+                    mouseMoveRaf = requestAnimationFrame(() => {
+                        mouseMoveRaf = 0;
+                        const ev = lastMouseEvent;
+                        lastMouseEvent = null;
+                        if (!ev || viewRef.current !== view) return;
+                        const pointer = modHeld(ev) && !!onOpenLinkRef.current && !!linkUnder(view, ev);
+                        const want = pointer ? "pointer" : "";
+                        if (view.contentDOM.style.cursor !== want) view.contentDOM.style.cursor = want;
+                    });
+                }
                 return false;
             },
         });
@@ -743,47 +812,57 @@ function CodeEditorImpl({
         };
         editorHost.addEventListener("keydown", onPasteShortcutKeydown, true);
 
-        const view = new EditorView({
-            parent: containerRef.current,
-            state: CMEditorState.create({
-                doc: content,
+        const baseExtensions: Extension[] = [
+            lineNumbers(),
+            highlightActiveLineGutter(),
+            // Not CodeMirror's highlightActiveLine: ours yields while a
+            // selection is up, so the line tint can't hide it (#146).
+            highlightCaretLine,
+            drawSelection(),
+            dropCursor(),
+            wrapSelectionOnType,
+            // Multiple cursors (Ctrl+D, Ctrl/Cmd+click). Without this
+            // facet CodeMirror silently keeps only the main range.
+            CMEditorState.allowMultipleSelections.of(true),
+            autocompletion({ override: [wikiCompletionSource, emojiCompletionSource], icons: false, aboveCursor: false }),
+            markdown(),
+            syntaxHighlighting(markdownHighlight),
+            findHighlightField,
+            // Other occurrences of the selected word get a subtle
+            // highlight, as in every code editor.
+            highlightSelectionMatches({ minSelectionLength: 2 }),
+            editorTheme,
+            keymap.of([...editorDefaultKeymap, ...historyKeymap]),
+            foldKeys,
+            updateListener,
+            pasteHandler,
+            EditorView.theme({ "&": { outline: "none" } }),
+        ];
+
+        const buildFreshState = (doc: string): CMEditorState => {
+            const live = liveSettingsRef.current;
+            return CMEditorState.create({
+                doc,
                 extensions: [
-                    lineNumbers(),
-                    highlightActiveLineGutter(),
-                    // Not CodeMirror's highlightActiveLine: ours yields while a
-                    // selection is up, so the line tint can't hide it (#146).
-                    highlightCaretLine,
+                    ...baseExtensions,
                     historyComp.of(history()),
-                    drawSelection(),
-                    dropCursor(),
-                    closeBracketsComp.of(closeBracketsExt(autoCloseBrackets)),
-                    wrapSelectionOnType,
-                    // Multiple cursors (Ctrl+D, Ctrl/Cmd+click). Without this
-                    // facet CodeMirror silently keeps only the main range.
-                    CMEditorState.allowMultipleSelections.of(true),
-                    autocompletion({ override: [wikiCompletionSource, emojiCompletionSource], icons: false, aboveCursor: false }),
-                    markdown(),
-                    syntaxHighlighting(markdownHighlight),
-                    findHighlightField,
-                    // Other occurrences of the selected word get a subtle
-                    // highlight, as in every code editor.
-                    highlightSelectionMatches({ minSelectionLength: 2 }),
-                    editorTheme,
-                    wrapComp.of(wordWrap ? EditorView.lineWrapping : []),
-                    foldComp.of(foldUI(folding)),
-                    spellComp.of(EditorView.contentAttributes.of(spellAttrs(spellCheck))),
-                    livePreviewComp.of(livePreviewExtension(livePreview)),
-                    vimComp.of(vimMode && vimModCache ? vimModCache.vim() : []),
-                    dirComp.of(textDirectionExtension(textDirection)),
+                    closeBracketsComp.of(closeBracketsExt(live.autoCloseBrackets)),
+                    wrapComp.of(live.wordWrap ? EditorView.lineWrapping : []),
+                    foldComp.of(foldUI(live.folding)),
+                    spellComp.of(EditorView.contentAttributes.of(spellAttrs(live.spellCheck))),
+                    livePreviewComp.of(livePreviewExtension(live.livePreview)),
+                    vimComp.of(live.vimMode && vimModCache ? vimModCache.vim() : []),
+                    dirComp.of(textDirectionExtension(live.textDirection)),
                     mergeComp.of([]),
                     keymapComp.of(buildEditingKeymap()),
-                    keymap.of([...editorDefaultKeymap, ...historyKeymap]),
-                    foldKeys,
-                    updateListener,
-                    pasteHandler,
-                    EditorView.theme({ "&": { outline: "none" } }),
                 ],
-            }),
+            });
+        };
+        buildFreshStateRef.current = buildFreshState;
+
+        const view = new EditorView({
+            parent: containerRef.current,
+            state: buildFreshState(content),
         });
         viewRef.current = view;
         appliedCompsRef.current = {
@@ -794,18 +873,33 @@ function CodeEditorImpl({
             livePreview,
             vimMode: Boolean(vimMode && vimModCache),
             textDirection,
+            keymapVersion: keymapVersionRef.current,
         };
         lastEmittedRef.current = content;
         view.focus();
 
-        const onBindingsChanged = () =>
+        const onBindingsChanged = () => {
+            keymapVersionRef.current += 1;
+            appliedCompsRef.current.keymapVersion = keymapVersionRef.current;
+            settingsVersionRef.current += 1;
             view.dispatch({ effects: keymapComp.reconfigure(buildEditingKeymap()) });
+        };
         window.addEventListener("paperling:keybindings-changed", onBindingsChanged);
 
-        const onScrollHideTable = () => detectTable(view);
+        let tableScrollRaf = 0;
+        const onScrollHideTable = () => {
+            if (tableUIRef.current === null || tableScrollRaf) return;
+            tableScrollRaf = requestAnimationFrame(() => {
+                tableScrollRaf = 0;
+                if (tableUIRef.current === null || viewRef.current !== view) return;
+                detectTable(view);
+            });
+        };
         view.scrollDOM.addEventListener("scroll", onScrollHideTable, { passive: true });
 
         return () => {
+            if (mouseMoveRaf) cancelAnimationFrame(mouseMoveRaf);
+            if (tableScrollRaf) cancelAnimationFrame(tableScrollRaf);
             editorHost.removeEventListener("keydown", onPasteShortcutKeydown, true);
             window.removeEventListener("paperling:keybindings-changed", onBindingsChanged);
             view.scrollDOM.removeEventListener("scroll", onScrollHideTable);
@@ -902,35 +996,64 @@ function CodeEditorImpl({
         }
     }
 
+    function updateTableUI(next: { x: number; y: number; align: Align } | null) {
+        setTableUI((prev) => {
+            if (prev === next) return prev;
+            if (prev && next && prev.x === next.x && prev.y === next.y && prev.align === next.align) return prev;
+            return next;
+        });
+    }
+
     function detectTable(view: EditorView) {
-        if (reviewingRef.current) { setTableUI(null); return; }
+        if (reviewingRef.current) { updateTableUI(null); return; }
         const head = view.state.selection.main.head;
-        if (isInSyntaxNode(view, head, CODE_BLOCK_NODES)) { setTableUI(null); return; }
+        if (isInSyntaxNode(view, head, CODE_BLOCK_NODES)) { updateTableUI(null); return; }
         const doc = view.state.doc;
         const curLine = doc.lineAt(head);
-        if (!curLine.text.includes("|")) { setTableUI(null); return; }
+        if (!curLine.text.includes("|")) { updateTableUI(null); return; }
 
-        // Expand to the surrounding block of pipe lines (capped — no real
-        // markdown table is anywhere near 500 rows).
+        // Fast-path table detection: walk up to the first contiguous pipe line
+        // (capped at 500 rows), validate the separator row, and parse ONLY the
+        // separator row for column alignment (O(columns) instead of parsing
+        // every row via findTableAt).
         const CAP = 500;
         let first = curLine.number;
         while (first > 1 && curLine.number - first < CAP && doc.line(first - 1).text.includes("|")) first--;
-        let last = curLine.number;
-        while (last < doc.lines && last - curLine.number < CAP && doc.line(last + 1).text.includes("|")) last++;
-
-        const sliceFrom = doc.line(first).from;
-        const slice = doc.sliceString(sliceFrom, doc.line(last).to);
-
-        const region = findTableAt(slice, head - sliceFrom);
-        if (!region) { setTableUI(null); return; }
-        const { colIndex } = locateCell(region, head - sliceFrom);
-        const coords = view.coordsAtPos(region.from + sliceFrom);
-        const scrollRect = view.scrollDOM.getBoundingClientRect();
-        if (!coords || coords.bottom < scrollRect.top || coords.top > scrollRect.bottom) {
-            setTableUI(null);
+        if (first === curLine.number && (first >= doc.lines || !doc.line(first + 1).text.includes("|"))) {
+            updateTableUI(null);
             return;
         }
-        setTableUI({ x: coords.left, y: coords.top, align: region.model.aligns[colIndex] ?? "none" });
+        const sepText = doc.line(first + 1).text;
+        if (!TABLE_SEPARATOR_RE.test(sepText) || !sepText.includes("-")) {
+            updateTableUI(null);
+            return;
+        }
+
+        const coords = view.coordsAtPos(doc.line(first).from);
+        const scrollRect = view.scrollDOM.getBoundingClientRect();
+        if (!coords || coords.bottom < scrollRect.top || coords.top > scrollRect.bottom) {
+            updateTableUI(null);
+            return;
+        }
+
+        // Column index = number of unescaped pipes before the caret, minus leading pipe.
+        const curText = curLine.text;
+        const localPos = head - curLine.from;
+        let pipes = 0;
+        for (let i = 0; i < curText.length && i < localPos; i++) {
+            if (curText[i] === "|" && curText[i - 1] !== "\\") pipes++;
+        }
+        let sep = sepText.trim();
+        if (sep.startsWith("|")) sep = sep.slice(1);
+        if (sep.endsWith("|")) sep = sep.slice(0, -1);
+        const sepCells = sep.split(/(?<!\\)\|/);
+        const colIdx = Math.max(0, pipes - 1);
+        const sepCell = colIdx < sepCells.length ? sepCells[colIdx].trim() : "";
+        const left = sepCell.startsWith(":");
+        const right = sepCell.endsWith(":");
+        const align: Align = left && right ? "center" : right ? "right" : left ? "left" : "none";
+
+        updateTableUI({ x: coords.left, y: coords.top, align });
     }
 
     function handlePaste(event: ClipboardEvent, view: EditorView): boolean {
@@ -967,18 +1090,42 @@ function CodeEditorImpl({
         if (!cd) return false;
         const html = cd.getData("text/html");
         const text = cd.getData("text/plain");
-        const state = toEdState(view);
-        const pos = view.state.selection.main.from;
+        const sel = view.state.selection.main;
+        const pos = sel.from;
         const skipSmart = isInSyntaxNode(view, pos, CODE_OR_INLINE_NODES) || isInFrontmatterRange(view.state.doc, pos);
 
         if (!skipSmart) {
-            const urlOnSel = pasteUrlOnSelection(state, text);
-            if (urlOnSel) { event.preventDefault(); applyResultToView(view, urlOnSel); return true; }
-            const autolink = pasteUrlAutolink(state, text);
-            if (autolink) { event.preventDefault(); applyResultToView(view, autolink); return true; }
+            const trimmed = text.trim();
+            if (PASTE_URL_RE.test(trimmed)) {
+                const selected = sel.empty ? "" : view.state.sliceDoc(sel.from, sel.to);
+                const mini: EditorState = { text: selected, selStart: 0, selEnd: selected.length };
+                const res = sel.empty ? pasteUrlAutolink(mini, text) : pasteUrlOnSelection(mini, text);
+                if (res) {
+                    event.preventDefault();
+                    view.dispatch({
+                        changes: { from: sel.from, to: sel.to, insert: res.text },
+                        selection: { anchor: sel.from + res.selStart, head: sel.from + res.selEnd },
+                        scrollIntoView: true,
+                    });
+                    return true;
+                }
+            }
             // TSV→table runs BEFORE HTML for Excel/Sheets clipboards. PASTE-02.
-            const tsv = pasteTsvAsTable(state, text);
-            if (tsv) { event.preventDefault(); applyResultToView(view, tsv); return true; }
+            if (text.includes("\t")) {
+                const prevChar = sel.from > 0 ? view.state.doc.sliceString(sel.from - 1, sel.from) : "";
+                const mini: EditorState = { text: prevChar, selStart: prevChar.length, selEnd: prevChar.length };
+                const tsv = pasteTsvAsTable(mini, text);
+                if (tsv) {
+                    const inserted = tsv.text.slice(prevChar.length);
+                    event.preventDefault();
+                    view.dispatch({
+                        changes: { from: sel.from, to: sel.to, insert: inserted },
+                        selection: { anchor: sel.from + inserted.length },
+                        scrollIntoView: true,
+                    });
+                    return true;
+                }
+            }
         }
         if (!skipSmart && html && /<\w+/.test(html)) {
             event.preventDefault();
@@ -1062,31 +1209,55 @@ function CodeEditorImpl({
                 // position, not a pixel offset: setState rebuilds the height
                 // map from estimates, so a raw scrollTop restored to the
                 // wrong place on long documents.
-                cache.set(outgoingKey, { state: view.state, scroll: view.scrollSnapshot() });
+                const outgoingText =
+                    view.state.doc.length === lastEmittedRef.current.length
+                        ? lastEmittedRef.current
+                        : view.state.doc.toString();
+                cache.set(outgoingKey, {
+                    state: view.state,
+                    scroll: view.scrollSnapshot(),
+                    text: outgoingText,
+                    settingsVersion: settingsVersionRef.current,
+                    settings: { ...appliedCompsRef.current },
+                });
                 // Bounded: closed tabs are never looked up again.
                 while (cache.size > 40) cache.delete(cache.keys().next().value as string);
             }
+            const live = liveSettingsRef.current;
+            const wantVim = Boolean(live.vimMode && vimModCache);
+            const curKeymapVersion = keymapVersionRef.current;
             const cached = incomingKey ? cache.get(incomingKey) : undefined;
-            if (cached && cached.state.doc.toString() === doc) {
+            if (cached && cached.text === doc) {
                 view.setState(cached.state);
-                // The cached state was built with the settings of its time; the
-                // user may have toggled wrap/spellcheck/vim/direction or rebound keys since.
-                const live = liveSettingsRef.current;
-                view.dispatch({
-                    effects: [
-                        wrapCompRef.current.reconfigure(live.wordWrap ? EditorView.lineWrapping : []),
-                        foldCompRef.current.reconfigure(foldUI(live.folding)),
-                        spellCompRef.current.reconfigure(EditorView.contentAttributes.of(spellAttrs(live.spellCheck))),
-                        closeBracketsCompRef.current.reconfigure(closeBracketsExt(live.autoCloseBrackets)),
-                        livePreviewCompRef.current.reconfigure(livePreviewExtension(live.livePreview)),
-                        vimCompRef.current.reconfigure(live.vimMode && vimModCache ? vimModCache.vim() : []),
-                        dirCompRef.current.reconfigure(textDirectionExtension(live.textDirection)),
-                        keymapCompRef.current.reconfigure(buildEditingKeymapRef.current()),
-                        mergeCompRef.current.reconfigure([]),
-                        setFindMatches.of({ ranges: [], activeIndex: -1 }),
-                        cached.scroll,
-                    ],
-                });
+                // Only reconfigure compartments whose settings actually changed
+                // since this tab was parked (avoids rebuilding 9 compartments on
+                // every normal tab switch).
+                const effects: StateEffect<unknown>[] = [cached.scroll];
+                const prev = cached.settings;
+                const settingsChanged =
+                    cached.settingsVersion !== settingsVersionRef.current ||
+                    prev.wordWrap !== live.wordWrap ||
+                    prev.folding !== live.folding ||
+                    prev.spellCheck !== live.spellCheck ||
+                    prev.autoCloseBrackets !== live.autoCloseBrackets ||
+                    prev.livePreview !== live.livePreview ||
+                    prev.vimMode !== wantVim ||
+                    prev.textDirection !== live.textDirection ||
+                    prev.keymapVersion !== curKeymapVersion;
+                if (settingsChanged) {
+                    if (prev.wordWrap !== live.wordWrap) effects.push(wrapCompRef.current.reconfigure(live.wordWrap ? EditorView.lineWrapping : []));
+                    if (prev.folding !== live.folding) effects.push(foldCompRef.current.reconfigure(foldUI(live.folding)));
+                    if (prev.spellCheck !== live.spellCheck) effects.push(spellCompRef.current.reconfigure(EditorView.contentAttributes.of(spellAttrs(live.spellCheck))));
+                    if (prev.autoCloseBrackets !== live.autoCloseBrackets) effects.push(closeBracketsCompRef.current.reconfigure(closeBracketsExt(live.autoCloseBrackets)));
+                    if (prev.livePreview !== live.livePreview) effects.push(livePreviewCompRef.current.reconfigure(livePreviewExtension(live.livePreview)));
+                    if (prev.vimMode !== wantVim) effects.push(vimCompRef.current.reconfigure(wantVim && vimModCache ? vimModCache.vim() : []));
+                    if (prev.textDirection !== live.textDirection) effects.push(dirCompRef.current.reconfigure(textDirectionExtension(live.textDirection)));
+                    if (prev.keymapVersion !== curKeymapVersion) effects.push(keymapCompRef.current.reconfigure(buildEditingKeymapRef.current()));
+                }
+                if (hasFindHighlights(cached.state)) {
+                    effects.push(setFindMatches.of({ ranges: [], activeIndex: -1 }));
+                }
+                view.dispatch({ effects });
                 clearRemovedHighlight();
                 appliedCompsRef.current = {
                     wordWrap: live.wordWrap,
@@ -1094,13 +1265,15 @@ function CodeEditorImpl({
                     spellCheck: live.spellCheck,
                     autoCloseBrackets: live.autoCloseBrackets,
                     livePreview: live.livePreview,
-                    vimMode: Boolean(live.vimMode && vimModCache),
+                    vimMode: wantVim,
                     textDirection: live.textDirection,
+                    keymapVersion: curKeymapVersion,
                 };
                 if (live.vimMode && !vimModCache) {
                     void loadVimMod().then((m) => {
                         if (viewRef.current === view && liveSettingsRef.current.vimMode) {
                             appliedCompsRef.current.vimMode = true;
+                            settingsVersionRef.current += 1;
                             view.dispatch({ effects: vimCompRef.current.reconfigure(m.vim()) });
                         }
                     });
@@ -1111,13 +1284,33 @@ function CodeEditorImpl({
                 onCursorChangeRef.current?.(line.number, sel.head - line.from + 1);
                 onSelectionChangeRef.current?.(sel.from, sel.to);
             } else {
-                if (doc !== view.state.doc.toString()) {
-                    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc } });
+                // Single atomic state swap: starts with clean undo history and
+                // current live settings, without 3 dispatches or spurious onChange.
+                lastEmittedRef.current = doc;
+                view.setState(buildFreshStateRef.current(doc));
+                clearRemovedHighlight();
+                appliedCompsRef.current = {
+                    wordWrap: live.wordWrap,
+                    folding: live.folding,
+                    spellCheck: live.spellCheck,
+                    autoCloseBrackets: live.autoCloseBrackets,
+                    livePreview: live.livePreview,
+                    vimMode: wantVim,
+                    textDirection: live.textDirection,
+                    keymapVersion: curKeymapVersion,
+                };
+                if (live.vimMode && !vimModCache) {
+                    void loadVimMod().then((m) => {
+                        if (viewRef.current === view && liveSettingsRef.current.vimMode) {
+                            appliedCompsRef.current.vimMode = true;
+                            settingsVersionRef.current += 1;
+                            view.dispatch({ effects: vimCompRef.current.reconfigure(m.vim()) });
+                        }
+                    });
                 }
-                // Reconfigure the history compartment to a fresh instance: the
-                // documented way to clear CodeMirror's undo/redo stacks.
-                view.dispatch({ effects: historyCompRef.current.reconfigure([]) });
-                view.dispatch({ effects: historyCompRef.current.reconfigure(history()) });
+                onCursorChangeRef.current?.(1, 1);
+                onSelectionChangeRef.current?.(0, 0);
+                updateTableUI(null);
             }
             lastEmittedRef.current = doc;
         }
@@ -1135,11 +1328,13 @@ function CodeEditorImpl({
     useEffect(() => {
         if (appliedCompsRef.current.wordWrap === wordWrap) return;
         appliedCompsRef.current.wordWrap = wordWrap;
+        settingsVersionRef.current += 1;
         viewRef.current?.dispatch({ effects: wrapCompRef.current.reconfigure(wordWrap ? EditorView.lineWrapping : []) });
     }, [wordWrap]);
     useEffect(() => {
         if (appliedCompsRef.current.folding === folding) return;
         appliedCompsRef.current.folding = folding;
+        settingsVersionRef.current += 1;
         viewRef.current?.dispatch({ effects: foldCompRef.current.reconfigure(foldUI(folding)) });
     }, [folding]);
     useEffect(() => {
@@ -1161,16 +1356,19 @@ function CodeEditorImpl({
     useEffect(() => {
         if (appliedCompsRef.current.spellCheck === spellCheck) return;
         appliedCompsRef.current.spellCheck = spellCheck;
+        settingsVersionRef.current += 1;
         viewRef.current?.dispatch({ effects: spellCompRef.current.reconfigure(EditorView.contentAttributes.of(spellAttrs(spellCheck))) });
     }, [spellCheck]);
     useEffect(() => {
         if (appliedCompsRef.current.autoCloseBrackets === autoCloseBrackets) return;
         appliedCompsRef.current.autoCloseBrackets = autoCloseBrackets;
+        settingsVersionRef.current += 1;
         viewRef.current?.dispatch({ effects: closeBracketsCompRef.current.reconfigure(closeBracketsExt(autoCloseBrackets)) });
     }, [autoCloseBrackets]);
     useEffect(() => {
         if (appliedCompsRef.current.livePreview === livePreview) return;
         appliedCompsRef.current.livePreview = livePreview;
+        settingsVersionRef.current += 1;
         viewRef.current?.dispatch({ effects: livePreviewCompRef.current.reconfigure(livePreviewExtension(livePreview)) });
     }, [livePreview]);
     useEffect(() => {
@@ -1179,12 +1377,14 @@ function CodeEditorImpl({
         if (!vimMode) {
             if (!appliedCompsRef.current.vimMode) return;
             appliedCompsRef.current.vimMode = false;
+            settingsVersionRef.current += 1;
             view.dispatch({ effects: vimCompRef.current.reconfigure([]) });
             return;
         }
         if (appliedCompsRef.current.vimMode) return;
         if (vimModCache) {
             appliedCompsRef.current.vimMode = true;
+            settingsVersionRef.current += 1;
             view.dispatch({ effects: vimCompRef.current.reconfigure(vimModCache.vim()) });
             return;
         }
@@ -1192,6 +1392,7 @@ function CodeEditorImpl({
         void loadVimMod().then((mod) => {
             if (cancelled || viewRef.current !== view) return;
             appliedCompsRef.current.vimMode = true;
+            settingsVersionRef.current += 1;
             view.dispatch({ effects: vimCompRef.current.reconfigure(mod.vim()) });
         });
         return () => { cancelled = true; };
@@ -1199,6 +1400,7 @@ function CodeEditorImpl({
     useEffect(() => {
         if (appliedCompsRef.current.textDirection === textDirection) return;
         appliedCompsRef.current.textDirection = textDirection;
+        settingsVersionRef.current += 1;
         viewRef.current?.dispatch({ effects: dirCompRef.current.reconfigure(textDirectionExtension(textDirection)) });
     }, [textDirection]);
     useEffect(() => {
@@ -1562,6 +1764,9 @@ function CodeEditorImpl({
     // and replace through applyResultToView. Stable identity (refs + module-level
     // helpers only) so FindBar's effects don't churn.
     const findMatchesRef = useRef<UnifiedMatch[]>([]);
+    // Track the match index already painted as active so setActive avoids
+    // redundant dispatches immediately after doSearch.
+    const activeFindIndexRef = useRef(-1);
     // setActive() gets only an index, so the query that produced the matches is
     // stashed here for the removed-side highlighter to reuse.
     const findQueryRef = useRef({ query: "", caseSensitive: false, regex: false });
@@ -1587,6 +1792,7 @@ function CodeEditorImpl({
             const v = viewRef.current;
             if (!v) {
                 findMatchesRef.current = [];
+                activeFindIndexRef.current = -1;
                 return { count: 0, activeIndex: -1 };
             }
             const { regions, original } = removedRegions(v);
@@ -1604,7 +1810,10 @@ function CodeEditorImpl({
                 activeIndex = matches.findIndex((m) => m.anchor >= caret);
                 if (activeIndex === -1) activeIndex = 0;
             }
-            v.dispatch({ effects: setFindMatches.of({ ranges: docRanges(matches), activeIndex: -1 }) });
+            activeFindIndexRef.current = activeIndex;
+            const ranges = docRanges(matches);
+            const docIdx = activeIndex >= 0 ? activeDocIndex(matches, activeIndex) : -1;
+            v.dispatch({ effects: setFindMatches.of({ ranges, activeIndex: docIdx }) });
             return { count: matches.length, activeIndex };
         };
         return {
@@ -1617,13 +1826,22 @@ function CodeEditorImpl({
                 const matches = findMatchesRef.current;
                 const m = matches[index];
                 if (!v || !m) return;
-                v.dispatch({
-                    ...(reveal && m.side === "doc" ? { selection: { anchor: m.from, head: m.to } } : {}),
-                    effects: [
-                        setFindMatches.of({ ranges: docRanges(matches), activeIndex: activeDocIndex(matches, index) }),
-                        ...(reveal ? [EditorView.scrollIntoView(m.anchor, { y: "center" })] : []),
-                    ],
-                });
+                const alreadyActive = activeFindIndexRef.current === index;
+                activeFindIndexRef.current = index;
+                const effects: StateEffect<unknown>[] = [];
+                if (!alreadyActive) {
+                    effects.push(setActiveFindMatch.of(m.side === "doc" ? { from: m.from, to: m.to } : null));
+                }
+                if (reveal) {
+                    effects.push(EditorView.scrollIntoView(m.anchor, { y: "center" }));
+                }
+                const setSel = reveal && m.side === "doc";
+                if (setSel || effects.length > 0) {
+                    v.dispatch({
+                        ...(setSel ? { selection: { anchor: m.from, head: m.to } } : {}),
+                        ...(effects.length > 0 ? { effects } : {}),
+                    });
+                }
                 if (m.side !== "deleted") {
                     clearRemovedHighlight();
                     return;
@@ -1638,9 +1856,14 @@ function CodeEditorImpl({
                 else paint();
             },
             clear: () => {
+                const hadMatches = findMatchesRef.current.length > 0;
                 findMatchesRef.current = [];
+                activeFindIndexRef.current = -1;
                 clearRemovedHighlight();
-                viewRef.current?.dispatch({ effects: setFindMatches.of({ ranges: [], activeIndex: -1 }) });
+                const v = viewRef.current;
+                if (v && (hadMatches || hasFindHighlights(v.state))) {
+                    v.dispatch({ effects: setFindMatches.of({ ranges: [], activeIndex: -1 }) });
+                }
             },
             replaceActive: (index, replacement, query, opts) => {
                 const v = viewRef.current;
@@ -1678,6 +1901,25 @@ function CodeEditorImpl({
         v.focus();
     }, []);
 
+    const handleSlashClose = useCallback(() => {
+        dismissedSlashFromRef.current = slashStateRef.current?.from ?? null;
+        setSlashState(null);
+        setSlashQuery("");
+    }, []);
+
+    const handleFindClose = useCallback(() => {
+        setFindOpen(false);
+        viewRef.current?.focus();
+    }, []);
+
+    const handleTableOp = useCallback((op: TableOp) => {
+        const v = viewRef.current;
+        if (!v) return;
+        const r = applyTableOp(toEdState(v), op);
+        if (r) applyResultToView(v, r);
+        v.focus();
+    }, []);
+
     return (
         <main className="flex-1 flex flex-col overflow-hidden relative">
             {reviewActive && (
@@ -1706,7 +1948,7 @@ function CodeEditorImpl({
                     controller={editorFindController}
                     openRequest={findRequest}
                     revision={content}
-                    onClose={() => { setFindOpen(false); viewRef.current?.focus(); }}
+                    onClose={handleFindClose}
                 />
 
                 <SlashMenu
@@ -1714,11 +1956,7 @@ function CodeEditorImpl({
                     position={slashState?.pos ?? null}
                     query={slashQuery}
                     onSelect={handleSlashSelect}
-                    onClose={() => {
-                        dismissedSlashFromRef.current = slashStateRef.current?.from ?? null;
-                        setSlashState(null);
-                        setSlashQuery("");
-                    }}
+                    onClose={handleSlashClose}
                 />
 
                 {aiConfig && aiBubble && (
@@ -1759,15 +1997,9 @@ function CodeEditorImpl({
 
                 {tableUI && (
                     <TableToolbar
-                        anchor={{ x: tableUI.x, y: tableUI.y }}
+                        anchor={tableUIAnchor}
                         activeAlign={tableUI.align}
-                        onOp={(op) => {
-                            const v = viewRef.current;
-                            if (!v) return;
-                            const r = applyTableOp(toEdState(v), op);
-                            if (r) applyResultToView(v, r);
-                            v.focus();
-                        }}
+                        onOp={handleTableOp}
                     />
                 )}
             </div>

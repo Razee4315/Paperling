@@ -8,10 +8,11 @@
 // acceptable for a reading aid, the same trade-off VS Code's webview find makes.
 
 import type { FindController, FindOpts, FindResult } from "../components/FindBar";
-import { collectDomMatches } from "./domTextMatches";
+import { collectStaticDomMatches } from "./domTextMatches";
 
 const HIGHLIGHT_ALL = "paperling-find";
 const HIGHLIGHT_ACTIVE = "paperling-find-active";
+const READER_FIND_SKIP = ["button", ".material-symbols-outlined", "[role='toolbar']", ".katex-mathml"] as const;
 
 type HighlightsRegistry = Map<string, unknown> & {
     set(name: string, highlight: unknown): void;
@@ -23,8 +24,8 @@ const cssHighlights = (): HighlightsRegistry | null => {
     return css?.highlights ?? null;
 };
 
-const HighlightCtor = (): (new (...r: Range[]) => unknown) | undefined =>
-    (globalThis as unknown as { Highlight?: new (...r: Range[]) => unknown }).Highlight;
+const HighlightCtor = (): (new (...r: AbstractRange[]) => unknown) | undefined =>
+    (globalThis as unknown as { Highlight?: new (...r: AbstractRange[]) => unknown }).Highlight;
 
 /**
  * Build a FindController over a rendered-markdown root. `rootRef` is read at call
@@ -33,7 +34,7 @@ const HighlightCtor = (): (new (...r: Range[]) => unknown) | undefined =>
 export function createPreviewFindController(
     rootRef: React.RefObject<HTMLElement | null>
 ): FindController {
-    let ranges: Range[] = [];
+    let ranges: AbstractRange[] = [];
 
     const clear = () => {
         ranges = [];
@@ -44,8 +45,6 @@ export function createPreviewFindController(
         }
     };
 
-const READER_FIND_SKIP = ["button", ".material-symbols-outlined", "[role='toolbar']", ".katex-mathml"] as const;
-
     return {
         supportsReplace: false,
         supportsRegex: false,
@@ -53,7 +52,7 @@ const READER_FIND_SKIP = ["button", ".material-symbols-outlined", "[role='toolba
 
         search(query: string, opts: FindOpts): FindResult {
             const root = rootRef.current;
-            ranges = root && query ? collectDomMatches(root, query, opts.caseSensitive, READER_FIND_SKIP) : [];
+            ranges = root && query ? collectStaticDomMatches(root, query, opts.caseSensitive, READER_FIND_SKIP) : [];
             const reg = cssHighlights();
             const H = HighlightCtor();
             if (reg) {

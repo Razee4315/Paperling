@@ -1,10 +1,12 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask, open } from "@tauri-apps/plugin-dialog";
 
 import { __resetBootForTests, useFileSession, type UseFileSessionOptions } from "./useFileSession";
 import { setReopenSession } from "../utils/persistence";
+import { saveBufferBackups } from "../utils/bufferBackup";
+import { makeDownloadsSentinel } from "../utils/nativePicker";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn(), open: vi.fn(), save: vi.fn() }));
@@ -729,5 +731,144 @@ describe("useFileSession Android write-back & dirty guard (#305, ANDR-02)", () =
     const conflictMtime = await act(() => result.current.checkTabDiskChanged(bId));
     expect(conflictMtime).toBe(999);
     expect(result.current.conflictPrompt?.diskMtime).toBe(999);
+  });
+
+  it("passes text/html MIME for HTML files and text/markdown for Markdown files in saveViaDownloads (#319)", async () => {
+    const bridgeCalls: Array<{ name: string; content: string; mime: string }> = [];
+    const androidWin = window as unknown as {
+      PaperlingAndroid?: {
+        saveToDownloads?: (name: string, content: string, mime: string, requestId: string) => void;
+      };
+      __paperlingOnSaveResult?: (ok: boolean, a: string | null, b: string | null, requestId: string) => void;
+    };
+    androidWin.PaperlingAndroid = {
+      saveToDownloads: (name, content, mime, requestId) => {
+        bridgeCalls.push({ name, content, mime });
+        androidWin.__paperlingOnSaveResult?.(true, `/data/user/0/com.paperling/cache/open/dl/${name}`, name, requestId);
+      },
+    };
+    try {
+      (invoke as Mock).mockReset().mockResolvedValue(40);
+      let nextSelection = makeDownloadsSentinel("report.html");
+      const promptSavePath = vi.fn(async () => nextSelection);
+      const { result } = renderHook(() => useFileSession(options({ promptSavePath })));
+
+      act(() => result.current.handleNewFile());
+      act(() => result.current.setContent("<h1>Report</h1>"));
+      await act(() => result.current.handleSaveAs());
+
+      nextSelection = makeDownloadsSentinel("notes");
+      act(() => result.current.handleNewFile());
+      act(() => result.current.setContent("# Notes"));
+      await act(() => result.current.handleSaveAs());
+
+      expect(bridgeCalls).toEqual([
+        { name: "report.html", content: "<h1>Report</h1>", mime: "text/html" },
+        { name: "notes.md", content: "# Notes", mime: "text/markdown" },
+      ]);
+    } finally {
+      delete androidWin.PaperlingAndroid;
+      delete androidWin.__paperlingOnSaveResult;
+    }
+  });
+});
+
+describe("useFileSession race safety, batching & compact backups", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    __resetBootForTests();
+    (invoke as Mock).mockReset().mockImplementation((command: string, args?: { path?: string }) => {
+      if (command === "get_cli_file") return Promise.resolve(null);
+      if (command === "read_file" && args?.path) return Promise.resolve(files.get(args.path));
+      return Promise.resolve(30);
+    });
+  });
+
+  it("appends a slow loadFileDirect in the background if the user started a new tab mid-read", async () => {
+    let releaseSlow!: () => void;
+    (invoke as Mock).mockImplementation((command: string, args?: { path?: string }) => {
+      if (command === "read_file" && args?.path === "C:/a.md") {
+        return new Promise((resolve) => {
+          releaseSlow = () => resolve(files.get("C:/a.md"));
+        });
+      }
+      return Promise.resolve(30);
+    });
+
+    const { result } = renderHook(() => useFileSession(options()));
+    let slowLoad: Promise<unknown> = Promise.resolve();
+    act(() => { slowLoad = result.current.loadFile("C:/a.md"); });
+    expect(result.current.isLoading).toBe(true);
+
+    // User opens a fresh Untitled buffer and types while C:/a.md is still reading.
+    act(() => {
+      result.current.handleNewFile();
+      result.current.setContent("live edits stay active");
+    });
+    const activeId = result.current.activeTabId;
+
+    await act(async () => {
+      releaseSlow();
+      await slowLoad;
+    });
+
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.activeTabId).toBe(activeId);
+    expect(result.current.content).toBe("live edits stay active");
+    expect(result.current.tabs.some((tab) => tab.filePath === "C:/a.md" && tab.content === "alpha")).toBe(true);
+  });
+
+  it("opens multiple selected files in parallel and activates the last selected file", async () => {
+    (open as Mock).mockResolvedValueOnce(["C:/a.md", "C:/b.md"]);
+    const { result } = renderHook(() => useFileSession(options()));
+
+    await act(() => result.current.handleOpenFile());
+
+    expect(result.current.tabs.map((tab) => tab.filePath)).toEqual(["C:/a.md", "C:/b.md"]);
+    expect(result.current.filePath).toBe("C:/b.md");
+    expect(result.current.content).toBe("bravo");
+  });
+
+  it("recovers compact fingerprint backups cleanly and detects post-crash disk changes", async () => {
+    // 1. Disk still matches original baseline -> restores dirty with no conflict.
+    saveBufferBackups([
+      { filePath: "C:/a.md", fileName: "a.md", content: "unsaved compact work", originalContent: "alpha" },
+    ]);
+    const first = renderHook(() => useFileSession(options({ restoreOnMount: true })));
+    await waitFor(() => expect(first.result.current.booting).toBe(false));
+    expect(first.result.current.content).toBe("unsaved compact work");
+    expect(first.result.current.isDirty).toBe(true);
+    expect(first.result.current.conflictPrompt).toBeNull();
+    first.unmount();
+
+    // 2. Disk changed after crash -> raises conflict and parks autosave.
+    __resetBootForTests();
+    saveBufferBackups([
+      { filePath: "C:/a.md", fileName: "a.md", content: "unsaved compact work", originalContent: "older baseline" },
+    ]);
+    const second = renderHook(() => useFileSession(options({ restoreOnMount: true })));
+    await waitFor(() => expect(second.result.current.booting).toBe(false));
+    expect(second.result.current.isDirty).toBe(true);
+    expect(second.result.current.conflictPrompt?.fileName).toBe("a.md");
+    expect(second.result.current.isAutosaveParked("C:/a.md")).toBe(true);
+  });
+
+  it("skips localStorage backup writes on clean tab switches when no backups exist", async () => {
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile("C:/a.md"));
+    const aId = result.current.activeTabId!;
+    await act(() => result.current.loadFile("C:/b.md"));
+
+    const removeItem = vi.spyOn(Storage.prototype, "removeItem");
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    try {
+      act(() => result.current.activateTab(aId));
+      await new Promise((r) => setTimeout(r, 900));
+      expect(removeItem.mock.calls.filter(([k]) => k === "paperling.buffer-backup.v1")).toHaveLength(0);
+      expect(setItem.mock.calls.filter(([k]) => k === "paperling.buffer-backup.v1")).toHaveLength(0);
+    } finally {
+      removeItem.mockRestore();
+      setItem.mockRestore();
+    }
   });
 });

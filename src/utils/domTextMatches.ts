@@ -12,19 +12,15 @@
 
 export const MAX_DOM_MATCHES = 5000;
 
-/**
- * Ranges for every occurrence of `query` in `root`'s text nodes, in document
- * order. Nodes under any selector in `skip` are ignored, which keeps chrome
- * (e.g. a review chunk's Accept/Reject buttons) out of the results.
- */
-export function collectDomMatches(
+function walkDomMatches<T>(
     root: HTMLElement,
     query: string,
     caseSensitive: boolean,
-    skip: readonly string[] = [],
-    regex = false,
-): Range[] {
-    const ranges: Range[] = [];
+    skip: readonly string[],
+    regex: boolean,
+    makeRange: (node: Text, start: number, end: number) => T,
+): T[] {
+    const ranges: T[] = [];
     if (!query) return ranges;
 
     let re: RegExp | null = null;
@@ -37,25 +33,35 @@ export function collectDomMatches(
     }
     const q = caseSensitive ? query : query.toLowerCase();
 
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-        acceptNode: (node) =>
-            skip.length && node.parentElement?.closest(skip.join(","))
-                ? NodeFilter.FILTER_REJECT
-                : NodeFilter.FILTER_ACCEPT,
-    });
+    // PERF: precompute the combined skip selector once and prune entire
+    // matching element subtrees with FILTER_REJECT instead of walking up to
+    // <html> via closest() on every single text node.
+    const skipSelector = skip.length ? skip.join(",") : "";
+    if (skipSelector && root.closest(skipSelector)) return ranges;
+
+    const walker = skipSelector
+        ? document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+              acceptNode: (node) => {
+                  if (node.nodeType === Node.ELEMENT_NODE) {
+                      return (node as Element).matches(skipSelector)
+                          ? NodeFilter.FILTER_REJECT
+                          : NodeFilter.FILTER_SKIP;
+                  }
+                  return NodeFilter.FILTER_ACCEPT;
+              },
+          })
+        : document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
 
     let node: Node | null;
     while ((node = walker.nextNode())) {
-        const data = (node as Text).data;
+        const textNode = node as Text;
+        const data = textNode.data;
         if (re) {
             re.lastIndex = 0;
             let m: RegExpExecArray | null;
             while ((m = re.exec(data)) !== null) {
                 if (m[0].length > 0) {
-                    const r = new Range();
-                    r.setStart(node, m.index);
-                    r.setEnd(node, m.index + m[0].length);
-                    ranges.push(r);
+                    ranges.push(makeRange(textNode, m.index, m.index + m[0].length));
                     if (ranges.length >= MAX_DOM_MATCHES) return ranges;
                 }
                 if (m.index === re.lastIndex) re.lastIndex++;
@@ -65,13 +71,59 @@ export function collectDomMatches(
         const text = caseSensitive ? data : data.toLowerCase();
         let i = text.indexOf(q);
         while (i !== -1) {
-            const r = new Range();
-            r.setStart(node, i);
-            r.setEnd(node, i + q.length);
-            ranges.push(r);
+            ranges.push(makeRange(textNode, i, i + q.length));
             if (ranges.length >= MAX_DOM_MATCHES) return ranges;
             i = text.indexOf(q, i + q.length);
         }
     }
     return ranges;
+}
+
+function createLiveRange(node: Text, start: number, end: number): Range {
+    const r = new Range();
+    r.setStart(node, start);
+    r.setEnd(node, end);
+    return r;
+}
+
+function createStaticOrLiveRange(node: Text, start: number, end: number): AbstractRange {
+    if (typeof StaticRange === "function") {
+        return new StaticRange({
+            startContainer: node,
+            startOffset: start,
+            endContainer: node,
+            endOffset: end,
+        });
+    }
+    return createLiveRange(node, start, end);
+}
+
+/**
+ * Ranges for every occurrence of `query` in `root`'s text nodes, in document
+ * order. Nodes under any selector in `skip` are ignored, which keeps chrome
+ * (e.g. a review chunk's Accept/Reject buttons) out of the results.
+ */
+export function collectDomMatches(
+    root: HTMLElement,
+    query: string,
+    caseSensitive: boolean,
+    skip: readonly string[] = [],
+    regex = false,
+): Range[] {
+    return walkDomMatches(root, query, caseSensitive, skip, regex, createLiveRange);
+}
+
+/**
+ * Lightweight variant using `StaticRange` when available (no browser live-range
+ * mutation tracking overhead for CSS Custom Highlight API consumers such as
+ * previewFind). Falls back to `Range` where `StaticRange` is unavailable.
+ */
+export function collectStaticDomMatches(
+    root: HTMLElement,
+    query: string,
+    caseSensitive: boolean,
+    skip: readonly string[] = [],
+    regex = false,
+): AbstractRange[] {
+    return walkDomMatches(root, query, caseSensitive, skip, regex, createStaticOrLiveRange);
 }

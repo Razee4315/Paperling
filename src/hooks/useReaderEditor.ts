@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { parseFrontmatter } from "../utils/frontmatter";
 import { matchesBinding, isMac } from "../config/keybindings";
-import { applyReaderChange, applyReaderEdit, readerChange, readerEditRange, readerHtmlToMarkdown, readerIslands, READER_ISLAND_ATTR, type ReaderChange, type ReaderEditRange, type ReaderIslandKind } from "../utils/readerEdits";
+import { applyReaderChange, applyReaderEdit, computeLineStarts, preloadReaderConverter, readerChange, readerEditRange, readerHtmlToMarkdown, readerIslands, READER_ISLAND_ATTR, type ReaderChange, type ReaderEditRange, type ReaderIsland, type ReaderIslandKind } from "../utils/readerEdits";
 
 interface Cursor { start: number; anchor: number; focus: number }
 interface HistoryEntry { change: ReaderChange; before: Cursor; after: Cursor; group: string; time: number }
@@ -33,13 +33,23 @@ function islandKind(node: Element): ReaderIslandKind {
     return node.matches("mark") ? "highlight" : "tag";
 }
 
+function countNewlines(text: string): number {
+    let n = 0;
+    let i = text.indexOf("\n");
+    while (i !== -1) {
+        n++;
+        i = text.indexOf("\n", i + 1);
+    }
+    return n;
+}
+
 /** READ-05: pair each rendered island with the source it came from, in order.
  * The block is editable only when both sides agree on every island's kind;
  * any disagreement (math not rendered yet, syntax the preview read differently)
  * leaves it read-only instead of guessing which bytes belong to which element. */
-function stampIslands(element: HTMLElement, source: string): boolean {
+function stampIslands(element: HTMLElement, source: string, precomputed?: readonly ReaderIsland[]): boolean {
     const rendered = Array.from(element.querySelectorAll<HTMLElement>(ISLAND_SELECTOR)).filter((node) => !node.parentElement?.closest(ISLAND_SELECTOR));
-    const expected = readerIslands(source);
+    const expected = precomputed ?? readerIslands(source);
     if (rendered.length !== expected.length || rendered.some((node, index) => islandKind(node) !== expected[index].kind)) return false;
     rendered.forEach((node, index) => {
         node.setAttribute(READER_ISLAND_ATTR, expected[index].text);
@@ -120,7 +130,13 @@ export function useReaderEditor(options: Options) {
     latest.current = options;
     const active = useRef<Active | null>(null);
     const ranges = useRef(new Map<HTMLElement, ReaderEditRange>());
+    const uneditable = useRef(new WeakSet<HTMLElement>());
     const snapshot = useRef<string | null>(null);
+    const lineStartsRef = useRef<number[] | null>(null);
+    const fmOffsetRef = useRef(0);
+    // Offset shifts recorded by `replace()` so blocks resolved lazily after
+    // earlier edits map from snapshot offsets into the live document (PERF-A3).
+    const shiftsRef = useRef<Array<{ end: number; delta: number }>>([]);
     const histories = useRef(new Map<string | null, History>());
     const pending = useRef<Cursor | null>(null);
     const beforeInput = useRef<{ cursor: Cursor; type: string } | null>(null);
@@ -130,6 +146,10 @@ export function useReaderEditor(options: Options) {
     const touch = () => refresh((value) => value + 1);
     const source = () => latest.current.contentRef.current;
     const root = () => latest.current.mainRef.current?.querySelector<HTMLElement>(".markdown-body");
+
+    useEffect(() => {
+        if (options.enabled) void preloadReaderConverter().catch(() => {});
+    }, [options.enabled]);
 
     function history(): History {
         const key = latest.current.docKey;
@@ -181,6 +201,10 @@ export function useReaderEditor(options: Options) {
         blocks?.forEach((element) => element.remove());
         clearIslands(container);
         snapshot.current = null;
+        lineStartsRef.current = null;
+        fmOffsetRef.current = 0;
+        shiftsRef.current = [];
+        uneditable.current = new WeakSet();
         ranges.current.clear();
         const stack = histories.current.get(latest.current.docKey)?.undo;
         const last = stack?.[stack.length - 1];
@@ -189,29 +213,83 @@ export function useReaderEditor(options: Options) {
         if (activeInside && container) container.focus({ preventScroll: true });
     }
 
+    function clearSnapshotState() {
+        snapshot.current = null;
+        lineStartsRef.current = null;
+        fmOffsetRef.current = 0;
+        shiftsRef.current = [];
+        uneditable.current = new WeakSet();
+        ranges.current.clear();
+        clearIslands(root());
+    }
+
+    /** PERF-A3: precompute lineStarts once (O(L)) and defer per-block parsing +
+     *  island stamping until an element is actually clicked, navigated to, or
+     *  restored by undo/redo. */
     function initialize(): boolean {
         if (snapshot.current != null) return true;
         if (source() !== latest.current.renderedContentRef.current) return false;
-        const parsed = parseFrontmatter(source());
-        const fm = parsed.hasFrontmatter ? source().split("\n").length - parsed.body.split("\n").length : 0;
-        root()?.querySelectorAll<HTMLElement>("[data-source-line]").forEach((element) => {
-            const offset = Number(element.closest("[data-line-offset]")?.getAttribute("data-line-offset") ?? 0) + fm;
-            const range = readerEditRange(source(), Number(element.dataset.sourceLine) + offset, Number(element.dataset.sourceEndLine) + offset, element.tagName);
-            if (range && stampIslands(element, range.source)) ranges.current.set(element, range);
-        });
-        snapshot.current = source();
+        void preloadReaderConverter().catch(() => {});
+        const doc = source();
+        const parsed = parseFrontmatter(doc);
+        fmOffsetRef.current = parsed.hasFrontmatter ? countNewlines(doc) - countNewlines(parsed.body) : 0;
+        lineStartsRef.current = computeLineStarts(doc);
+        shiftsRef.current = [];
+        uneditable.current = new WeakSet();
+        snapshot.current = doc;
         return true;
+    }
+
+    function snapshotStartOf(element: HTMLElement): number | null {
+        const lineStarts = lineStartsRef.current;
+        if (!lineStarts || !element.dataset.sourceLine) return null;
+        const offset = Number(element.closest("[data-line-offset]")?.getAttribute("data-line-offset") ?? 0) + fmOffsetRef.current;
+        const startLine = Number(element.dataset.sourceLine) + offset;
+        if (!Number.isInteger(startLine) || startLine < 1 || startLine > lineStarts.length) return null;
+        return lineStarts[startLine - 1];
+    }
+
+    function resolveElement(element: HTMLElement): ReaderEditRange | null {
+        const cached = ranges.current.get(element);
+        if (cached) return cached;
+        if (uneditable.current.has(element)) return null;
+        const snap = snapshot.current;
+        const lineStarts = lineStartsRef.current;
+        if (snap == null || !lineStarts || !element.dataset.sourceLine) return null;
+        const offset = Number(element.closest("[data-line-offset]")?.getAttribute("data-line-offset") ?? 0) + fmOffsetRef.current;
+        const baseRange = readerEditRange(
+            snap,
+            Number(element.dataset.sourceLine) + offset,
+            Number(element.dataset.sourceEndLine) + offset,
+            element.tagName,
+            lineStarts,
+        );
+        if (!baseRange || !stampIslands(element, baseRange.source, baseRange.islands)) {
+            uneditable.current.add(element);
+            return null;
+        }
+        let start = baseRange.start;
+        let end = baseRange.end;
+        for (const shift of shiftsRef.current) {
+            if (start >= shift.end) {
+                start += shift.delta;
+                end += shift.delta;
+            }
+        }
+        const liveRange: ReaderEditRange = { start, end, source: baseRange.source };
+        ranges.current.set(element, liveRange);
+        return liveRange;
     }
 
     function activate(element: HTMLElement, position?: { anchor: number; focus: number }) {
         if (!latest.current.enabled || !latest.current.onChange) return;
         if (active.current?.element === element) return;
         if (!initialize()) { setNotice("The preview is updating. Try again in a moment."); return; }
-        const range = ranges.current.get(element);
+        const range = resolveElement(element);
         if (!range || source().slice(range.start, range.end) !== range.source) {
             setNotice("This block uses specialized Markdown. Edit it in Code.");
             // A failed activation must not pin a snapshot without an active editor.
-            if (!active.current) { snapshot.current = null; ranges.current.clear(); clearIslands(root()); }
+            if (!active.current) clearSnapshotState();
             return;
         }
         deactivate();
@@ -283,6 +361,7 @@ export function useReaderEditor(options: Options) {
         const before = source(), after = applyReaderEdit(before, range, replacement);
         if (after == null) { finish(); setNotice("The note changed elsewhere. Click the text again to continue safely."); return null; }
         const end = range.end, delta = replacement.length - (end - range.start);
+        if (delta !== 0) shiftsRef.current.push({ end, delta });
         for (const [element, other] of ranges.current) {
             if (other === range) {
                 const updated = { start: range.start, end: range.start + replacement.length, source: replacement };
@@ -455,9 +534,17 @@ export function useReaderEditor(options: Options) {
     }
 
     function adjacent(direction: number): HTMLElement | null {
-        if (!active.current) return null;
-        const elements = [...ranges.current.keys()].filter((element) => element.isConnected).sort((a, b) => ranges.current.get(a)!.start - ranges.current.get(b)!.start);
-        return elements[elements.indexOf(active.current.element) + direction] ?? null;
+        const edit = active.current;
+        const container = root();
+        if (!edit || !container) return null;
+        const candidates = Array.from(container.querySelectorAll<HTMLElement>("[data-source-line],[data-reader-block]"));
+        const idx = candidates.indexOf(edit.element);
+        if (idx === -1) return null;
+        for (let i = idx + direction; i >= 0 && i < candidates.length; i += direction) {
+            const candidate = candidates[i];
+            if (resolveElement(candidate)) return candidate;
+        }
+        return null;
     }
 
     function join(direction: number): boolean {
@@ -569,26 +656,49 @@ export function useReaderEditor(options: Options) {
             const position = pending.current;
             pending.current = null;
             if (initialize()) {
-                let target = [...ranges.current].find(([, range]) => range.start === position.start)?.[0];
+                // Binary search DOM blocks by snapshot start offset (O(log B))
+                // so undo/redo restores without parsing every block in the note.
+                const container = root();
+                const domBlocks = container ? Array.from(container.querySelectorAll<HTMLElement>("[data-source-line]")) : [];
+                let lo = 0, hi = domBlocks.length - 1, idx = -1;
+                while (lo <= hi) {
+                    const mid = (lo + hi) >> 1;
+                    const s = snapshotStartOf(domBlocks[mid]) ?? -1;
+                    if (s <= position.start) { idx = mid; lo = mid + 1; }
+                    else hi = mid - 1;
+                }
+                let target: HTMLElement | undefined;
+                if (idx >= 0 && snapshotStartOf(domBlocks[idx]) === position.start) {
+                    if (resolveElement(domBlocks[idx])) target = domBlocks[idx];
+                }
                 // Undoing the first text in a newly inserted paragraph leaves
                 // an empty source gap. Keep a real empty editing surface there.
                 if (!target && position.start <= source().length) {
-                    const ordered = [...ranges.current].sort((a, b) => a[1].start - b[1].start);
-                    const previous = ordered.filter(([, range]) => range.end <= position.start).pop();
-                    const next = ordered.find(([, range]) => range.start > position.start);
-                    const from = previous?.[1].end ?? (source().length - parseFrontmatter(source()).body.length);
-                    const to = next?.[1].start ?? source().length;
+                    let prevEl: HTMLElement | null = null;
+                    let prevRange: ReaderEditRange | null = null;
+                    for (let i = idx; i >= 0; i--) {
+                        const r = resolveElement(domBlocks[i]);
+                        if (r && r.end <= position.start) { prevEl = domBlocks[i]; prevRange = r; break; }
+                    }
+                    let nextRange: ReaderEditRange | null = null;
+                    for (let i = idx + 1; i < domBlocks.length; i++) {
+                        const r = resolveElement(domBlocks[i]);
+                        if (r && r.start > position.start) { nextRange = r; break; }
+                    }
+                    const from = prevRange?.end ?? (source().length - parseFrontmatter(source()).body.length);
+                    const to = nextRange?.start ?? source().length;
                     if (from >= 0 && position.start >= from && /^\s*$/.test(source().slice(from, to))) {
                         target = document.createElement("p"); target.setAttribute("data-reader-block", "true"); target.tabIndex = 0;
-                        if (previous) previous[0].after(target); else root()?.prepend(target);
+                        if (prevEl) prevEl.after(target); else container?.prepend(target);
                         ranges.current.set(target, { start: position.start, end: position.start, source: "" });
                     }
                 }
                 if (target) activate(target, position);
-                else { snapshot.current = null; ranges.current.clear(); clearIslands(root()); }
+                else clearSnapshotState();
             }
         }
-    });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [options.docKey, options.enabled, options.content, revision]);
 
     const h = histories.current.get(options.docKey);
     const sameTab = shownKey.current === options.docKey;

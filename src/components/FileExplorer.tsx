@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, useRef } from "react";
+import { memo, useEffect, useMemo, useState, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useSidePanel } from "../hooks/useSidePanel";
@@ -77,7 +77,9 @@ function FileExplorerImpl({
     // A filter belongs to the folder it was typed in.
     useEffect(() => setFilter(""), [currentViewDir]);
     useEffect(() => setExpandedDirs({}), [currentViewDir, isOpen]);
-    const visibleFiles = filterEntries(files, filter);
+    const visibleFiles = useMemo(() => filterEntries(files, filter), [files, filter]);
+    const filesRef = useRef(files);
+    filesRef.current = files;
 
     // Get directory from current file path
     const getDirectory = parentDirectory;
@@ -97,14 +99,25 @@ function FileExplorerImpl({
         } else {
             // Reset view when closed so it snaps back to the active file next time
             setCurrentViewDir(null);
+            listedDirRef.current = null;
         }
     }, [isOpen, activeDir, currentFilePath, fallbackDirectory, rootDirectory]);
     useEffect(() => { if (rootDirectory) setCurrentViewDir(rootDirectory); }, [rootDirectory]);
 
-    // Load files whenever the view directory changes, and re-list the same
-    // folder when the active note changes inside it (new/renamed files).
+    // Load files whenever the view directory changes. When switching tabs
+    // within the already-listed folder, skip the redundant IPC unless the new
+    // active file isn't in the current listing yet (e.g. freshly created via Save As).
     useEffect(() => {
-        if (isOpen && currentViewDir) {
+        if (!isOpen || !currentViewDir) return;
+        if (listedDirRef.current !== currentViewDir) {
+            loadFiles(currentViewDir);
+            return;
+        }
+        if (
+            currentFilePath &&
+            getDirectory(currentFilePath) === currentViewDir &&
+            !filesRef.current.some((f) => samePath(f.path, currentFilePath))
+        ) {
             loadFiles(currentViewDir);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -216,10 +229,13 @@ function FileExplorerImpl({
         const ext = dot > 0 ? entry.name.slice(dot) : "";
         try {
             const data = await readTextFile<{ content: string }>(entry.path, { recordHistory: false });
+            const knownEntries = parent === currentViewDir ? files : expandedDirs[parent];
+            const knownNames = knownEntries ? new Set(knownEntries.map((e) => e.name.toLowerCase())) : null;
             let candidateName = "";
             let candidatePath = "";
             for (let n = 1; n <= 99; n++) {
                 candidateName = n === 1 ? `${stem} (copy)${ext}` : `${stem} (copy ${n})${ext}`;
+                if (knownNames?.has(candidateName.toLowerCase())) continue;
                 const nextPath = joinPath(parent, candidateName);
                 const exists = await invoke("get_file_info", { path: nextPath }).then(() => true, () => false);
                 if (!exists) {
@@ -522,8 +538,8 @@ function FileExplorerImpl({
                                     return (
                                         <li
                                             key={file.path}
-                                            className={animateList && depth === 0 ? "stagger-item" : undefined}
-                                            style={animateList && depth === 0 ? { animationDelay: `${Math.min(index, 15) * 0.03}s` } : undefined}
+                                            className={animateList && depth === 0 && index < 15 ? "stagger-item" : undefined}
+                                            style={animateList && depth === 0 && index < 15 ? { animationDelay: `${index * 0.03}s` } : undefined}
                                         >
                                             <div
                                                 className="group/entry relative flex items-center"

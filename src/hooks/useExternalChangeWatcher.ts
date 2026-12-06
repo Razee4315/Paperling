@@ -2,8 +2,18 @@ import { useEffect, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { subscribeExternalChecks, type ExternalCheckTrigger } from "../utils/externalCheck";
 import { decideDiskChange } from "../utils/diskGuard";
-import { idleWriteToken, readTextFile } from "../utils/fileIO";
+import { idleWriteToken, readTextFile, type FileEncoding } from "../utils/fileIO";
 import { samePath } from "../utils/tabsModel";
+
+export interface ExternalFileData {
+  path: string;
+  name: string;
+  content: string;
+  size: number;
+  line_count: number;
+  modified: number;
+  encoding?: FileEncoding;
+}
 
 export interface UseExternalChangeWatcherOptions {
   /** Path of the open file, or null. Read live via ref (listener mounts once). */
@@ -22,8 +32,10 @@ export interface UseExternalChangeWatcherOptions {
    * Reload the file from disk (used when the buffer is clean). Resolves false
    * when it declined because the buffer was edited during the read; the
    * change is then treated as a conflict. EXT-09.
+   * When an mtime-rollback probe already read the changed file, `prefetched`
+   * hands that FileData over so the caller doesn't read the file a second time.
    */
-  reload: (path: string) => Promise<boolean | void>;
+  reload: (path: string, prefetched?: ExternalFileData) => Promise<boolean | void>;
   /** Called after a silent reload of a clean buffer, with what triggered it. */
   onReloaded: (trigger: ExternalCheckTrigger) => void;
   /** Called when the file changed on disk but the buffer is dirty. */
@@ -84,15 +96,22 @@ export function useExternalChangeWatcher({
         if (contentRef.current === originalContentRef.current) {
           // EXT-13: on an mtime rollback when known > 0, check content first so
           // metadata-only mtime drops (touch/git) re-anchor without a false reload.
+          let prefetched: ExternalFileData | undefined;
           if (decision.kind === "compare" && known > 0) {
-            const disk = await readTextFile<{ content: string }>(path, { recordHistory: false }).catch(() => null);
+            const disk = await readTextFile<ExternalFileData>(path, { recordHistory: false }).catch(() => null);
             if (!samePath(filePathRef.current, path) || knownMtimeRef.current !== known) return;
-            if (disk !== null && typeof disk.content === "string" && disk.content === originalContentRef.current) {
-              knownMtimeRef.current = info.modified;
-              return;
+            if (disk !== null && typeof disk.content === "string") {
+              if (disk.content === originalContentRef.current) {
+                knownMtimeRef.current = info.modified;
+                return;
+              }
+              if (typeof disk.path === "string" && typeof disk.name === "string") {
+                prefetched = disk;
+              }
             }
           }
-          if ((await reload(path)) === false) {
+          const reloaded = prefetched ? await reload(path, prefetched) : await reload(path);
+          if (reloaded === false) {
             onConflict(info.modified);
           } else {
             if (samePath(filePathRef.current, path)) knownMtimeRef.current = info.modified;

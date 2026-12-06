@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { useI18n } from "../i18n";
 
 interface MenuItem {
@@ -26,7 +26,7 @@ interface MobileTopBarProps {
  * Height is `--mobile-topbar-h` (48px + the status-bar safe inset) so the
  * fixed panels, which offset from the same variable, line up below it.
  */
-export function MobileTopBar({ fileName, isDirty, onOpenMenu, onOpenPalette }: MobileTopBarProps) {
+export const MobileTopBar = memo(function MobileTopBar({ fileName, isDirty, onOpenMenu, onOpenPalette }: MobileTopBarProps) {
     const { t } = useI18n();
     return (
         <header
@@ -74,13 +74,13 @@ export function MobileTopBar({ fileName, isDirty, onOpenMenu, onOpenPalette }: M
             </button>
         </header>
     );
-}
+});
 
 /**
  * The menu sheet the ☰ button opens. Rendered by App (which owns the action
  * callbacks); positioned under the app bar, full-width, ≥44px rows.
  */
-export function MobileMenu({ open, items, onClose }: { open: boolean; items: MenuItem[]; onClose: () => void }) {
+export const MobileMenu = memo(function MobileMenu({ open, items, onClose }: { open: boolean; items: MenuItem[]; onClose: () => void }) {
     const { t } = useI18n();
     const ref = useRef<HTMLDivElement>(null);
 
@@ -129,4 +129,4 @@ export function MobileMenu({ open, items, onClose }: { open: boolean; items: Men
             </div>
         </div>
     );
-}
+});

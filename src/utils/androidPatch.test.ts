@@ -18,6 +18,7 @@ describe("Android generated activity (#252/#253/#254)", () => {
             writeFileSync(join(dir, ".paperling-icons-padded"), "fixture");
             const run = () => execFileSync(process.execPath, ["scripts/patch-android-open-with.mjs", dir], { encoding: "utf8" });
             run();
+            const manifest = readFileSync(join(main, "AndroidManifest.xml"), "utf8");
             const activity = readFileSync(file, "utf8");
             for (const method of ["openDocument", "saveToDownloads", "syncToSource"]) {
                 expect(activity).toMatch(new RegExp(`fun ${method}\\([^]*?runOnUiThread \\{[^]*?isAppOrigin`));
@@ -36,8 +37,37 @@ describe("Android generated activity (#252/#253/#254)", () => {
             expect(activity).toContain("maxImportBytes");
             expect(readFileSync(join(main, "res/xml/paperling_backup_rules.xml"), "utf8")).toContain("external-uris.json");
             expect(readFileSync(join(main, "res/xml/paperling_data_extraction_rules.xml"), "utf8")).toContain("external-uris.json");
+
+            // ANDR-05 (#319): local HTML "Open with" intent-filter — content/file only, never web links.
+            const manifestXml = manifest.replace(/<!--[\s\S]*?-->/g, "");
+            const filters = [...manifestXml.matchAll(/<intent-filter>[\s\S]*?<\/intent-filter>/g)].map((m) => m[0]);
+            const htmlFilter = filters.find((f) => f.includes('android:mimeType="text/html"'));
+            expect(htmlFilter).toBeDefined();
+            expect(htmlFilter).toContain('android.intent.action.VIEW');
+            expect(htmlFilter).toContain('android.intent.category.DEFAULT');
+            expect(htmlFilter).toContain('android:scheme="content"');
+            expect(htmlFilter).toContain('android:scheme="file"');
+            expect(htmlFilter).toContain('android:mimeType="text/html"');
+            expect(htmlFilter).toContain('android:mimeType="application/xhtml+xml"');
+            expect(htmlFilter).not.toMatch(/BROWSABLE/i);
+            expect(htmlFilter).not.toMatch(/https?/i);
+            expect(manifestXml).not.toMatch(/BROWSABLE/i);
+            expect(manifestXml).not.toMatch(/android:scheme="https?"/i);
+
+            // ANDR-05 (#319): scheme guard in handleOpenIntent, MIME-aware .html fallback & extension repair, blank display name guard.
+            expect(activity).toMatch(
+                /fun handleOpenIntent\(intent: Intent\?\)[\s\S]*?val uri = intent\.data \?: return[\s\S]*?if \(uri\.scheme != "content" && uri\.scheme != "file"\) return/
+            );
+            expect(activity).toContain('resolveImportedName(uri, intent.type, "opened.md", "opened.html")');
+            expect(activity).toContain('resolveImportedName(uri, data?.type, "picked.md", "picked.html")');
+            expect(activity).toContain('mime == "text/html" || mime == "application/xhtml+xml"');
+            expect(activity).toContain('!display.lowercase().endsWith(".html") && !display.lowercase().endsWith(".htm")');
+            expect(activity).toContain('return "$display.html"');
+            expect(activity).toContain("cursor.getString(idx)?.takeIf { it.isNotBlank() }");
+
             run();
             expect(readFileSync(file, "utf8")).toBe(activity);
+            expect(readFileSync(join(main, "AndroidManifest.xml"), "utf8")).toBe(manifest);
         } finally { rmSync(dir, { recursive: true, force: true }); }
     });
 });

@@ -247,5 +247,14 @@ describe("user binding overrides (SHC-10)", () => {
         // Logical Latin layout (Dvorak) reports ASCII "o" on physical KeyS -> stays logical.
         expect(winKb.matchesBinding(new KeyboardEvent("keydown", { key: "o", code: "KeyS", ctrlKey: true }), "save")).toBe(false);
         expect(winKb.matchesBinding(new KeyboardEvent("keydown", { key: "o", code: "KeyS", ctrlKey: true }), "openFile")).toBe(true);
+
+        // Modifier-first rejection & parity: plain typing keys never match mod/alt bindings,
+        // while macOS Option+letter (which emits a symbol in e.key) still matches via e.code.
+        expect(winKb.matchesBinding(new KeyboardEvent("keydown", { key: "s", code: "KeyS" }), "save")).toBe(false);
+        expect(winKb.matchesBinding(new KeyboardEvent("keydown", { key: "?", shiftKey: true }), "cheatsheet")).toBe(true);
+        setPlatform("MacIntel");
+        const macAltKb = await loadFresh();
+        expect(macAltKb.matchesBinding(new KeyboardEvent("keydown", { key: "Ω", code: "KeyZ", altKey: true }), "toggleWordWrap")).toBe(true);
+        expect(macAltKb.matchesBinding(new KeyboardEvent("keydown", { key: "Ω", code: "KeyZ" }), "toggleWordWrap")).toBe(false);
     });
 });

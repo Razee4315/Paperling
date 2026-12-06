@@ -278,4 +278,23 @@ describe("useExternalChangeWatcher", () => {
     await focus();
     expect(invoke).not.toHaveBeenCalled();
   });
+
+  it("reuses the already-read FileData on an mtime rollback when clean buffer content changed (no double read)", async () => {
+    const rolledBack = {
+      path: "C:/doc.md",
+      name: "doc.md",
+      content: "rolled back content",
+      size: 19,
+      line_count: 1,
+      modified: 100,
+    };
+    (invoke as Mock).mockImplementation((cmd: string) =>
+      cmd === "get_file_info" ? Promise.resolve({ modified: 100 }) : Promise.resolve(rolledBack),
+    );
+    const o = setup({ knownMtimeRef: ref(500) });
+    await focus();
+    expect(o.reload).toHaveBeenCalledWith("C:/doc.md", rolledBack);
+    expect(o.onReloaded).toHaveBeenCalledWith("focus");
+    expect(o.knownMtimeRef.current).toBe(100);
+  });
 });

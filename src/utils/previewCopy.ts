@@ -40,6 +40,7 @@ export function fragmentText(container: HTMLElement): string {
     // innerText needs the node in the document to apply block/line breaks.
     container.style.position = "fixed";
     container.style.left = "-99999px";
+    container.style.contain = "layout style";
     document.body.appendChild(container);
     try {
         return container.innerText ?? container.textContent ?? "";

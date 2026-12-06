@@ -120,7 +120,9 @@ export function isPlainModCombo(e: KeyboardEvent): boolean {
 
 // Single-char symbol keys (?, ,, \, /) carry their shift state inside `e.key`,
 // so we must NOT additionally require shiftKey to be a particular value for them.
-const isSymbolKey = (key: string) => key.length === 1 && !/[a-z0-9]/i.test(key);
+const isAsciiAlphaNum = (c: number) =>
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+const isSymbolKey = (key: string) => key.length === 1 && !isAsciiAlphaNum(key.charCodeAt(0));
 
 // ── User overrides (SHC-10) ──────────────────────────────────────────────────
 //
@@ -270,25 +272,8 @@ export function matchesBinding(e: KeyboardEvent, id: BindingId): boolean {
 
 /** Match a single combo. `matchesBinding` layers the aliases on top of this. */
 function matchesOne(e: KeyboardEvent, b: Binding): boolean {
-    const expectedCode = /^[a-z]$/i.test(b.key)
-        ? `Key${b.key.toUpperCase()}`
-        : /^[0-9]$/.test(b.key)
-            ? `Digit${b.key}`
-            : null;
-    // ⌥ on macOS turns a letter into a symbol (⌥Z reports "Ω"), so an Alt combo
-    // there matches on the physical key instead.
-    const macAltLetter = isMac && !!b.alt && /^[a-z]$/i.test(b.key) && e.code === `Key${b.key.toUpperCase()}`;
-    // Non-Latin / IME layouts report non-ASCII `e.key` ("ы", "س", "Process") for
-    // modified shortcuts; match physical `e.code` without breaking logical Latin
-    // layouts like Dvorak/Colemak where `e.key` is another ASCII letter/digit. SHC-13.
-    const nonLatinFallback =
-        !!(b.mod || b.ctrl || b.alt) &&
-        expectedCode !== null &&
-        e.code === expectedCode &&
-        !/^[a-z0-9]$/i.test(e.key);
-    if (e.key.toLowerCase() !== b.key.toLowerCase() && !macAltLetter && !nonLatinFallback) return false;
-
-    // Primary/secondary modifier resolution.
+    // Check modifiers FIRST so plain typing keydowns reject against Ctrl/Cmd/Alt
+    // bindings in a single boolean check before any regex or lowercase work.
     const secondaryDown = isMac ? e.ctrlKey : e.metaKey;
     if (b.mod) {
         if (!isModPressed(e)) return false;
@@ -309,7 +294,25 @@ function matchesOne(e: KeyboardEvent, b: Binding): boolean {
     // Shift: enforce exactly, except for symbol keys where shift is implicit.
     if (!isSymbolKey(b.key) && e.shiftKey !== !!b.shift) return false;
 
-    return true;
+    if (e.key.toLowerCase() === b.key.toLowerCase()) return true;
+
+    const isLetter = b.key.length === 1 && ((b.key >= "a" && b.key <= "z") || (b.key >= "A" && b.key <= "Z"));
+    const isDigit = b.key.length === 1 && b.key >= "0" && b.key <= "9";
+    const expectedCode = isLetter
+        ? `Key${b.key.toUpperCase()}`
+        : isDigit
+            ? `Digit${b.key}`
+            : null;
+    if (expectedCode === null || e.code !== expectedCode) return false;
+
+    // ⌥ on macOS turns a letter into a symbol (⌥Z reports "Ω"), so an Alt combo
+    // there matches on the physical key instead.
+    if (isMac && !!b.alt && isLetter) return true;
+
+    // Non-Latin / IME layouts report non-ASCII `e.key` ("ы", "س", "Process") for
+    // modified shortcuts; match physical `e.code` without breaking logical Latin
+    // layouts like Dvorak/Colemak where `e.key` is another ASCII letter/digit. SHC-13.
+    return !!(b.mod || b.ctrl || b.alt) && !/^[a-z0-9]$/i.test(e.key);
 }
 
 // ── Display ────────────────────────────────────────────────────────────────

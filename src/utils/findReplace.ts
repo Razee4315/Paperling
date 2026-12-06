@@ -16,7 +16,6 @@ export interface FindOptions {
  * which `findAll` collapses into the same empty result.
  */
 export const MAX_FIND_MATCHES = 10_000;
-const ASCII_ONLY = /^[\x00-\x7F]*$/;
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export interface TextMatch {
@@ -72,14 +71,29 @@ export function findAllMatches(haystack: string, needle: string, caseSensitive: 
         return result;
     }
 
-    if (caseSensitive || (ASCII_ONLY.test(haystack) && ASCII_ONLY.test(needle))) {
-        const h = caseSensitive ? haystack : haystack.toLowerCase();
-        const n = caseSensitive ? needle : needle.toLowerCase();
-        let i = h.indexOf(n);
+    if (caseSensitive) {
+        let i = haystack.indexOf(needle);
         while (i !== -1) {
-            result.push({ from: i, to: i + n.length });
+            result.push({ from: i, to: i + needle.length });
             if (result.length >= MAX_FIND_MATCHES) break;
-            i = h.indexOf(n, i + Math.max(1, n.length));
+            i = haystack.indexOf(needle, i + Math.max(1, needle.length));
+        }
+        return result;
+    }
+
+    // Keep the fast indexOf path for non-ASCII docs (em-dashes, curly quotes,
+    // accented letters, CJK, etc.) whenever `.toLowerCase()` preserves UTF-16
+    // length. Because Unicode `.toLowerCase()` never shrinks a code unit, equal
+    // lengths guarantee exact 1:1 UTF-16 offsets; only length-changing chars
+    // like Turkish `İ` fall through to the Unicode regex path.
+    const lowerHaystack = haystack.toLowerCase();
+    const lowerNeedle = needle.toLowerCase();
+    if (lowerHaystack.length === haystack.length && lowerNeedle.length === needle.length) {
+        let i = lowerHaystack.indexOf(lowerNeedle);
+        while (i !== -1) {
+            result.push({ from: i, to: i + lowerNeedle.length });
+            if (result.length >= MAX_FIND_MATCHES) break;
+            i = lowerHaystack.indexOf(lowerNeedle, i + Math.max(1, lowerNeedle.length));
         }
         return result;
     }
@@ -173,7 +187,7 @@ export function replaceOne(
         } catch {
             return null;
         }
-    } else if (caseSensitive || (ASCII_ONLY.test(content) && ASCII_ONLY.test(query))) {
+    } else if (caseSensitive || (content.toLowerCase().length === content.length && query.toLowerCase().length === query.length)) {
         len = query.length;
     } else {
         const re = new RegExp(escapeRegExp(query), "giu");
@@ -211,7 +225,7 @@ export function replaceAllMatches(
         } catch {
             return null;
         }
-    } else if (caseSensitive || (ASCII_ONLY.test(content) && ASCII_ONLY.test(query))) {
+    } else if (caseSensitive || (content.toLowerCase().length === content.length && query.toLowerCase().length === query.length)) {
         const parts: string[] = [];
         let cursor = 0;
         for (const start of matches) {

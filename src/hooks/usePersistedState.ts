@@ -1,4 +1,4 @@
-import { useState, useEffect, type Dispatch, type SetStateAction } from "react";
+import { useState, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 
 /**
  * useState whose value is loaded once from a persistence getter and written back
@@ -7,18 +7,20 @@ import { useState, useEffect, type Dispatch, type SetStateAction } from "react";
  *   useEffect(() => { persistX(x); }, [x]);
  * pattern into a single declaration.
  *
- * `load` runs once (state initializer). `persist` runs on every change, AND on
- * mount — writing the loaded value straight back is an idempotent no-op, matching
- * the behaviour of the hand-written effects this replaces. `persist` is expected
- * to be a stable module-level function; it's listed as a dep so a changed
- * identity re-persists the current value (harmless) rather than going stale.
+ * `load` runs once (state initializer). `persist` runs only when `value`
+ * actually changes (skipping the redundant initial-mount writeback, including
+ * under React StrictMode double-mounts). `persist` is expected to be a stable
+ * module-level function.
  */
 export function usePersistedState<T>(
   load: () => T,
   persist: (value: T) => void
 ): [T, Dispatch<SetStateAction<T>>] {
   const [value, setValue] = useState<T>(load);
+  const lastPersistedRef = useRef<T>(value);
   useEffect(() => {
+    if (Object.is(lastPersistedRef.current, value)) return;
+    lastPersistedRef.current = value;
     persist(value);
   }, [value, persist]);
   return [value, setValue];

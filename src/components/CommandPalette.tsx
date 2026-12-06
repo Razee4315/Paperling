@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { attachFocusTrap } from "../utils/focusTrap";
 import { IS_TOUCH } from "../utils/platform";
 import { useI18n } from "../i18n";
@@ -27,24 +27,33 @@ interface CommandPaletteProps {
     lineCount?: number;
 }
 
-/**
- * Score an item against a possibly multi-word query: every whitespace-separated
- * term must match one of the item's fields (so "fil new" finds "New file",
- * which a single fuzzy pass over the whole string never did). Lower = better;
- * -1 = no match.
- */
-export function scoreItem(query: string, fields: string[]): number {
-    const terms = query.trim().split(/\s+/).filter(Boolean);
+const MAX_RENDERED_RESULTS = 120;
+
+interface PreparedQuery {
+    terms: string[];
+    phrase: string | null;
+}
+
+function prepareQuery(query: string): PreparedQuery {
+    const trimmed = query.trim();
+    if (!trimmed) return { terms: [], phrase: null };
+    const terms = trimmed.toLowerCase().split(/\s+/);
+    return { terms, phrase: terms.length > 1 ? terms.join(" ") : null };
+}
+
+function scoreItemPrepared(prepared: PreparedQuery, fields: string[]): number {
+    const { terms, phrase } = prepared;
     if (terms.length === 0) return 0;
     // A phrase typed word for word beats a match on the same words in another
     // order: "Sort lines Z to A" ranked "Sort lines A to Z" first, so Enter
     // sorted the wrong way. EDIT-04.
-    if (terms.length > 1 && fields[0]?.toLowerCase().includes(terms.join(" ").toLowerCase())) return 0;
+    if (phrase !== null && fields[0]?.toLowerCase().includes(phrase)) return 0;
     let total = 0;
-    for (const term of terms) {
+    for (let ti = 0; ti < terms.length; ti++) {
+        const term = terms[ti];
         let best = -1;
-        for (const f of fields) {
-            const s = fuzzyScore(term, f);
+        for (let fi = 0; fi < fields.length; fi++) {
+            const s = fuzzyScoreLower(term, fields[fi]);
             if (s !== -1 && (best === -1 || s < best)) best = s;
         }
         if (best === -1) return -1;
@@ -53,12 +62,20 @@ export function scoreItem(query: string, fields: string[]): number {
     return total;
 }
 
-/** Indices in `haystack` that `needle` matches, mirroring fuzzyScore's logic
- *  (substring first, then subsequence). Returns null when there's no match, so
- *  callers can fall back to the plain label. */
-function matchIndices(needle: string, haystack: string): number[] | null {
-    if (!needle) return null;
-    const n = needle.toLowerCase();
+/**
+ * Score an item against a possibly multi-word query: every whitespace-separated
+ * term must match one of the item's fields (so "fil new" finds "New file",
+ * which a single fuzzy pass over the whole string never did). Lower = better;
+ * -1 = no match.
+ */
+export function scoreItem(query: string, fields: string[]): number {
+    return scoreItemPrepared(prepareQuery(query), fields);
+}
+
+/** Indices in `haystack` that pre-lowercased `n` matches, mirroring fuzzyScore's
+ *  logic (substring first, then subsequence). Returns null when there's no match. */
+function matchIndicesLower(n: string, haystack: string): number[] | null {
+    if (!n) return null;
     const h = haystack.toLowerCase();
     const sub = h.indexOf(n);
     if (sub !== -1) {
@@ -75,14 +92,13 @@ function matchIndices(needle: string, haystack: string): number[] | null {
     return out;
 }
 
-/** Render `label` with the characters matched by `query` accented, so it's
- *  obvious why a result ranked where it did (including multi-word queries). */
-function highlightLabel(label: string, query: string): React.ReactNode {
-    const terms = query.trim().split(/\s+/).filter(Boolean);
+/** Render `label` with the characters matched by pre-split lowercased `terms`
+ *  accented, so it's obvious why a result ranked where it did. */
+function highlightLabelTerms(label: string, terms: readonly string[]): React.ReactNode {
     if (terms.length === 0) return label;
     const matched = new Set<number>();
-    for (const term of terms) {
-        const idx = matchIndices(term, label);
+    for (let ti = 0; ti < terms.length; ti++) {
+        const idx = matchIndicesLower(terms[ti], label);
         if (idx) {
             for (const pos of idx) matched.add(pos);
         }
@@ -112,18 +128,18 @@ function highlightLabel(label: string, query: string): React.ReactNode {
     return parts;
 }
 
-/** Tiny fzf-style ranker. Returns -1 for no match, otherwise a score (lower = better). */
-function fuzzyScore(needle: string, haystack: string): number {
-    if (!needle) return 0;
-    const n = needle.toLowerCase();
+/** Tiny fzf-style ranker over a pre-lowercased needle. Returns -1 for no match,
+ *  otherwise a score (lower = better). Uses a single indexOf for substring hits. */
+function fuzzyScoreLower(n: string, haystack: string): number {
+    if (!n) return 0;
     const h = haystack.toLowerCase();
-    if (h.includes(n)) return h.indexOf(n); // substring match — best
+    const sub = h.indexOf(n);
+    if (sub !== -1) return sub; // substring match — best
     let hi = 0;
     let score = 0;
     let lastIdx = -1;
     for (let ni = 0; ni < n.length; ni++) {
-        const ch = n[ni];
-        const found = h.indexOf(ch, hi);
+        const found = h.indexOf(n[ni], hi);
         if (found === -1) return -1;
         if (lastIdx !== -1) score += (found - lastIdx);
         lastIdx = found;
@@ -131,6 +147,46 @@ function fuzzyScore(needle: string, haystack: string): number {
     }
     return 1000 + score; // worse than substring matches
 }
+
+const PaletteRow = memo(function PaletteRow({
+    cmd,
+    idx,
+    active,
+    queryTerms,
+    onHover,
+    onSelect,
+}: {
+    cmd: PaletteCommand;
+    idx: number;
+    active: boolean;
+    queryTerms: readonly string[];
+    onHover: (idx: number) => void;
+    onSelect: (cmd: PaletteCommand) => void;
+}) {
+    return (
+        <li>
+            <button
+                id={`palette-option-${idx}`}
+                role="option"
+                aria-selected={active}
+                data-idx={idx}
+                onMouseEnter={() => onHover(idx)}
+                onClick={() => onSelect(cmd)}
+                className={`w-full flex items-center gap-3 px-4 py-2 text-left transition-colors ${active ? "bg-[var(--bg-hover)]" : ""}`}
+            >
+                <span className={`material-symbols-outlined text-[18px] shrink-0 ${active ? "text-[var(--accent)]" : "text-[var(--text-secondary)]"}`}>
+                    {cmd.icon ?? "chevron_right"}
+                </span>
+                <span className="flex-1 min-w-0 text-sm text-[var(--text-primary)] truncate">{highlightLabelTerms(cmd.label, queryTerms)}</span>
+                {cmd.hint && !(IS_TOUCH && isShortcutHint(cmd.hint)) && (
+                    <span className="text-[11px] text-[var(--text-muted)] tabular-nums truncate ml-2 shrink-0">
+                        {cmd.hint}
+                    </span>
+                )}
+            </button>
+        </li>
+    );
+});
 
 /** Keyboard-shortcut hints (Ctrl+P, Alt+J, F11…) are desktop affordances;
  *  touch devices hide them rather than advertise chords nobody can press. */
@@ -174,6 +230,9 @@ export function CommandPalette({ isOpen, items, onClose, initialQuery, lineCount
         };
     }, [isOpen, onClose]);
 
+    // Pre-split and lowercase query terms once per search (shared by scoring + label highlight).
+    const preparedQuery = useMemo(() => (query.startsWith(":") ? { terms: [], phrase: null } : prepareQuery(query)), [query]);
+
     // Filtered + sorted result
     const ranked = useMemo(() => {
         if (!isOpen) return [];
@@ -195,23 +254,27 @@ export function CommandPalette({ isOpen, items, onClose, initialQuery, lineCount
                 },
             }];
         }
-        if (!query.trim()) return items;
-        const scored = items
-            .map((it) => ({
-                item: it,
-                score: scoreItem(query, [it.label, it.hint ?? "", it.keywords ?? "", it.section]),
-            }))
-            .filter((r) => r.score !== -1)
-            .sort((a, b) => a.score - b.score)
-            .map((r) => r.item);
-        return scored;
-    }, [items, query, isOpen, lineCount, t]);
+        if (preparedQuery.terms.length === 0) return items;
+        const scored: Array<{ item: PaletteCommand; score: number }> = [];
+        for (let i = 0; i < items.length; i++) {
+            const it = items[i];
+            const score = scoreItemPrepared(preparedQuery, [it.label, it.hint ?? "", it.keywords ?? "", it.section]);
+            if (score !== -1) scored.push({ item: it, score });
+        }
+        scored.sort((a, b) => a.score - b.score);
+        return scored.map((r) => r.item);
+    }, [items, query, preparedQuery, isOpen, lineCount, t]);
 
-    // Group by section preserving order
+    const visibleRanked = useMemo(
+        () => (ranked.length > MAX_RENDERED_RESULTS ? ranked.slice(0, MAX_RENDERED_RESULTS) : ranked),
+        [ranked],
+    );
+
+    // Group by section preserving order (capped to MAX_RENDERED_RESULTS rows)
     const grouped = useMemo(() => {
         const out: Array<{ section: string; items: PaletteCommand[] }> = [];
         const seen = new Map<string, number>();
-        for (const it of ranked) {
+        for (const it of visibleRanked) {
             const idx = seen.get(it.section);
             if (idx === undefined) {
                 seen.set(it.section, out.length);
@@ -221,7 +284,12 @@ export function CommandPalette({ isOpen, items, onClose, initialQuery, lineCount
             }
         }
         return out;
-    }, [ranked]);
+    }, [visibleRanked]);
+
+    const handleSelectCmd = useCallback((cmd: PaletteCommand) => {
+        onClose();
+        cmd.run();
+    }, [onClose]);
 
     // Visual render order matches `grouped`, not global score-sorted `ranked`,
     // so keyboard navigation & Enter stay aligned with the highlighted row.
@@ -307,29 +375,16 @@ export function CommandPalette({ isOpen, items, onClose, initialQuery, lineCount
                                 {g.items.map((cmd) => {
                                     runningIdx++;
                                     const idx = runningIdx;
-                                    const active = idx === activeIdx;
                                     return (
-                                        <li key={cmd.id}>
-                                            <button
-                                                id={`palette-option-${idx}`}
-                                                role="option"
-                                                aria-selected={active}
-                                                data-idx={idx}
-                                                onMouseEnter={() => setActiveIdx(idx)}
-                                                onClick={() => { onClose(); cmd.run(); }}
-                                                className={`w-full flex items-center gap-3 px-4 py-2 text-left transition-colors ${active ? "bg-[var(--bg-hover)]" : ""}`}
-                                            >
-                                                <span className={`material-symbols-outlined text-[18px] shrink-0 ${active ? "text-[var(--accent)]" : "text-[var(--text-secondary)]"}`}>
-                                                    {cmd.icon ?? "chevron_right"}
-                                                </span>
-                                                <span className="flex-1 min-w-0 text-sm text-[var(--text-primary)] truncate">{highlightLabel(cmd.label, query)}</span>
-                                                {cmd.hint && !(IS_TOUCH && isShortcutHint(cmd.hint)) && (
-                                                    <span className="text-[11px] text-[var(--text-muted)] tabular-nums truncate ml-2 shrink-0">
-                                                        {cmd.hint}
-                                                    </span>
-                                                )}
-                                            </button>
-                                        </li>
+                                        <PaletteRow
+                                            key={cmd.id}
+                                            cmd={cmd}
+                                            idx={idx}
+                                            active={idx === activeIdx}
+                                            queryTerms={preparedQuery.terms}
+                                            onHover={setActiveIdx}
+                                            onSelect={handleSelectCmd}
+                                        />
                                     );
                                 })}
                             </ul>
@@ -346,7 +401,11 @@ export function CommandPalette({ isOpen, items, onClose, initialQuery, lineCount
                             <span><kbd className="px-1 font-mono rounded border border-[var(--border)] bg-[var(--bg-input)]">↵</kbd> run</span>
                         </span>
                     )}
-                    <span className="ml-auto">{ranked.length} {ranked.length === 1 ? "result" : "results"}</span>
+                    <span className="ml-auto">
+                        {ranked.length > MAX_RENDERED_RESULTS
+                            ? `Showing ${MAX_RENDERED_RESULTS} of ${ranked.length} results`
+                            : `${ranked.length} ${ranked.length === 1 ? "result" : "results"}`}
+                    </span>
                 </div>
             </div>
         </div>

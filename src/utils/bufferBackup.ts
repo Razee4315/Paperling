@@ -18,7 +18,11 @@ export interface BufferBackup {
   filePath: string | null;
   fileName: string;
   content: string;
-  originalContent: string;
+  /** Full baseline text for untitled or legacy backups; omitted in compact saved-path backups. */
+  originalContent?: string;
+  /** Compact baseline fingerprint for saved-path backups (cuts localStorage JSON payload ~50%). */
+  originalHash?: string;
+  originalLength?: number;
   cursorLine?: number;
 }
 
@@ -30,6 +34,52 @@ const MAX_BUFFERS = 20;
 const MAX_BUFFER_CHARS = 1_000_000;
 /** Global budget across all backed-up tabs so multiple large drafts don't fill localStorage quota. */
 const MAX_TOTAL_BACKUP_CHARS = 3_000_000;
+
+/** Dual 32-bit (64-bit total) fingerprint so saved-path backups can detect
+ *  post-crash disk changes without duplicating the entire file in localStorage. */
+function hashText(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + ((i & 0xff) << 8);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+/** Whether `diskContent` still matches the baseline a backup was edited from.
+ *  Supports both legacy `originalContent` entries and compact fingerprint entries. */
+export function matchesBackupOriginal(backup: BufferBackup, diskContent: string): boolean {
+  if (typeof backup.originalContent === "string") {
+    return backup.originalContent === diskContent;
+  }
+  if (typeof backup.originalHash === "string" && typeof backup.originalLength === "number") {
+    return backup.originalLength === diskContent.length && hashText(diskContent) === backup.originalHash;
+  }
+  return false;
+}
+
+function compactBackup(b: BufferBackup): BufferBackup {
+  if (b.filePath !== null && typeof b.originalContent === "string") {
+    const compact: BufferBackup = {
+      filePath: b.filePath,
+      fileName: b.fileName,
+      content: b.content,
+      originalHash: hashText(b.originalContent),
+      originalLength: b.originalContent.length,
+    };
+    if (b.cursorLine !== undefined) compact.cursorLine = b.cursorLine;
+    return compact;
+  }
+  return b;
+}
+
+function backupCharCount(b: BufferBackup): number {
+  return b.content.length + (b.originalContent?.length ?? 0);
+}
 
 export function loadBufferBackups(): BufferBackup[] {
   try {
@@ -43,7 +93,8 @@ export function loadBufferBackups(): BufferBackup[] {
         typeof b === "object" &&
         typeof b.fileName === "string" &&
         typeof b.content === "string" &&
-        typeof b.originalContent === "string" &&
+        (typeof b.originalContent === "string" ||
+          (typeof b.originalHash === "string" && typeof b.originalLength === "number")) &&
         (b.filePath === null || typeof b.filePath === "string"),
     );
   } catch {
@@ -64,19 +115,18 @@ export function saveBufferBackups(backups: BufferBackup[]): void {
   try {
     const eligible = backups
       .filter((b) => b.content.length <= MAX_BUFFER_CHARS)
-      .slice(0, MAX_BUFFERS);
+      .slice(0, MAX_BUFFERS)
+      .map(compactBackup);
     // Keep within MAX_TOTAL_BACKUP_CHARS, preferring smaller documents so more
     // distinct notes survive when multiple multi-hundred-KB buffers are dirty.
     let usable = eligible;
-    const totalChars = usable.reduce((sum, b) => sum + b.content.length + b.originalContent.length, 0);
+    const totalChars = usable.reduce((sum, b) => sum + backupCharCount(b), 0);
     if (totalChars > MAX_TOTAL_BACKUP_CHARS) {
-      const sorted = [...eligible].sort(
-        (a, b) => (a.content.length + a.originalContent.length) - (b.content.length + b.originalContent.length),
-      );
+      const sorted = [...eligible].sort((a, b) => backupCharCount(a) - backupCharCount(b));
       const picked: BufferBackup[] = [];
       let budget = 0;
       for (const b of sorted) {
-        const size = b.content.length + b.originalContent.length;
+        const size = backupCharCount(b);
         if (budget + size <= MAX_TOTAL_BACKUP_CHARS) {
           picked.push(b);
           budget += size;

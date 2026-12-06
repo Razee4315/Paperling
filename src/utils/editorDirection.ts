@@ -49,5 +49,5 @@ const autoDirectionPlugin = ViewPlugin.fromClass(
  */
 export function textDirectionExtension(direction: TextDirection): Extension {
     if (direction === "auto") return [EditorView.perLineTextDirection.of(true), autoDirectionPlugin];
-    return [EditorView.perLineTextDirection.of(true), EditorView.contentAttributes.of({ dir: direction })];
+    return EditorView.contentAttributes.of({ dir: direction });
 }

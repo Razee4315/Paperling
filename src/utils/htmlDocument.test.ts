@@ -103,6 +103,26 @@ describe("buildHtmlDocument (#295)", () => {
         expect(assets.readText).toHaveBeenCalledWith("/site", "theme.css");
         expect(out.toLowerCase()).not.toContain("</style><img");
     });
+
+    it("deduplicates concurrent readText and readImage calls for repeated relative paths", async () => {
+        const assets: HtmlAssetReader = {
+            readImage: vi.fn(async () => new TextEncoder().encode("png").buffer as ArrayBuffer),
+            readText: vi.fn(async () => "body{color:black}"),
+        };
+        const out = await buildHtmlDocument(
+            `<html><head><link rel="stylesheet" href="app.css"><link rel="stylesheet" href="./app.css"></head><body><img src="logo.png"><img src="./logo.png"><img src="logo.png"></body></html>`,
+            { baseDir: "/site", allowRemoteImages: true, assets },
+        );
+        expect(assets.readText).toHaveBeenCalledTimes(1);
+        expect(assets.readImage).toHaveBeenCalledTimes(1);
+        const doc = parse(out);
+        expect(doc.querySelectorAll("style")).toHaveLength(2);
+        const imgs = [...doc.querySelectorAll("img")];
+        expect(imgs).toHaveLength(3);
+        for (const img of imgs) {
+            expect(img.getAttribute("src")).toBe(`data:image/png;base64,${btoa("png")}`);
+        }
+    });
 });
 
 describe("localAssetPath", () => {

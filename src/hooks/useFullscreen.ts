@@ -54,6 +54,25 @@ export function useFullscreen(notify: (message: string) => void): FullscreenCont
   // so the resize is masked from its very first frame (a single rAF wasn't
   // reliably enough — early reflow frames leaked through). FULLSCREEN-01.
   const [fsTransition, setFsTransition] = useState(false);
+  const inFlightRef = useRef(false);
+  const fadeTimerRef = useRef<number | undefined>(undefined);
+  const settleTimerRef = useRef<number | undefined>(undefined);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (fadeTimerRef.current !== undefined) {
+        window.clearTimeout(fadeTimerRef.current);
+        fadeTimerRef.current = undefined;
+      }
+      if (settleTimerRef.current !== undefined) {
+        window.clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = undefined;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!MAC_WINDOW) return;
@@ -83,13 +102,21 @@ export function useFullscreen(notify: (message: string) => void): FullscreenCont
   }, []);
 
   const toggleFullscreen = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     if (MAC_WINDOW) {
       try {
         await Window.getCurrent().setFullscreen(!isFullscreenRef.current);
       } catch {
         /* browser dev mode — no Tauri window */
+      } finally {
+        inFlightRef.current = false;
       }
       return;
+    }
+    if (settleTimerRef.current !== undefined) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = undefined;
     }
     try {
       const w = Window.getCurrent();
@@ -98,7 +125,13 @@ export function useFullscreen(notify: (message: string) => void): FullscreenCont
       // window starts resizing underneath it. FS_FADE_IN_MS must stay in sync
       // with the cover's fade-in duration class.
       setFsTransition(true);
-      await new Promise((r) => window.setTimeout(r, FS_FADE_IN_MS));
+      await new Promise<void>((resolve) => {
+        fadeTimerRef.current = window.setTimeout(() => {
+          fadeTimerRef.current = undefined;
+          resolve();
+        }, FS_FADE_IN_MS);
+      });
+      if (!mountedRef.current) return;
       if (next) {
         wasMaximizedRef.current = await w.isMaximized();
         if (wasMaximizedRef.current) await w.unmaximize();
@@ -109,12 +142,20 @@ export function useFullscreen(notify: (message: string) => void): FullscreenCont
         if (wasMaximizedRef.current) await w.maximize();
       }
       isFullscreenRef.current = next;
-      setIsFullscreen(next);
+      if (mountedRef.current) setIsFullscreen(next);
     } catch {
       /* browser dev mode — no Tauri window */
     } finally {
       // Let the resize settle behind the fully-opaque cover, then fade out.
-      window.setTimeout(() => setFsTransition(false), FS_SETTLE_MS);
+      if (mountedRef.current) {
+        settleTimerRef.current = window.setTimeout(() => {
+          settleTimerRef.current = undefined;
+          inFlightRef.current = false;
+          if (mountedRef.current) setFsTransition(false);
+        }, FS_SETTLE_MS);
+      } else {
+        inFlightRef.current = false;
+      }
     }
   }, [notify]);
 

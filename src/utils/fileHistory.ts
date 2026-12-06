@@ -37,6 +37,8 @@ export interface HistoryBackend {
     latest(key: string): Promise<Snapshot | null>;
     /** Newest first. */
     list(key: string): Promise<Snapshot[]>;
+    /** Optional id-only listing (newest first) so excess pruning avoids deserializing full document bodies. */
+    listIds?: (key: string) => Promise<number[]>;
     /** Adds, or replaces the entry with the same id. */
     put(snapshot: Snapshot): Promise<void>;
     remove(ids: number[]): Promise<void>;
@@ -85,9 +87,14 @@ export function createFileHistory(backend: () => HistoryBackend | null) {
             ...(plan.replaceId !== undefined ? { id: plan.replaceId } : {}),
             key, path, savedAt: now, startedAt: plan.startedAt, reason, content,
         });
-        const all = await store.list(key);
-        const excess = all.slice(MAX_SNAPSHOTS_PER_FILE).flatMap((s) => (s.id === undefined ? [] : [s.id]));
-        if (excess.length > 0) await store.remove(excess);
+        // An in-place coalesce replaces an existing row and cannot increase count.
+        if (plan.replaceId === undefined) {
+            const ids = store.listIds
+                ? await store.listIds(key)
+                : (await store.list(key)).flatMap((s) => (s.id === undefined ? [] : [s.id]));
+            const excess = ids.slice(MAX_SNAPSHOTS_PER_FILE);
+            if (excess.length > 0) await store.remove(excess);
+        }
         if (!pruned) {
             pruned = true;
             await store.removeOlderThan(now - MAX_AGE_MS);
@@ -156,6 +163,12 @@ function indexedDbBackend(): HistoryBackend {
         list: async (key) => {
             const all = await run<Snapshot[]>("readonly", (store) => store.index("key").getAll(IDBKeyRange.only(key)));
             return (all ?? []).sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
+        },
+        listIds: async (key) => {
+            const keys = await run<IDBValidKey[]>("readonly", (store) => store.index("key").getAllKeys(IDBKeyRange.only(key)));
+            return (keys ?? [])
+                .filter((id): id is number => typeof id === "number")
+                .sort((a, b) => b - a);
         },
         put: async (snapshot) => { await run("readwrite", (store) => store.put(snapshot)); },
         remove: async (ids) => { await run("readwrite", (store) => { ids.forEach((id) => store.delete(id)); }); },

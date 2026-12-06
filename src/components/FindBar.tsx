@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { IS_MOBILE } from "../utils/platform";
-import { usePersistedState } from "../hooks/usePersistedState";
 import { useI18n } from "../i18n";
 
 /**
@@ -103,9 +102,43 @@ const persistFindState = (s: PersistedFindState) => {
     try { localStorage.setItem(FIND_STATE_KEY, JSON.stringify(s)); } catch { /* ignore */ }
 };
 
-export function FindBar({ isOpen, initialMode = "find", controller, revision, onClose, openRequest }: FindBarProps) {
+const FIND_PERSIST_DEBOUNCE_MS = 300;
+
+export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", controller, revision, onClose, openRequest }: FindBarProps) {
     const { t } = useI18n();
-    const [findState, setFindState] = usePersistedState(loadFindState, persistFindState);
+    const [findState, setFindState] = useState<PersistedFindState>(loadFindState);
+    const findStateRef = useRef(findState);
+    findStateRef.current = findState;
+    const persistMountedRef = useRef(false);
+    const persistDirtyRef = useRef(false);
+    const persistTimerRef = useRef<number | null>(null);
+    const flushPersist = useCallback(() => {
+        if (persistTimerRef.current !== null) {
+            window.clearTimeout(persistTimerRef.current);
+            persistTimerRef.current = null;
+        }
+        if (persistDirtyRef.current) {
+            persistDirtyRef.current = false;
+            persistFindState(findStateRef.current);
+        }
+    }, []);
+    useEffect(() => {
+        if (!persistMountedRef.current) {
+            persistMountedRef.current = true;
+            return;
+        }
+        persistDirtyRef.current = true;
+        if (persistTimerRef.current !== null) window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = window.setTimeout(() => {
+            persistTimerRef.current = null;
+            persistDirtyRef.current = false;
+            persistFindState(findStateRef.current);
+        }, FIND_PERSIST_DEBOUNCE_MS);
+    }, [findState]);
+    useEffect(() => {
+        if (!isOpen) flushPersist();
+    }, [isOpen, flushPersist]);
+    useEffect(() => () => flushPersist(), [flushPersist]);
     const { query, replacement, caseSensitive, regex } = findState;
     const showReplace = findState.showReplace && controller.supportsReplace;
     const [activeIdx, setActiveIdx] = useState(-1);
@@ -398,4 +431,4 @@ export function FindBar({ isOpen, initialMode = "find", controller, revision, on
             )}
         </div>
     );
-}
+});

@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { ensureLocaleLoaded, getLocale } from "./i18n";
 import { revealMainWindow } from "./utils/appWindow";
 import { initPlatformClass } from "./utils/platform";
 // Bundled fonts — load BEFORE index.css so @font-face declarations are
@@ -25,7 +26,12 @@ const devBackend: Promise<void> =
     ? import("./dev/fakeTauri").then((m) => m.installFakeTauri())
     : Promise.resolve();
 
-devBackend.finally(() => {
+// Preload the active locale chunk in parallel with devBackend so non-English
+// cold starts render in the user's language on the very first frame (0ms sync
+// resolve for English).
+const initialLocale = ensureLocaleLoaded(getLocale());
+
+Promise.allSettled([devBackend, initialLocale]).finally(() => {
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
       <ErrorBoundary>

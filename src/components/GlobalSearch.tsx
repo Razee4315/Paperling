@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { readTextFile, saveTextFile } from "../utils/fileIO";
 import { invoke } from "@tauri-apps/api/core";
 import { attachFocusTrap } from "../utils/focusTrap";
@@ -80,7 +80,91 @@ interface FlatItem {
     line: number;
 }
 
-export function GlobalSearch({ isOpen, directory, onClose, onOpenResult, getOpenBuffer, setOpenBuffer, initialQuery, onNotify }: GlobalSearchProps) {
+const DISK_REPLACE_CONCURRENCY = 8;
+
+async function runWithConcurrency<T>(items: readonly T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
+    let nextIndex = 0;
+    let firstError: unknown = null;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (nextIndex < items.length) {
+            if (firstError !== null) return;
+            const idx = nextIndex++;
+            try {
+                await worker(items[idx]);
+            } catch (err) {
+                if (firstError === null) firstError = err;
+                return;
+            }
+        }
+    });
+    await Promise.all(workers);
+    if (firstError !== null) throw firstError;
+}
+
+const SearchMatchRow = memo(function SearchMatchRow({
+    path,
+    line,
+    text,
+    flatIdx,
+    isActive,
+    onOpen,
+}: {
+    path: string;
+    line: number;
+    text: string;
+    flatIdx: number;
+    isActive: boolean;
+    onOpen: (path: string, line: number) => void;
+}) {
+    return (
+        <li>
+            <button
+                data-match-idx={flatIdx}
+                onClick={() => onOpen(path, line)}
+                className={`w-full text-left pl-10 pr-4 py-1 flex items-baseline gap-3 text-sm transition-colors ${isActive ? "bg-[var(--accent)] text-[var(--accent-text)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}
+            >
+                <span className={`shrink-0 tabular-nums text-xs ${isActive ? "" : "text-[var(--text-muted)]"}`}>{line}</span>
+                <span className="truncate font-mono text-[13px]">{text}</span>
+            </button>
+        </li>
+    );
+});
+
+const SearchFileGroup = memo(function SearchFileGroup({
+    file,
+    startIdx,
+    activeLocalIdx,
+    onOpen,
+}: {
+    file: FileResult;
+    startIdx: number;
+    activeLocalIdx: number;
+    onOpen: (path: string, line: number) => void;
+}) {
+    return (
+        <div className="mb-1">
+            <div className="px-4 py-1 flex items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
+                <span className="material-symbols-outlined text-[14px]">description</span>
+                <span className="truncate">{file.name}</span>
+            </div>
+            <ul>
+                {file.matches.map((m, idx) => (
+                    <SearchMatchRow
+                        key={`${file.path}:${m.line}:${idx}`}
+                        path={file.path}
+                        line={m.line}
+                        text={m.text}
+                        flatIdx={startIdx + idx}
+                        isActive={idx === activeLocalIdx}
+                        onOpen={onOpen}
+                    />
+                ))}
+            </ul>
+        </div>
+    );
+});
+
+function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuffer, setOpenBuffer, initialQuery, onNotify }: GlobalSearchProps) {
     const { t } = useI18n();
     const [query, setQuery] = useState("");
     const [replacement, setReplacement] = useState("");
@@ -102,16 +186,27 @@ export function GlobalSearch({ isOpen, directory, onClose, onOpenResult, getOpen
     const settledKeyRef = useRef("");
     const searchKey = `${query.trim()}\u0000${caseSensitive}\u0000${wholeWord}`;
 
-    // Flat list of every match, in render order, for arrow-key navigation.
-    const flat = useMemo<FlatItem[]>(
-        () => results.flatMap((r) => r.matches.map((m) => ({ path: r.path, line: m.line }))),
-        [results]
-    );
+    // Flat list of every match, in render order, for arrow-key navigation,
+    // plus each file group's starting offset so file groups can memoize cleanly.
+    const { flat, fileStarts } = useMemo(() => {
+        const items: FlatItem[] = [];
+        const starts: number[] = [];
+        for (const r of results) {
+            starts.push(items.length);
+            for (const m of r.matches) {
+                items.push({ path: r.path, line: m.line });
+            }
+        }
+        return { flat: items, fileStarts: starts };
+    }, [results]);
     const totalMatches = flat.length;
 
-    // Reset transient state each time the panel opens; focus the input.
+    // Reset transient state each time the panel opens/closes; focus the input.
     useEffect(() => {
-        if (!isOpen) return;
+        if (!isOpen) {
+            setUndoEntries(null);
+            return;
+        }
         setActive(0);
         setConfirmPending(false);
         setReplacing(false);
@@ -171,13 +266,17 @@ export function GlobalSearch({ isOpen, directory, onClose, onOpenResult, getOpen
         return () => window.clearTimeout(handle);
     }, [isOpen, query, caseSensitive, wholeWord, directory]);
 
-    const openItem = (item: FlatItem | undefined) => {
-        if (!item) return;
+    const openMatch = useCallback((path: string, line: number) => {
         // Stay OPEN: closing (which unmounts the component and reset the
         // query) meant every match iteration required reopening the panel and
         // retyping the query. Obsidian/VS Code keep results docked while you
         // hop through them. GS-01.
-        onOpenResult(item.path, item.line);
+        onOpenResult(path, line);
+    }, [onOpenResult]);
+
+    const openItem = (item: FlatItem | undefined) => {
+        if (!item) return;
+        openMatch(item.path, item.line);
     };
 
     const refreshResults = async () => {
@@ -200,6 +299,7 @@ export function GlobalSearch({ isOpen, directory, onClose, onOpenResult, getOpen
         const undo: ReplaceUndoEntry[] = [];
         const q = query.trim();
         try {
+            const diskFiles: FileResult[] = [];
             for (const file of results) {
                 if (file.matches.length === 0) continue;
                 const buffered = getOpenBuffer?.(file.path) ?? null;
@@ -210,12 +310,17 @@ export function GlobalSearch({ isOpen, directory, onClose, onOpenResult, getOpen
                     totalReplaced += count;
                     continue;
                 }
-                const data = await readTextFile<{ content: string }>(file.path);
-                const { text, count } = replaceLiteral(data.content, q, replacement, caseSensitive, wholeWord);
-                if (count === 0) continue;
-                await saveTextFile(file.path, text);
-                undo.push({ path: file.path, before: data.content, after: text, inBuffer: false });
-                totalReplaced += count;
+                diskFiles.push(file);
+            }
+            if (diskFiles.length > 0) {
+                await runWithConcurrency(diskFiles, DISK_REPLACE_CONCURRENCY, async (file) => {
+                    const data = await readTextFile<{ content: string }>(file.path);
+                    const { text, count } = replaceLiteral(data.content, q, replacement, caseSensitive, wholeWord);
+                    if (count === 0) return;
+                    await saveTextFile(file.path, text);
+                    undo.push({ path: file.path, before: data.content, after: text, inBuffer: false });
+                    totalReplaced += count;
+                });
             }
             const files = undo.length;
             const openCount = undo.filter((u) => u.inBuffer).length;
@@ -294,9 +399,6 @@ export function GlobalSearch({ isOpen, directory, onClose, onOpenResult, getOpen
     };
 
     if (!isOpen) return null;
-
-    // Running index so each match knows its position in the flat list.
-    let flatIndex = -1;
 
     return (
         <div
@@ -420,32 +522,22 @@ export function GlobalSearch({ isOpen, directory, onClose, onOpenResult, getOpen
                             <div className="px-4 pb-2 text-xs text-[var(--text-muted)]">
                                 {t("search.matchesIn", { matches: totalMatches, files: results.length })}
                             </div>
-                            {results.map((file) => (
-                                <div key={file.path} className="mb-1">
-                                    <div className="px-4 py-1 flex items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
-                                        <span className="material-symbols-outlined text-[14px]">description</span>
-                                        <span className="truncate">{file.name}</span>
-                                    </div>
-                                    <ul>
-                                        {file.matches.map((m) => {
-                                            flatIndex += 1;
-                                            const isActive = flatIndex === active;
-                                            return (
-                                                <li key={`${file.path}:${m.line}`}>
-                                                    <button
-                                                        data-match-idx={flatIndex}
-                                                        onClick={() => openItem({ path: file.path, line: m.line })}
-                                                        className={`w-full text-left pl-10 pr-4 py-1 flex items-baseline gap-3 text-sm transition-colors ${isActive ? "bg-[var(--accent)] text-[var(--accent-text)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}
-                                                    >
-                                                        <span className={`shrink-0 tabular-nums text-xs ${isActive ? "" : "text-[var(--text-muted)]"}`}>{m.line}</span>
-                                                        <span className="truncate font-mono text-[13px]">{m.text}</span>
-                                                    </button>
-                                                </li>
-                                            );
-                                        })}
-                                    </ul>
-                                </div>
-                            ))}
+                            {results.map((file, fileIdx) => {
+                                const startIdx = fileStarts[fileIdx] ?? 0;
+                                const activeLocalIdx =
+                                    active >= startIdx && active < startIdx + file.matches.length
+                                        ? active - startIdx
+                                        : -1;
+                                return (
+                                    <SearchFileGroup
+                                        key={file.path}
+                                        file={file}
+                                        startIdx={startIdx}
+                                        activeLocalIdx={activeLocalIdx}
+                                        onOpen={openMatch}
+                                    />
+                                );
+                            })}
                         </div>
                     )}
                 </div>
@@ -453,3 +545,5 @@ export function GlobalSearch({ isOpen, directory, onClose, onOpenResult, getOpen
         </div>
     );
 }
+
+export const GlobalSearch = memo(GlobalSearchImpl);

@@ -183,4 +183,21 @@ describe("isValidPattern", () => {
         const rep = replaceAllMatches("id=42 id=99", [0, 6], "id=(\\d+)", "[$1]", false, true);
         expect(rep?.content).toBe("[42] [99]");
     });
+
+    it("handles non-ASCII docs (em-dash, curly quotes, emoji) via the length-preserving indexOf fast path", () => {
+        const doc = "Café — it’s a café 🚀 and CAFÉ!";
+        const hits = findAllMatches(doc, "café", false, false);
+        expect(hits).toEqual([
+            { from: 0, to: 4 },
+            { from: 14, to: 18 },
+            { from: 26, to: 30 },
+        ]);
+        expect(hits.map((m) => doc.slice(m.from, m.to))).toEqual(["Café", "café", "CAFÉ"]);
+
+        const one = replaceOne(doc, 14, "café", "tea", false, false);
+        expect(one?.content).toBe("Café — it’s a tea 🚀 and CAFÉ!");
+
+        const all = replaceAllMatches(doc, hits.map((h) => h.from), "café", "tea", false, false);
+        expect(all?.content).toBe("tea — it’s a tea 🚀 and tea!");
+    });
 });

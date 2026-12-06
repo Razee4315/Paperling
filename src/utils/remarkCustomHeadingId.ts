@@ -16,6 +16,9 @@ interface MdNode {
 }
 
 const HEADING_ID = /[ \t]*\{#([A-Za-z][A-Za-z0-9_-]*)\}[ \t]*$/;
+// Headings can only appear inside block containers; skip paragraphs, inline
+// runs, tables, code blocks, etc. instead of walking the entire mdast.
+const CONTAINER_TYPES = new Set(["root", "blockquote", "list", "listItem", "footnoteDefinition"]);
 
 export default function remarkCustomHeadingId() {
     return (tree: MdNode) => {
@@ -31,8 +34,11 @@ export default function remarkCustomHeadingId() {
                         node.data.hProperties = { ...node.data.hProperties, id: m[1] };
                     }
                 }
+                return;
             }
-            node.children?.forEach(walk);
+            if (node.children && CONTAINER_TYPES.has(node.type)) {
+                for (const child of node.children) walk(child);
+            }
         };
         walk(tree);
     };

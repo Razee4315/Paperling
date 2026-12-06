@@ -68,6 +68,25 @@
             el.style.setProperty("--accent-hover", "rgba(" + r + ", " + g + ", " + b + ", 0.85)");
             el.style.setProperty("--accent-text", lum > 0.35 ? "#0a0a0a" : "#ffffff");
           }
+          // Pre-paint reading width (#320) so the preview column never jumps on launch.
+          var rwMode = JSON.parse(localStorage.getItem("paperling:readingWidthMode") || "null");
+          if (rwMode !== "default" && rwMode !== "full" && rwMode !== "custom") {
+            var legacyRll = localStorage.getItem("paperling:readableLineLength");
+            rwMode = legacyRll === "false" ? "full" : "default";
+          }
+          if (rwMode === "full") {
+            el.style.setProperty("--reading-width", "none");
+            el.style.setProperty("--editor-reading-width", "none");
+          } else if (rwMode === "custom") {
+            var rwPx = Number(JSON.parse(localStorage.getItem("paperling:readingWidthPx") || "800"));
+            if (!isFinite(rwPx)) rwPx = 800;
+            rwPx = Math.min(1600, Math.max(480, Math.round(rwPx / 10) * 10));
+            el.style.setProperty("--reading-width", rwPx + "px");
+            el.style.setProperty("--editor-reading-width", (rwPx + 20) + "px");
+          } else {
+            el.style.setProperty("--reading-width", "800px");
+            el.style.setProperty("--editor-reading-width", "820px");
+          }
         } catch (e) {
           /* localStorage blocked or corrupt: keep the paper default */
         }

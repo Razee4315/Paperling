@@ -26,4 +26,12 @@ describe("linkAt (NAV-11)", () => {
     it("handles image links like links", () => {
         expect(linkAt("![diagram](img/d.png)", 3)).toEqual({ kind: "relative", target: "img/d.png" });
     });
+
+    it("finds links accurately within a bounded window on very long lines", () => {
+        const prefix = "[".repeat(10_000);
+        const link = "[docs](https://example.com/long)";
+        const line = `${prefix}${link}${"x".repeat(10_000)}`;
+        expect(linkAt(line, 10_000 + 3)).toEqual({ kind: "url", target: "https://example.com/long" });
+        expect(linkAt(line, 500)).toBeNull();
+    });
 });

@@ -141,11 +141,16 @@ import {
   setZenMode,
   getReadableLineLength,
   setReadableLineLength,
+  getReadingWidthMode,
+  getReadingWidthPx,
+  applyReadingWidth,
+  getSkippedUpdateVersion,
   getTextDirection,
   setTextDirection,
   getDirectionChordEnabled,
   setDirectionChordEnabled,
 } from "./utils/persistence";
+import type { Update } from "@tauri-apps/plugin-updater";
 import { getAutoSave, getOpenInReader } from "./utils/persistence";
 import { formatZoom } from "./utils/zoom";
 import { clearBufferBackups } from "./utils/bufferBackup";
@@ -180,6 +185,17 @@ const AI_SHORTCUT = IS_MAC ? "⌘J" : "Alt+J";
 // `fixed left-0 w-72` (18rem = 288px), so the editor reserves this much
 // padding-left when one is open so content reflows beside it (not under it).
 const SIDEBAR_WIDTH = "var(--sidebar-width)";
+
+// Shared empty selection reference so collapsed caret movement never mints a
+// fresh `{ start, end }` object and triggers AppContent re-renders (PERF-APP).
+const EMPTY_SELECTION = Object.freeze({ start: 0, end: 0 });
+
+function countLinesFast(text: string): number {
+  let count = 1;
+  let pos = -1;
+  while ((pos = text.indexOf("\n", pos + 1)) !== -1) count++;
+  return count;
+}
 
 // Theme options for the command palette, in the same order as Settings.
 const THEME_CHOICES: { id: Theme; label: string }[] = [
@@ -236,9 +252,49 @@ function AppContent() {
   const zenToggleRef = useRef<() => void>(() => {});
   const [spellCheckEnabled, setSpellCheckEnabled] = usePersistedState<boolean>(getSpellCheck, setSpellCheck);
   const [livePreviewEnabled, setLivePreviewEnabled] = usePersistedState<boolean>(getLivePreview, setLivePreview);
-  // Readable line length: centered ~800px preview column (Obsidian-style
-  // default ON). RLL-01.
+  // Readable line length / reading width (#320, RLL-01): sync CSS custom
+  // properties on mount and keep legacy readableLineLength flag in sync.
   const [readableLineLength, setReadableLineLengthState] = usePersistedState<boolean>(getReadableLineLength, setReadableLineLength);
+  useEffect(() => {
+    applyReadingWidth(getReadingWidthMode(), getReadingWidthPx());
+  }, []);
+  // Lazy-mount latches for CodeEditor and MarkdownPreview (PERF-BOOT): opening
+  // a note in Reader mode never downloads/mounts CodeMirror until the user
+  // enters Code/Split, and opening in Code mode never parses Markdown invisibly
+  // until Preview/Split or Export is needed. Once mounted, display:none preserves
+  // scroll and selection across mode switches (MODE-01/02).
+  const [hasMountedCode, setHasMountedCode] = useState(() => mode === "code" || mode === "split");
+  const [hasMountedPreview, setHasMountedPreview] = useState(() => mode === "preview" || mode === "split");
+  useEffect(() => {
+    if ((mode === "code" || mode === "split") && !hasMountedCode) setHasMountedCode(true);
+    if ((mode === "preview" || mode === "split") && !hasMountedPreview) setHasMountedPreview(true);
+  }, [mode, hasMountedCode, hasMountedPreview]);
+  // Deferred update check (PERF-BOOT): only download UpdateDialog + react-markdown
+  // if a signed update is actually available after the 4s startup delay.
+  const [pendingUpdate, setPendingUpdate] = useState<Update | null>(null);
+  const dismissPendingUpdate = useCallback(() => setPendingUpdate(null), []);
+  useEffect(() => {
+    if (IS_MOBILE) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      void (async () => {
+        try {
+          const { check } = await import("@tauri-apps/plugin-updater");
+          const upd = await check();
+          if (cancelled || !upd) return;
+          if (getSkippedUpdateVersion() === upd.version) return;
+          setPendingUpdate(upd);
+        } catch {
+          /* offline / dev build without updater config — stay silent */
+        }
+      })();
+    }, 4000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
   // Reading order for editor + preview (issue #216). BIDI-01.
   const [textDirection, setTextDirectionState] = usePersistedState<TextDirection>(getTextDirection, setTextDirection);
   // Windows/Linux Ctrl+Right/Left Shift reading-order chord (#293, BIDI-04).
@@ -250,7 +306,7 @@ function AppContent() {
   const [cursorPosition, setCursorPosition] = useState({ line: 1, col: 1 });
   // Editor selection range. Collapsed (start === end) means no selection;
   // when start < end we surface a "N words selected" chip in the status bar.
-  const [selectionRange, setSelectionRange] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
+  const [selectionRange, setSelectionRange] = useState<{ start: number; end: number }>(EMPTY_SELECTION);
 
   // Unsaved-changes dialog for window close (Alt+F4, taskbar close, the title
   // bar X). The Tauri close-requested handler below intercepts ALL of them.
@@ -437,7 +493,6 @@ function AppContent() {
     fileName,
     content,
     setContent,
-    fileSize,
     tabs,
     activeTabId,
     docSwapId,
@@ -673,7 +728,6 @@ function AppContent() {
   const lastExportSyncRef = useRef(previewExportSync);
   if (
     mode !== "code" ||
-    frozenPreviewSwapRef.current !== docSwapId ||
     lastExportSyncRef.current !== previewExportSync
   ) {
     const syncForced = lastExportSyncRef.current !== previewExportSync;
@@ -716,6 +770,13 @@ function AppContent() {
       }],
       ["paperling:autosave-toggle", (e) => setAutoSaveEnabled(!!(e as CustomEvent).detail?.enabled)],
       ["paperling:readable-toggle", (e) => setReadableLineLengthState(!!(e as CustomEvent).detail?.enabled)],
+      ["paperling:reading-width-change", (e) => {
+        const d = (e as CustomEvent).detail;
+        if (d && (d.mode === "default" || d.mode === "full" || d.mode === "custom")) {
+          applyReadingWidth(d.mode, typeof d.px === "number" ? d.px : getReadingWidthPx());
+          setReadableLineLengthState(d.mode !== "full");
+        }
+      }],
       // Settings → Editor, or the editor's Ctrl+Right/Left Shift chord. BIDI-02.
       ["paperling:text-direction-change", (e) => {
         const d = (e as CustomEvent).detail?.direction;
@@ -773,11 +834,12 @@ function AppContent() {
         ? (window as unknown as { requestIdleCallback: IdleApi }).requestIdleCallback
         : ((cb) => window.setTimeout(cb, 600) as unknown as number);
     const id = ric(() => {
-      // Markdown rendering pipeline is the single biggest deferred chunk;
-      // pull it in the moment the welcome screen has settled. The other
-      // dialogs are tiny and aren't worth racing the network for.
+      // Pull the reader pipeline once the shell settles; defer CodeEditor
+      // prefetch on reader-first launches so cold start stays lean (PERF-BOOT).
       import("./components/MarkdownPreview").catch(() => {/* offline / cancelled */ });
-      import("./components/CodeEditor").catch(() => {/* offline / cancelled */ });
+      if (!getOpenInReader() || mode !== "preview") {
+        import("./components/CodeEditor").catch(() => {/* offline / cancelled */ });
+      }
     }, { timeout: 1500 });
     return () => {
       const cancel = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
@@ -786,11 +848,23 @@ function AppContent() {
     };
   }, []);
 
-  // Hydrate the AI API key from the OS keychain on launch, then refresh the
-  // config so the editor's AI bubble has the key ready. SECURITY-01.
+  // Hydrate the AI API key from the OS keychain lazily — skip the synchronous
+  // keychain IPC at cold boot when AI is disabled (default), and hydrate on
+  // demand as soon as AI is enabled or Settings is opened (PERF-BOOT / SECURITY-01).
+  const aiKeyHydratedRef = useRef(false);
   useEffect(() => {
-    initAIKey().then(() => setAiConfigState(getAIConfig()));
-  }, []);
+    if (aiKeyHydratedRef.current) return;
+    if (!aiEnabled && !showSettings) return;
+    aiKeyHydratedRef.current = true;
+    initAIKey().then(() => {
+      const next = getAIConfig();
+      setAiConfigState((prev) =>
+        prev.endpoint === next.endpoint && prev.model === next.model && prev.apiKey === next.apiKey
+          ? prev
+          : next
+      );
+    });
+  }, [aiEnabled, showSettings]);
 
   // Intercept EVERY window-close path (Alt+F4, taskbar close, the title bar X,
   // OS shutdown) and route dirty buffers through the unsaved-changes dialog.
@@ -871,16 +945,19 @@ function AppContent() {
       }
     }
     setShowUnsavedBeforeClose(false);
-    // , not : the translation function is in scope here too.
+    // Only re-stat if a blocking Save-As prompt ran earlier in the loop, avoiding
+    // duplicate 2N sequential disk stats on clean Save-All-and-Close (PERF-IO).
+    let promptedSaveAs = false;
     for (const dirty of dirtyTabs) {
       let path = dirty.filePath;
       let viaDownloads = false;
       if (path) {
-        if ((await checkTabDiskChanged(dirty.id)) !== null) {
+        if (promptedSaveAs && (await checkTabDiskChanged(dirty.id)) !== null) {
           showToast(t("toast.conflictBeforeClose", { name: dirty.fileName }), "error");
           return;
         }
       } else {
+        promptedSaveAs = true;
         const selected = await promptForSavePath(suggestFileName(dirty.content, dirty.fileName), lastUsedDirectory(getRecentFiles()));
         if (!selected) return; // cancelled a save-as → keep the app open
         path = selected;
@@ -888,7 +965,12 @@ function AppContent() {
       const dlName = parseDownloadsSentinel(path);
       if (dlName !== null) {
         const chosenName = dlName || dirty.fileName;
-        const cachePath = await saveToDownloads(normalizeMarkdownFileName(chosenName), dirty.content);
+        const normalizedName = normalizeMarkdownFileName(chosenName);
+        const cachePath = await saveToDownloads(
+          normalizedName,
+          dirty.content,
+          isHtmlPath(normalizedName) ? "text/html" : "text/markdown",
+        );
         if (!cachePath.ok || !cachePath.path) {
           showToast(cachePath.error || t("toast.couldNotSaveNameToDownloads", { name: chosenName }), "error");
           return;
@@ -989,6 +1071,9 @@ function AppContent() {
     } catch (error) { showToast(errMessage(error) || t("toast.dropFailed"), "error"); }
   }, [filePath, loadFile, openWorkspace, setContent, showToast]);
 
+  const handleDroppedPathRef = useRef(handleDroppedPath);
+  handleDroppedPathRef.current = handleDroppedPath;
+
   useEffect(() => {
     let mounted = true;
     let unlisten: (() => void) | undefined;
@@ -998,7 +1083,7 @@ function AppContent() {
       // wins focus), rather than only the first. TABS-11 / TXT-01.
       const paths = event.payload.paths ?? [];
       for (const p of paths) {
-        await handleDroppedPath(p);
+        await handleDroppedPathRef.current(p);
       }
     }).then((fn) => {
       if (mounted) {
@@ -1012,7 +1097,7 @@ function AppContent() {
       mounted = false;
       unlisten?.();
     };
-  }, [handleDroppedPath]);
+  }, []);
 
   // Offer to create a note that a link points at but doesn't exist yet, then
   // open it. Used by both wikilinks and relative links. NAV-07.
@@ -1039,12 +1124,15 @@ function AppContent() {
 
   // Back / forward through followed links (NAV-13): wikilinks, relative
   // links, #heading links and search results record where you were.
-  const navHistoryRef = useRef(emptyNavHistory());
+  const navHistoryRef = useRef<ReturnType<typeof emptyNavHistory> | null>(null);
+  if (!navHistoryRef.current) navHistoryRef.current = emptyNavHistory();
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
   const navPositionRef = useRef<NavEntry | null>(null);
   navPositionRef.current = filePath ? { path: filePath, line: mode === "preview" ? previewLine : cursorPosition.line } : null;
   const recordNav = useCallback(() => {
     const here = navPositionRef.current;
-    if (here) navHistoryRef.current = recordNavigation(navHistoryRef.current, here);
+    if (here) navHistoryRef.current = recordNavigation(navHistoryRef.current!, here);
   }, []);
   useEffect(() => {
     // In-page #anchor clicks in the reader scroll the preview themselves.
@@ -1138,7 +1226,7 @@ function AppContent() {
         // Ignore recursive lookup errors and fall back cleanly below.
       }
     }
-    const openTabPath = matchOpenTabForWikilink(tabs, cleanedSlash);
+    const openTabPath = matchOpenTabForWikilink(tabsRef.current, cleanedSlash);
     if (openTabPath) {
       await loadFile(openTabPath);
       jumpTo(getOpenBuffer(openTabPath));
@@ -1151,7 +1239,7 @@ function AppContent() {
     // Nothing matched — offer to create the note next to the current file, the
     // way Obsidian turns a dangling [[link]] into a new file. NAV-07.
     offerCreateNote(`${dir}${sep}${cleaned}.md`, `${cleaned}.md`);
-  }, [filePath, getOpenBuffer, loadFile, showToast, offerCreateNote, recordNav, workspaceDirectory, tabs]);
+  }, [filePath, getOpenBuffer, loadFile, showToast, offerCreateNote, recordNav, workspaceDirectory]);
 
   // Standard relative markdown links — `[text](note.md)`, `[x](sub/note.md)`,
   // `[y](../other.md)` — open in-app like wikilinks (the preview only routes
@@ -1226,17 +1314,38 @@ function AppContent() {
     if (!wasOpen) gotoLine();
   }, [getOpenBuffer, loadFile]);
   const handleNavBack = useCallback(() => {
-    const step = navigateBack(navHistoryRef.current, navPositionRef.current);
+    const step = navigateBack(navHistoryRef.current!, navPositionRef.current);
     if (!step) return;
     navHistoryRef.current = step.history;
     void goToNavEntry(step.target);
   }, [goToNavEntry]);
   const handleNavForward = useCallback(() => {
-    const step = navigateForward(navHistoryRef.current, navPositionRef.current);
+    const step = navigateForward(navHistoryRef.current!, navPositionRef.current);
     if (!step) return;
     navHistoryRef.current = step.history;
     void goToNavEntry(step.target);
   }, [goToNavEntry]);
+
+  // Stable close/action callbacks so React.memo on sidebars & chrome actually holds (PERF-APP).
+  const openMobileMenu = useCallback(() => setMenuOpen(true), []);
+  const closeMobileMenu = useCallback(() => setMenuOpen(false), []);
+  const openPaletteQuick = useCallback(() => setShowPalette(true), []);
+  const closePreviewFind = useCallback(() => setPreviewFindOpen(false), []);
+  const closeTOC = useCallback(() => setShowTOC(false), []);
+  const closeBacklinks = useCallback(() => setShowBacklinks(false), []);
+  const closeAIPanel = useCallback(() => setShowAIPanel(false), []);
+  const closeFileExplorer = useCallback(() => setShowFileExplorer(false), []);
+  const handleExplorerPathChanged = useCallback((oldPath: string, newPath: string | null) => {
+    const affected = retargetPaths(oldPath, newPath);
+    if (newPath === null && affected > 0) {
+      showToast(t("toast.openTabDeleted"), "info");
+    }
+  }, [retargetPaths, showToast, t]);
+  const getLiveNote = useCallback(() => liveContentRef.current, []);
+  const paletteLineCount = useMemo(
+    () => (showPalette && hasFile ? countLinesFast(content) : undefined),
+    [showPalette, hasFile, content],
+  );
   // Mouse back/forward buttons (the thumb buttons) step through the same
   // history, as in browsers. Their default is swallowed so the webview can't
   // try to navigate its own page history.
@@ -1319,10 +1428,11 @@ function AppContent() {
   // in Split everywhere are not bounced back to Reader on every tab switch.
   // Layout effect: the restore lands before paint, so there is no flash of
   // the wrong view.
-  const tabModesRef = useRef(new Map<string, ViewMode>());
+  const tabModesRef = useRef<Map<string, ViewMode> | null>(null);
+  if (!tabModesRef.current) tabModesRef.current = new Map<string, ViewMode>();
   const modeTabRef = useRef(activeTabId);
   useLayoutEffect(() => {
-    const modes = tabModesRef.current;
+    const modes = tabModesRef.current!;
     if (modeTabRef.current !== activeTabId) {
       modeTabRef.current = activeTabId;
       const remembered = activeTabId ? modes.get(activeTabId) : undefined;
@@ -1496,11 +1606,13 @@ function AppContent() {
     setCursorPosition((prev) => (prev.line === line && prev.col === col ? prev : { line, col }));
   }, []);
   // Bail out via functional update when the range hasn't actually changed —
-  // selectionchange fires constantly while typing even when caret is at the
-  // same offset, and we don't want to mint a fresh `{ start, end }` object
-  // (and trigger a status-bar re-render) on every keystroke.
+  // normalize all collapsed selections to EMPTY_SELECTION so typing/arrowing
+  // never mints a fresh `{ start, end }` object on every keystroke (PERF-APP).
   const handleSelectionChange = useCallback((start: number, end: number) => {
-    setSelectionRange((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+    setSelectionRange((prev) => {
+      if (start === end) return prev.start === prev.end ? prev : EMPTY_SELECTION;
+      return prev.start === start && prev.end === end ? prev : { start, end };
+    });
   }, []);
   const handlePreviewLineChange = useCallback((line: number) => {
     setPreviewLine((prev) => (prev === line ? prev : line));
@@ -1583,12 +1695,15 @@ function AppContent() {
   // the debounce first and let one frame pass so the preview catches up
   // (EXPORT-03).
   const getExportHtml = useCallback(async (): Promise<string> => {
+    setHasMountedPreview(true);
     flushDeferredPreview();
     setPreviewExportSync((n) => n + 1);
     const deadline = Date.now() + 5000;
     while (renderedPreviewContentRef.current !== liveContentRef.current && Date.now() < deadline) {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 30));
     }
+    // Wake any off-screen lazy local images / Mermaid diagrams before snapshot.
+    window.dispatchEvent(new CustomEvent("paperling:load-all-images"));
     await new Promise<void>((resolve) =>
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
     );
@@ -2284,8 +2399,8 @@ function AppContent() {
           <MobileTopBar
             fileName={fileName}
             isDirty={isDirty}
-            onOpenMenu={() => setMenuOpen(true)}
-            onOpenPalette={() => setShowPalette(true)}
+            onOpenMenu={openMobileMenu}
+            onOpenPalette={openPaletteQuick}
           />
         )
       ) : (
@@ -2317,10 +2432,10 @@ function AppContent() {
         )
       )}
 
-      {IS_MOBILE && (
+      {IS_MOBILE && menuOpen && (
         <MobileMenu
           open={menuOpen}
-          onClose={() => setMenuOpen(false)}
+          onClose={closeMobileMenu}
           items={[
             { id: "new", label: "New note", icon: "note_add", onSelect: handleNewFile },
             { id: "browse", label: "Open notes", icon: "folder_open", onSelect: handleOpenFileAction },
@@ -2387,13 +2502,11 @@ function AppContent() {
         </div>
       )}
 
-      {/* Startup update check; invisible unless an update is actually available.
-          Skipped on mobile: the updater plugin isn't compiled there, so its
-          invoke would be rejected outright. Phone updates ride the store/sideload
-          instead. */}
-      {!IS_MOBILE && (
+      {/* Startup update popup; UpdateDialog + react-markdown are only fetched
+          if the lightweight 4s startup check above finds a real update (PERF-BOOT). */}
+      {!IS_MOBILE && pendingUpdate && (
         <Suspense fallback={null}>
-          <UpdateDialog />
+          <UpdateDialog initialUpdate={pendingUpdate} onDismiss={dismissPendingUpdate} />
         </Suspense>
       )}
 
@@ -2477,39 +2590,41 @@ function AppContent() {
                 minWidth: 0,
               }}
             >
-              <Suspense fallback={null}>
-                <CodeEditor
-                  content={content}
-                  docSwapId={docSwapId}
-                  docKey={activeTabId}
-                  onOpenLink={handleEditorOpenLink}
-                  onChange={handleContentChange}
-                  onCursorChange={handleCursorChange}
-                  onSelectionChange={handleSelectionChange}
-                  onImagePaste={handleImagePaste}
-                  onError={handleError}
-                  onNotice={handleNotice}
-                  filePath={filePath}
-                  onScrollFraction={onCodeScrollFraction}
-                  registerScroller={registerCodeScroller}
-                  typewriterMode={typewriterModeEnabled}
-                  // On mobile the toolbar is the ONLY formatting surface (no
-                  // Ctrl+B, no menu row) so it is always on and cannot be hidden.
-                  showToolbar={IS_MOBILE || toolbarVisible}
-                  wordWrap={wordWrapEnabled}
-                  folding={codeFoldingEnabled && !IS_MOBILE}
-                  spellCheck={spellCheckEnabled}
-                  autoCloseBrackets={autoCloseBracketsEnabled}
-                  livePreview={livePreviewEnabled && !isHtmlDoc}
-                  vimMode={vimModeEnabled}
-                  readableLineLength={readableLineLength}
-                  textDirection={textDirection}
-                  directionChordEnabled={directionChordEnabled}
-                  aiConfig={aiConfig}
-                  reviewDoc={proposedDoc}
-                  onReviewResolve={handleReviewResolve}
-                />
-              </Suspense>
+              {hasMountedCode && (
+                <Suspense fallback={null}>
+                  <CodeEditor
+                    content={content}
+                    docSwapId={docSwapId}
+                    docKey={activeTabId}
+                    onOpenLink={handleEditorOpenLink}
+                    onChange={handleContentChange}
+                    onCursorChange={handleCursorChange}
+                    onSelectionChange={handleSelectionChange}
+                    onImagePaste={handleImagePaste}
+                    onError={handleError}
+                    onNotice={handleNotice}
+                    filePath={filePath}
+                    onScrollFraction={onCodeScrollFraction}
+                    registerScroller={registerCodeScroller}
+                    typewriterMode={typewriterModeEnabled}
+                    // On mobile the toolbar is the ONLY formatting surface (no
+                    // Ctrl+B, no menu row) so it is always on and cannot be hidden.
+                    showToolbar={IS_MOBILE || toolbarVisible}
+                    wordWrap={wordWrapEnabled}
+                    folding={codeFoldingEnabled && !IS_MOBILE}
+                    spellCheck={spellCheckEnabled}
+                    autoCloseBrackets={autoCloseBracketsEnabled}
+                    livePreview={livePreviewEnabled && !isHtmlDoc}
+                    vimMode={vimModeEnabled}
+                    readableLineLength={readableLineLength}
+                    textDirection={textDirection}
+                    directionChordEnabled={directionChordEnabled}
+                    aiConfig={aiConfig}
+                    reviewDoc={proposedDoc}
+                    onReviewResolve={handleReviewResolve}
+                  />
+                </Suspense>
+              )}
             </div>
 
             {mode === "split" && (
@@ -2526,37 +2641,38 @@ function AppContent() {
                 minWidth: 0,
               }}
             >
-              <Suspense fallback={null}>
-                {isHtmlDoc ? (
-                  <HtmlPreview
+              {hasMountedPreview && (
+                <Suspense fallback={null}>
+                  {isHtmlDoc ? (
+                    <HtmlPreview
+                      content={previewDisplayContent}
+                      fileName={fileName || ""}
+                      filePath={filePath}
+                    />
+                  ) : (
+                  <MarkdownPreview
                     content={previewDisplayContent}
+                    liveContent={mode === "preview" ? content : undefined}
+                    allowReaderEditing={mode === "preview"}
+                    docKey={activeTabId}
                     fileName={fileName || ""}
+                    readableLineLength={readableLineLength}
+                    textDirection={textDirection}
+                    onEditClick={handleToggleMode}
+                    onLineChange={handlePreviewLineChange}
                     filePath={filePath}
+                    markdownBodyRef={previewRef}
+                    onContentChange={handleContentChange}
+                    onScrollFraction={onPreviewScrollFraction}
+                    registerScroller={registerPreviewScroller}
+                    onWikilinkClick={handleWikilinkClick}
+                    onNavigateRelative={handleNavigateRelative}
+                    onRendered={handlePreviewRendered}
+                    onReaderSelection={handleReaderSelection}
                   />
-                ) : (
-                <MarkdownPreview
-                  content={previewDisplayContent}
-                  liveContent={mode === "preview" ? content : undefined}
-                  allowReaderEditing={mode === "preview"}
-                  docKey={activeTabId}
-                  fileName={fileName || ""}
-                  fileSize={fileSize}
-                  readableLineLength={readableLineLength}
-                  textDirection={textDirection}
-                  onEditClick={handleToggleMode}
-                  onLineChange={handlePreviewLineChange}
-                  filePath={filePath}
-                  markdownBodyRef={previewRef}
-                  onContentChange={handleContentChange}
-                  onScrollFraction={onPreviewScrollFraction}
-                  registerScroller={registerPreviewScroller}
-                  onWikilinkClick={handleWikilinkClick}
-                  onNavigateRelative={handleNavigateRelative}
-                  onRendered={handlePreviewRendered}
-                  onReaderSelection={handleReaderSelection}
-                />
-                )}
-              </Suspense>
+                  )}
+                </Suspense>
+              )}
 
               {/* Reader-mode find. The same FindBar as the editor, driven by a
                   preview controller that searches the rendered text and
@@ -2565,8 +2681,8 @@ function AppContent() {
                 isOpen={previewFindOpen}
                 openRequest={previewFindRequest}
                 controller={previewFindController}
-                revision={content}
-                onClose={() => setPreviewFindOpen(false)}
+                revision={previewFindOpen ? previewDisplayContent : ""}
+                onClose={closePreviewFind}
               />
             </div>
           </div>
@@ -2597,7 +2713,7 @@ function AppContent() {
               <TableOfContents
                 isOpen={showTOC}
                 content={deferredContent}
-                onClose={() => setShowTOC(false)}
+                onClose={closeTOC}
                 activeLine={mode === "preview" ? previewLine : cursorPosition.line}
               />
             </Suspense>
@@ -2609,21 +2725,22 @@ function AppContent() {
                 directory={currentDirectory}
                 currentFilePath={filePath}
                 onFileSelect={handleOpenSearchResult}
-                onClose={() => setShowBacklinks(false)}
+                onClose={closeBacklinks}
               />
             </Suspense>
           )}
 
-          {/* Right-side AI assistant panel. Reads the live document + current
-              selection; chat is read-only for now (edit/agent flow is next). */}
+          {/* Right-side AI assistant panel. Reads the live document on send via
+              `getNote` so typing in the editor doesn't re-render chat history. */}
           {!zenActive && aiEnabled && showAIPanel && (
             <Suspense fallback={null}>
               <AIPanel
                 isOpen={showAIPanel}
-                onClose={() => setShowAIPanel(false)}
-                note={content}
+                onClose={closeAIPanel}
+                note={deferredContent}
+                getNote={getLiveNote}
                 fileName={fileName || ""}
-                selectionText={content.slice(selectionRange.start, selectionRange.end)}
+                selectionText={selectionLength > 0 ? content.slice(selectionRange.start, selectionRange.end) : ""}
                 aiConfig={aiConfig}
                 onProposeEdit={handleProposeEdit}
                 onDiscardEdit={clearReview}
@@ -2689,13 +2806,8 @@ function AppContent() {
             rootDirectory={IS_MOBILE ? undefined : workspaceDirectory}
             onOpenFolder={handleOpenFolder}
             onFileSelect={loadFile}
-            onClose={() => setShowFileExplorer(false)}
-            onPathChanged={(oldPath, newPath) => {
-              const affected = retargetPaths(oldPath, newPath);
-              if (newPath === null && affected > 0) {
-                showToast(t("toast.openTabDeleted"), "info");
-              }
-            }}
+            onClose={closeFileExplorer}
+            onPathChanged={handleExplorerPathChanged}
             onNotify={showToast}
           />
         </Suspense>
@@ -2792,7 +2904,7 @@ function AppContent() {
             isOpen={showPalette}
             items={fullPaletteItems}
             initialQuery={paletteSeed}
-            lineCount={hasFile ? content.split("\n").length : undefined}
+            lineCount={paletteLineCount}
             onClose={() => { setShowPalette(false); setPaletteSeed(undefined); }}
           />
         </Suspense>

@@ -42,10 +42,13 @@ function BacklinksPanelImpl({
     // search for the PREVIOUS note overwrite this one's backlinks. A refresh
     // for the same note (window focus) keeps the list on screen instead of
     // flashing "Loading". FILES-02.
+    const FOCUS_COOLDOWN_MS = 3000;
     const requestRef = useRef(0);
     const shownForRef = useRef<string | null>(null);
+    const lastLoadedAtRef = useRef(0);
     const loadBacklinks = useCallback(async () => {
         const id = ++requestRef.current;
+        lastLoadedAtRef.current = Date.now();
         const sameNote = shownForRef.current === currentFilePath;
         if (!sameNote) setIsLoading(true);
         setError(null);
@@ -72,7 +75,10 @@ function BacklinksPanelImpl({
 
     useEffect(() => {
         if (!isOpen) return;
-        const refresh = () => void loadBacklinks();
+        const refresh = () => {
+            if (Date.now() - lastLoadedAtRef.current < FOCUS_COOLDOWN_MS) return;
+            void loadBacklinks();
+        };
         window.addEventListener("focus", refresh);
         return () => window.removeEventListener("focus", refresh);
     }, [isOpen, loadBacklinks]);

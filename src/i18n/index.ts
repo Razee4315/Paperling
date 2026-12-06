@@ -13,28 +13,80 @@
  * re-renders on a language switch. Non-React callers (toasts, export labels,
  * dialog helpers) call `t` directly.
  */
+import { useSyncExternalStore } from "react";
 import en, { type Dict } from "./en";
-import zhCN from "./zh-CN";
-import es from "./es";
-import fr from "./fr";
-import de from "./de";
-import ja from "./ja";
-import ko from "./ko";
-import ptBR from "./pt-BR";
-import { getLocale, getLocalePreference, useLocale, type Locale, type LocalePreference } from "./locale";
+import {
+    getDictRevision,
+    getLocale,
+    getLocalePreference,
+    LOCALES,
+    notifyLocaleDictLoaded,
+    subscribeLocale,
+    useLocale,
+    type Locale,
+    type LocalePreference,
+} from "./locale";
 
 export * from "./locale";
 
-export const DICTS: Record<Locale, Dict> = {
-    en,
-    "zh-CN": zhCN,
-    es,
-    fr,
-    de,
-    ja,
-    ko,
-    "pt-BR": ptBR,
+type LazyLocale = Exclude<Locale, "en">;
+
+/** Dynamic chunk loaders for non-English dictionaries (~310 KB off cold-start main bundle). */
+const LOADERS: Record<LazyLocale, () => Promise<{ default: Dict }>> = {
+    "zh-CN": () => import("./zh-CN"),
+    es: () => import("./es"),
+    fr: () => import("./fr"),
+    de: () => import("./de"),
+    ja: () => import("./ja"),
+    ko: () => import("./ko"),
+    "pt-BR": () => import("./pt-BR"),
 };
+
+const LOADED_DICTS: Partial<Record<Locale, Dict>> = { en };
+const PENDING_LOADS = new Map<Locale, Promise<Dict>>();
+
+/** Loaded dictionaries keyed by locale. English is always loaded; others populate lazily. */
+export const DICTS: Partial<Record<Locale, Dict>> = LOADED_DICTS;
+
+/**
+ * Ensure `locale`'s dictionary chunk is loaded into memory.
+ * Resolves synchronously (0ms) for English or any already-cached locale;
+ * deduplicates concurrent loads and notifies subscribers once a newly loaded
+ * dictionary matches the active locale so every `useI18n()` component re-renders.
+ */
+export function ensureLocaleLoaded(locale: Locale): Promise<Dict> {
+    const cached = LOADED_DICTS[locale];
+    if (cached) return Promise.resolve(cached);
+    const pending = PENDING_LOADS.get(locale);
+    if (pending) return pending;
+    const loader = LOADERS[locale as LazyLocale];
+    if (!loader) return Promise.resolve(en);
+    const promise = loader()
+        .then((mod) => {
+            const dict = mod.default;
+            LOADED_DICTS[locale] = dict;
+            if (getLocale() === locale) notifyLocaleDictLoaded();
+            return dict;
+        })
+        .catch(() => en)
+        .finally(() => {
+            PENDING_LOADS.delete(locale);
+        });
+    PENDING_LOADS.set(locale, promise);
+    return promise;
+}
+
+/** Load every shipped locale dictionary (used by i18n test suites). */
+export async function ensureAllLocalesLoaded(): Promise<void> {
+    await Promise.all(LOCALES.map((loc) => ensureLocaleLoaded(loc)));
+}
+
+// Whenever the active locale changes to an unloaded non-English language,
+// fetch its dictionary chunk automatically and re-render subscribers on arrival.
+subscribeLocale(() => {
+    const loc = getLocale();
+    if (!LOADED_DICTS[loc]) void ensureLocaleLoaded(loc);
+});
 
 /** Interpolation values: `t("dialog.deleteFile", { name })`. */
 export type TParams = Record<string, string | number>;
@@ -66,7 +118,8 @@ function interpolate(template: string, params?: TParams): string {
 }
 
 export function t(key: TKey, params?: TParams): string {
-    const entry = lookup(DICTS[getLocale()], key) ?? lookup(en, key);
+    const dict = LOADED_DICTS[getLocale()];
+    const entry = (dict ? lookup(dict, key) : undefined) ?? lookup(en, key);
     if (typeof entry === "function") return entry(params ?? {});
     if (typeof entry === "string") return interpolate(entry, params);
     return key;
@@ -89,18 +142,27 @@ export function tEn(key: TKey, params?: TParams): string {
 
 /**
  * Component binding. Returns `t` (stable, reads the current locale at call
- * time) plus the locale itself, and subscribes the calling component so a
- * language switch re-renders its text.
+ * time) plus the locale itself, and subscribes the calling component so both
+ * a language switch and a lazy dictionary chunk arrival re-render its text.
  */
 export function useI18n(): { t: typeof t; locale: Locale; preference: LocalePreference } {
     const locale = useLocale();
+    useSyncExternalStore(subscribeLocale, getDictRevision, getDictRevision);
     const preference = getLocalePreference();
     return { t, locale, preference };
 }
 
+const numberFormatters = new Map<Locale, Intl.NumberFormat>();
+
 export function formatNumber(value: number): string {
+    const locale = getLocale();
     try {
-        return new Intl.NumberFormat(getLocale()).format(value);
+        let formatter = numberFormatters.get(locale);
+        if (!formatter) {
+            formatter = new Intl.NumberFormat(locale);
+            numberFormatters.set(locale, formatter);
+        }
+        return formatter.format(value);
     } catch {
         return String(value);
     }

@@ -64,9 +64,16 @@ export function createScrollSync(): ScrollSync {
     const scrollers: Record<SyncSide, Scroller | null> = { code: null, preview: null };
     const ignore: Record<SyncSide, boolean> = { code: false, preview: false };
     const lastTop: Record<SyncSide, number | null> = { code: null, preview: null };
+    const topDirty: Record<SyncSide, boolean> = { code: false, preview: false };
     const lastFraction: Record<SyncSide, number> = { code: 0, preview: 0 };
     let enabled = false;
     const ignoreTimers: Record<SyncSide, number | null> = { code: null, preview: null };
+
+    const captureSide = (side: SyncSide) => {
+        topDirty[side] = false;
+        const line = scrollers[side]?.getTopLine?.() ?? null;
+        if (line != null) lastTop[side] = line;
+    };
 
     const setIgnore = (side: SyncSide) => {
         ignore[side] = true;
@@ -91,15 +98,23 @@ export function createScrollSync(): ScrollSync {
 
     return {
         register: (side, scroller) => {
+            if (scroller === null && topDirty[side]) captureSide(side);
             scrollers[side] = scroller;
         },
         notify: (side, fraction) => {
+            lastFraction[side] = fraction;
+            // PERF: skip getTopLine() DOM/anchor reads on every scroll frame when
+            // split sync is disabled; mark dirty so lastTopLine/handoff can sample
+            // lazily if called without an intervening capture().
+            if (!enabled) {
+                topDirty[side] = true;
+                return;
+            }
+            if (ignore[side]) return; // this scroll was triggered by our own programmatic sync
             const source = scrollers[side];
+            topDirty[side] = false;
             const line = source?.getTopLine?.() ?? null;
             if (line != null) lastTop[side] = line;
-            lastFraction[side] = fraction;
-            if (!enabled) return;
-            if (ignore[side]) return; // this scroll was triggered by our own programmatic sync
             const otherSide: SyncSide = side === "code" ? "preview" : "code";
             const other = scrollers[otherSide];
             if (!other) return;
@@ -109,10 +124,14 @@ export function createScrollSync(): ScrollSync {
         setEnabled: (e) => {
             enabled = e;
         },
-        lastTopLine: (side) => lastTop[side],
+        lastTopLine: (side) => {
+            if (topDirty[side]) captureSide(side);
+            return lastTop[side];
+        },
         handoff: (from, to, opts) => {
             const target = scrollers[to];
             if (!target) return;
+            if (topDirty[from]) captureSide(from);
             const line = lastTop[from];
             // Nothing recorded yet (the source pane was never scrolled or
             // shown): leave the target where it is.
@@ -123,12 +142,10 @@ export function createScrollSync(): ScrollSync {
             // event (a programmatic scroll may never produce one before the
             // next switch). MODE-02.
             lastTop[to] = line;
+            topDirty[to] = false;
             lastFraction[to] = lastFraction[from];
         },
-        capture: (side) => {
-            const line = scrollers[side]?.getTopLine?.() ?? null;
-            if (line != null) lastTop[side] = line;
-        },
+        capture: captureSide,
     };
 }
 

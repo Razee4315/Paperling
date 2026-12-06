@@ -501,7 +501,8 @@ body {
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  transition: background-color 0.2s ease, color 0.2s ease;
+  /* Avoid transitioning inherited `color` across 20k+ markdown nodes on theme switch (PERF-C1). */
+  transition: background-color 0.2s ease;
 }
 
 /* ===== Accessibility ===== */
@@ -872,28 +873,6 @@ html.touch ::-webkit-scrollbar {
    overlay. They MUST agree on content width or word-wrap fires at different
    columns and the caret drifts off the rendered glyph after scrolling.
    `scrollbar-gutter: stable` keeps a fixed-width gutter in both layers
-   regardless of whether the scrollbar is currently shown, eliminating the
-   reflow that used to mis-align the two when content grew past the viewport.
-
-   The highlight layer should never *show* its own scrollbar — the textarea
-   owns the visible one. We hide it by making the scrollbar track + thumb
-   transparent and unclickable. This works with `pointer-events: none` on the
-   parent (so the user never tries to scroll it directly anyway). */
-.editor-overlay-scrollbar-hidden::-webkit-scrollbar-thumb,
-.editor-overlay-scrollbar-hidden::-webkit-scrollbar-track,
-.editor-overlay-scrollbar-hidden::-webkit-scrollbar-corner {
-  background: transparent;
-  border: 0;
-}
-
-.editor-overlay-scrollbar-hidden::-webkit-scrollbar-thumb:hover {
-  background: transparent;
-}
-
-.editor-overlay-scrollbar-hidden {
-  scrollbar-color: transparent transparent;
-}
-
 /* ===== Blinking Cursor Animation ===== */
 @keyframes blink {
 
@@ -978,16 +957,16 @@ html.touch ::-webkit-scrollbar {
   }
 }
 
-/* Glow pulse for active states */
+/* Glow pulse for active states — GPU-composited opacity (PERF-C1). */
 @keyframes glowPulse {
 
   0%,
   100% {
-    box-shadow: 0 0 4px currentColor;
+    opacity: 0.78;
   }
 
   50% {
-    box-shadow: 0 0 8px currentColor, 0 0 12px currentColor;
+    opacity: 1;
   }
 }
 
@@ -1475,11 +1454,20 @@ html.touch ::-webkit-scrollbar {
 }
 .markdown-body .md-tag:hover { background: color-mix(in srgb, var(--accent) 24%, transparent); }
 
-/* Readable line length in the editor (Settings → Readable line length):
+/* Reading width (RLL-01 / #320): driven by CSS custom properties on :root so
+   adjusting Default / Full / Custom width updates both preview and editor
+   instantly at 60fps with zero React re-renders. */
+.preview-column-bounded {
+  width: 100%;
+  max-width: var(--reading-width, 800px);
+  margin-inline: auto;
+}
+
+/* Readable line length in the editor (Settings → Reading width):
    the text column is centred and capped like the preview's, while the
    gutter stays at the left edge. Only applied with word wrap on. */
 .readable-editor .cm-content {
-  max-width: 820px;
+  max-width: var(--editor-reading-width, 820px);
   margin: 0 auto;
 }
 
@@ -1556,10 +1544,10 @@ html.touch ::-webkit-scrollbar {
 /* Inline math should sit on the prose baseline without inheriting
    border/background from the global `code` styles. rehype-katex emits
    <span class="katex"> only, but mhchem can briefly produce nested
-   <code> nodes during parsing — strip the outline so chemistry blocks
-   render cleanly. */
+   <code> nodes during parsing — target `code` directly rather than a
+   universal `*` descendant selector (PERF-B7). */
 .markdown-body .katex,
-.markdown-body .katex * {
+.markdown-body .katex code {
   background: transparent;
   border: 0;
 }
