@@ -11,6 +11,23 @@ dialog show, so keep it to a handful of lines and link to the full notes in
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-07
+
+Paperling 1.4 adds adjustable reading widths, Android "Open with" for local HTML files, and a deep performance overhaul that makes startup, file loading, and large-document editing noticeably faster and lighter.
+
+- **Adjustable reading width.** Pick **Default** (800 px), **Full**, or a **Custom** width (480–1600 px) with a live visual preview in Settings → Editor → Reading — resizing smoothly at 60 fps and persisting across restarts (#320).
+- **Android: "Open with" for local HTML files.** Tapping `.html` / `.htm` files in Samsung My Files and other Android file managers now offers Paperling (scoped strictly to local files so web links stay in your browser), and Save to Downloads preserves the `.html` MIME type (#319).
+- **34% smaller app payload, 46% lighter cold start.** Subsetted the bundled icon font (4.0 MB → 83 kB), stripped redundant legacy math fonts, optimized mascot artwork (95% less texture memory), lazy-loaded non-English UI dictionaries on demand, and deferred hidden panes and update checks off frame 1.
+- **Faster on long documents.** Shared a single Markdown processor and lazy syntax highlighter across blocks, moved Reader double-click editing to instant per-block setup, removed per-keystroke full-document copies in Code mode, made Find Next/Prev O(1), batched AI streaming smoothly, and parallelized multi-tab session restore.
+
+Your current settings are kept when you update.
+
+**[Full release notes](https://github.com/Razee4315/Paperling/blob/main/release-notes/v1.4.0.md)**
+
+### Thank you
+
+To @HaveLightII and @ivancandelas for the bug report and feature request that shaped this release (#319, #320).
+
 ## [1.3.0] - 2026-11-26
 
 Paperling 1.3 speaks eight languages, navigates whole workspace folders effortlessly, handles embedded and dropped images smoothly, and brings a deep reliability, accessibility, and security pass across desktop and Android.

@@ -130,7 +130,7 @@ Dark, Graphite, Nord, Midnight, Light, Paper, and Dracula — all tuned for WCAG
 - **External-change detection** — reload or keep your version when the file changes outside the app; Paperling never silently overwrites newer work
 - **Crash-safe** — unsaved changes, even in never-saved notes, come back after a crash or force-quit
 - **File history** — earlier versions of each file, kept locally for 30 days, with a diff and one-click restore
-- **HTML files** — open `.html` pages rendered with their own styles, in a sandbox where scripts can't run
+- **HTML files** — open `.html` pages rendered with their own styles in a sandbox where scripts can't run (including Android "Open with" for local HTML files)
 - **File encodings** — UTF-16 and Windows-1252 notes open normally and save back unchanged
 - **Copy as rich text or HTML** — paste a whole document into Word, Gmail or Google Docs with its formatting
 - **Recent files** on the welcome screen — missing files marked
@@ -145,7 +145,7 @@ Dark, Graphite, Nord, Midnight, Light, Paper, and Dracula — all tuned for WCAG
 - **Seven themes** — Dark, Graphite, Nord, Midnight, Light, Paper, Dracula — with an adjustable accent color and WCAG AA contrast
 - **Eight languages** — English, 简体中文, Español, Français, Deutsch, 日本語, 한국어, and Português — following your OS language automatically or switchable live in Settings
 - **Five bundled fonts plus custom system fonts** — Inter, Merriweather, Lora, Source Serif, Fira Sans, or a locally installed family
-- **Four font sizes** and an optional **readable line length** column
+- **Four font sizes** and **adjustable reading width** — Default (800 px), Full width, or a custom width (480–1600 px)
 - **Custom CSS** — add your own styles in Settings
 - **WCAG-friendly** — visible focus rings, `prefers-reduced-motion` respected
 
