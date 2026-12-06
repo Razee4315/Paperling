@@ -1,5 +1,5 @@
 import { useRef, useEffect, useLayoutEffect, useCallback } from "react";
-import { createScrollSync, type Scroller } from "../utils/scrollSync";
+import { createScrollSync, type Scroller, type ScrollSync } from "../utils/scrollSync";
 import type { ViewMode } from "../components/ModeToggle";
 
 export interface ScrollSyncControls {
@@ -19,13 +19,17 @@ const showsPreview = (m: ViewMode) => m === "preview" || m === "split";
  * cause re-registration churn.
  */
 export function useScrollSync(mode: ViewMode): ScrollSyncControls {
-  const scrollSyncRef = useRef(createScrollSync());
+  const scrollSyncRef = useRef<ScrollSync | null>(null);
+  if (scrollSyncRef.current === null) {
+    scrollSyncRef.current = createScrollSync();
+  }
+  const sync = scrollSyncRef.current;
   // Dev-only handle for browser-driven verification (see src/dev/fakeTauri.ts).
-  if (import.meta.env.DEV) (window as unknown as { __paperlingScrollSync?: unknown }).__paperlingScrollSync = scrollSyncRef.current;
+  if (import.meta.env.DEV) (window as unknown as { __paperlingScrollSync?: unknown }).__paperlingScrollSync = sync;
 
   // Enable/disable based on view mode.
   useEffect(() => {
-    scrollSyncRef.current.setEnabled(mode === "split");
+    scrollSyncRef.current!.setEnabled(mode === "split");
   }, [mode]);
 
   // Keep the reader's place across view-mode switches (MODE-01). The pane
@@ -45,40 +49,40 @@ export function useScrollSync(mode: ViewMode): ScrollSyncControls {
   const capturedForRef = useRef(mode);
   if (capturedForRef.current !== mode) {
     capturedForRef.current = mode;
-    scrollSyncRef.current.capture("code");
-    scrollSyncRef.current.capture("preview");
+    sync.capture("code");
+    sync.capture("preview");
   }
   useLayoutEffect(() => {
     const prev = prevModeRef.current;
     prevModeRef.current = mode;
     if (prev === mode) return;
-    const sync = scrollSyncRef.current;
+    const controller = scrollSyncRef.current!;
     if (showsCode(mode)) {
       // Entering the editor from the reader lands on the paragraph being
       // read and takes focus, so typing starts right there.
-      if (!showsCode(prev)) sync.handoff("preview", "code", { focus: mode === "code" });
-      else sync.handoff("code", "code");
+      if (!showsCode(prev)) controller.handoff("preview", "code", { focus: mode === "code" });
+      else controller.handoff("code", "code");
     }
     if (showsPreview(mode)) {
-      if (!showsPreview(prev)) sync.handoff("code", "preview");
-      else sync.handoff("preview", "preview");
+      if (!showsPreview(prev)) controller.handoff("code", "preview");
+      else controller.handoff("preview", "preview");
     }
   }, [mode]);
 
   const registerCodeScroller = useCallback(
-    (s: Scroller | null) => scrollSyncRef.current.register("code", s),
+    (s: Scroller | null) => scrollSyncRef.current!.register("code", s),
     []
   );
   const registerPreviewScroller = useCallback(
-    (s: Scroller | null) => scrollSyncRef.current.register("preview", s),
+    (s: Scroller | null) => scrollSyncRef.current!.register("preview", s),
     []
   );
   const onCodeScrollFraction = useCallback(
-    (f: number) => scrollSyncRef.current.notify("code", f),
+    (f: number) => scrollSyncRef.current!.notify("code", f),
     []
   );
   const onPreviewScrollFraction = useCallback(
-    (f: number) => scrollSyncRef.current.notify("preview", f),
+    (f: number) => scrollSyncRef.current!.notify("preview", f),
     []
   );
 

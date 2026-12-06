@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, memo } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, memo } from "react";
 import { createPortal } from "react-dom";
 import { useTheme } from "../context/ThemeContext";
 import { copyDiagramAsPng, saveDiagramSvg } from "../utils/diagramExport";
@@ -19,20 +19,110 @@ function enqueueMermaid<T>(fn: (mermaid: typeof import("mermaid")["default"]) =>
     return run;
 }
 
+// Track last applied mermaid config so consecutive blocks with the same
+// theme + htmlLabels skip redundant mermaid.initialize() calls. PERF-B4.
+let lastMermaidConfig: { theme: "default" | "dark" | "neutral"; htmlLabels: boolean } | null = null;
+
+function ensureMermaidConfig(
+    mermaid: typeof import("mermaid")["default"],
+    mermaidTheme: "default" | "dark" | "neutral",
+    htmlLabels: boolean,
+) {
+    if (lastMermaidConfig?.theme === mermaidTheme && lastMermaidConfig.htmlLabels === htmlLabels) {
+        return;
+    }
+    mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: "strict", // disallow embedded scripts
+        theme: mermaidTheme,
+        fontFamily: "var(--font-body)",
+        htmlLabels,
+        flowchart: { htmlLabels },
+    });
+    lastMermaidConfig = { theme: mermaidTheme, htmlLabels };
+}
+
 const loadMermaid = (): Promise<typeof import("mermaid")["default"]> => {
     if (mermaidPromise) return mermaidPromise;
     mermaidPromise = import("mermaid").then((m) => {
         const mermaid = m.default;
-        mermaid.initialize({
-            startOnLoad: false,
-            securityLevel: "strict", // disallow embedded scripts
-            theme: "dark",
-            fontFamily: "var(--font-body)",
-        });
+        ensureMermaidConfig(mermaid, "dark", true);
         return mermaid;
     });
     return mermaidPromise;
 };
+
+// Shared IntersectionObserver for deferring off-screen Mermaid rendering until
+// a diagram scrolls within 400px of the viewport. PERF-B4.
+const mermaidObservers = new Map<Element, () => void>();
+let mermaidIO: IntersectionObserver | null = null;
+let mermaidForceListenersBound = false;
+
+function flushAllMermaidObservers() {
+    const callbacks = Array.from(mermaidObservers.entries());
+    mermaidObservers.clear();
+    for (const [el, cb] of callbacks) {
+        mermaidIO?.unobserve(el);
+        cb();
+    }
+}
+
+function observeMermaidVisibility(el: Element, onVisible: () => void): () => void {
+    if (typeof IntersectionObserver === "undefined") {
+        onVisible();
+        return () => {};
+    }
+    if (!mermaidForceListenersBound && typeof window !== "undefined") {
+        window.addEventListener("beforeprint", flushAllMermaidObservers);
+        window.addEventListener("paperling:load-all-images", flushAllMermaidObservers);
+        mermaidForceListenersBound = true;
+    }
+    if (!mermaidIO) {
+        mermaidIO = new IntersectionObserver(
+            (entries) => {
+                for (const entry of entries) {
+                    if (entry.isIntersecting) {
+                        const cb = mermaidObservers.get(entry.target);
+                        if (cb) {
+                            mermaidObservers.delete(entry.target);
+                            mermaidIO?.unobserve(entry.target);
+                            cb();
+                        }
+                    }
+                }
+            },
+            { rootMargin: "400px 0px" },
+        );
+    }
+    mermaidObservers.set(el, onVisible);
+    mermaidIO.observe(el);
+    return () => {
+        mermaidObservers.delete(el);
+        mermaidIO?.unobserve(el);
+    };
+}
+
+// Shared remote-images-toggle subscription so N Mermaid blocks register 1 window
+// listener instead of N.
+const mermaidRemoteListeners = new Set<() => void>();
+let mermaidRemoteBound = false;
+const onMermaidRemoteToggle = () => {
+    for (const cb of mermaidRemoteListeners) cb();
+};
+function subscribeMermaidRemoteToggle(cb: () => void): () => void {
+    if (!mermaidRemoteBound) {
+        window.addEventListener("paperling:remote-images-toggle", onMermaidRemoteToggle);
+        mermaidRemoteBound = true;
+    }
+    mermaidRemoteListeners.add(cb);
+    return () => {
+        mermaidRemoteListeners.delete(cb);
+        if (mermaidRemoteListeners.size === 0 && mermaidRemoteBound) {
+            window.removeEventListener("paperling:remote-images-toggle", onMermaidRemoteToggle);
+            mermaidRemoteBound = false;
+        }
+    };
+}
 
 // Map the app theme to the closest built-in mermaid theme so diagrams match the
 // surrounding UI. Dracula is a dark theme (was getting the light "default"), and
@@ -62,8 +152,25 @@ const themeToMermaid = (t: string): "default" | "dark" | "neutral" => {
 // bakes that id into the SVG (root id, scoped <style>, marker/gradient refs).
 // Serving one cached string to two blocks put two elements with the same id
 // on the page, and arrowheads/styles resolved to the wrong copy. MMV-06.
+// Cache post-gate sanitized SVG keyed by theme + remoteAllowed + source.
+// Without this, a doc re-render re-runs mermaid.render() and DOMPurify for
+// diagrams the user never touched. Bounded LRU (touch on hit). PREVIEW-03 / PERF-B4.
 const svgCache = new Map<string, { svg: string; id: string }>();
 const SVG_CACHE_CAP = 64;
+
+function makeCacheKey(mermaidTheme: string, remoteAllowed: boolean, source: string): string {
+    // \u0000 separator: can never occur in a theme name or flag.
+    return `${mermaidTheme}\u0000${remoteAllowed ? "1" : "0"}\u0000${source}`;
+}
+
+function readSvgCache(cacheKey: string, targetId: string): string | null {
+    const cached = svgCache.get(cacheKey);
+    if (cached === undefined) return null;
+    // Touch LRU order: move hit to the MRU end.
+    svgCache.delete(cacheKey);
+    svgCache.set(cacheKey, cached);
+    return rekeySvg(cached.svg, cached.id, targetId);
+}
 
 let nextMermaidId = 0;
 // Ids are "mmd<N>z": the trailing delimiter guarantees no id is a substring of
@@ -98,15 +205,15 @@ interface MermaidBlockProps {
 async function renderPlainSvg(code: string, theme: string): Promise<string> {
     return enqueueMermaid(async (mermaid) => {
         const id = newMermaidId();
-        const base = { startOnLoad: false, securityLevel: "strict" as const, theme: themeToMermaid(theme), fontFamily: "var(--font-body)" };
-        mermaid.initialize({ ...base, htmlLabels: false, flowchart: { htmlLabels: false } });
+        const mermaidTheme = themeToMermaid(theme);
+        ensureMermaidConfig(mermaid, mermaidTheme, false);
         try {
             // Exporting draws the diagram again, so it needs the same gate. MMV-09.
             const source = getRemoteImages() ? code : stripRemoteDiagramImages(code);
             return sanitizeDiagramSvg((await mermaid.render(id, source)).svg);
         } finally {
             removeRenderLeftovers(id);
-            mermaid.initialize({ ...base, htmlLabels: true, flowchart: { htmlLabels: true } });
+            ensureMermaidConfig(mermaid, mermaidTheme, true);
         }
     });
 }
@@ -148,7 +255,7 @@ function parseNaturalSize(svg: string): { w: number; h: number } {
  * zoomed, double-click to toggle 1x/2x, and a hover toolbar with zoom out /
  * percentage-reset / zoom in. The fullscreen entry button lives on the block.
  */
-function MermaidView({
+const MermaidView = memo(function MermaidView({
     svg,
     source,
     onFullscreen,
@@ -174,19 +281,20 @@ function MermaidView({
     const dragRef = useRef<{ x: number; y: number; sl: number; st: number } | null>(null);
 
     // Track the viewport width so "fit" can cap a small diagram at its natural
-    // size instead of stretching to the column.
+    // size instead of stretching to the column. Only track height in contain
+    // (fullscreen) mode so inline diagrams skip redundant state updates. PERF-D1.
     useLayoutEffect(() => {
         const el = viewportRef.current;
         if (!el) return;
         const update = () => {
             setContainerW(el.clientWidth);
-            setContainerH(el.clientHeight);
+            if (contain) setContainerH(el.clientHeight);
         };
         update();
         const ro = new ResizeObserver(update);
         ro.observe(el);
         return () => ro.disconnect();
-    }, []);
+    }, [contain]);
 
     // ctrl+wheel zoom. React's onWheel is passive, so preventDefault needs a
     // manual non-passive listener. Plain wheel keeps scrolling the page.
@@ -202,7 +310,7 @@ function MermaidView({
         return () => el.removeEventListener("wheel", onWheel);
     }, []);
 
-    const natural = parseNaturalSize(svg);
+    const natural = useMemo(() => parseNaturalSize(svg), [svg]);
     const naturalW = natural.w;
     const fitWidth = contain && containerW > 0 && containerH > 0
         ? Math.min(containerW - 16, (containerH - 16) * (natural.w / natural.h))
@@ -340,7 +448,7 @@ function MermaidView({
             </div>
         </div>
     );
-}
+});
 
 function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps) {
     const { t } = useI18n();
@@ -348,76 +456,76 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
     // previously mermaid.initialize ran once for the app lifetime, so existing
     // diagrams kept their original theme after a switch. PREVIEW-03.
     const { theme } = useTheme();
-    const [svg, setSvg] = useState<string | null>(null);
-    const [error, setError] = useState<string | null>(null);
-    const [fullscreen, setFullscreen] = useState(false);
     // Diagrams honor the same "Load remote images" consent as document images
     // (AI-10): a malicious diagram embedding an https image must not beacon
     // on render when the user turned remote images off.
     const [remoteAllowed, setRemoteAllowed] = useState(getRemoteImages);
-    useEffect(() => {
-        const onToggle = () => setRemoteAllowed(getRemoteImages());
-        window.addEventListener("paperling:remote-images-toggle", onToggle);
-        return () => window.removeEventListener("paperling:remote-images-toggle", onToggle);
-    }, []);
+    useEffect(() => subscribeMermaidRemoteToggle(() => setRemoteAllowed(getRemoteImages())), []);
+
     const fsCloseRef = useRef<HTMLButtonElement>(null);
     // Focus returns here (the diagram's wrapper) when fullscreen closes.
     const fsTriggerRef = useRef<HTMLDivElement>(null);
+    const placeholderRef = useRef<HTMLDivElement>(null);
     const idRef = useRef<string>(newMermaidId());
 
-    // The cache holds the structurally-sanitized render; the consent gate is
-    // applied when SERVING, so flipping the setting re-gates an already-cached
-    // diagram without re-rendering it.
-    const gateForDisplay = (raw: string) => (remoteAllowed ? raw : sanitizeDiagramSvg(raw, { allowRemoteImages: false }));
+    const mermaidTheme = themeToMermaid(theme);
+    const source = useMemo(
+        () => (remoteAllowed ? code : stripRemoteDiagramImages(code)),
+        [code, remoteAllowed],
+    );
+    const cacheKey = makeCacheKey(mermaidTheme, remoteAllowed, source);
+
+    // Synchronously initialize from svgCache on mount to avoid a skeleton flash
+    // and scroll jump on cache hits (PERF-B4).
+    const [svg, setSvg] = useState<string | null>(() => readSvgCache(cacheKey, idRef.current));
+    const [error, setError] = useState<string | null>(null);
+    const [fullscreen, setFullscreen] = useState(false);
+    const [inView, setInView] = useState<boolean>(
+        () => typeof IntersectionObserver === "undefined" || svg !== null,
+    );
+
+    useEffect(() => {
+        if (inView) return;
+        const el = placeholderRef.current;
+        if (!el) return;
+        return observeMermaidVisibility(el, () => setInView(true));
+    }, [inView]);
+
+    const openFullscreen = useCallback(() => setFullscreen(true), []);
+    const getExportSvg = useCallback(() => renderPlainSvg(code, theme), [code, theme]);
 
     useEffect(() => {
         let cancelled = false;
         setError(null);
-        const mermaidTheme = themeToMermaid(theme);
-        // Removed from the source, not just the output: mermaid fetches images
-        // while drawing, before the display gate can run. Keying the cache on
-        // this means an allowed render is never served with the setting off.
-        // MMV-09.
-        const source = remoteAllowed ? code : stripRemoteDiagramImages(code);
-        // \u0000 separator: can never occur in a theme name, so theme+code
-        // pairs can't collide across themes.
-        const cacheKey = `${mermaidTheme}\u0000${source}`;
-        const cached = svgCache.get(cacheKey);
-        if (cached !== undefined) {
-            setSvg(gateForDisplay(rekeySvg(cached.svg, cached.id, idRef.current)));
+        const cached = readSvgCache(cacheKey, idRef.current);
+        if (cached !== null) {
+            setSvg(cached);
             return;
         }
+        if (!inView) return;
         // A fresh id per ATTEMPT: after a failed render mermaid can leave an
         // element with the old id behind, and re-rendering under a live id
         // is exactly what produces duplicate-id collisions.
         idRef.current = newMermaidId();
         const renderId = idRef.current;
-        enqueueMermaid((mermaid) => {
+        enqueueMermaid(async (mermaid) => {
+            if (cancelled) return null;
             // Re-apply theme serialized in the queue before rendering so
             // concurrent blocks or exports cannot race global mermaid.initialize.
-            mermaid.initialize({
-                startOnLoad: false,
-                securityLevel: "strict",
-                theme: mermaidTheme,
-                fontFamily: "var(--font-body)",
-                // Explicit: renderPlainSvg flips these off for exports.
-                htmlLabels: true,
-                flowchart: { htmlLabels: true },
-            });
+            ensureMermaidConfig(mermaid, mermaidTheme, true);
             return mermaid.render(renderId, source);
         })
             .then((result) => {
-                if (cancelled) return;
-                // Second sanitize pass (MMV-08): mermaid's strict mode is the
-                // primary defense; this keeps a future strict-mode escape from
-                // reaching the DOM, the PNG/SVG exports, or the cache.
-                const svg = sanitizeDiagramSvg(result.svg);
-                svgCache.set(cacheKey, { svg, id: renderId });
+                if (cancelled || !result) return;
+                // Second sanitize pass (MMV-08) + consent gate (MMV-09) cached
+                // once per (theme, remoteAllowed, source) so hits skip DOMPurify.
+                const gated = sanitizeDiagramSvg(result.svg, { allowRemoteImages: remoteAllowed });
+                svgCache.set(cacheKey, { svg: gated, id: renderId });
                 if (svgCache.size > SVG_CACHE_CAP) {
                     const oldest = svgCache.keys().next().value;
                     if (oldest !== undefined) svgCache.delete(oldest);
                 }
-                setSvg(gateForDisplay(svg));
+                setSvg(gated);
             })
             .catch((err: unknown) => {
                 removeRenderLeftovers(renderId);
@@ -426,7 +534,7 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
                 setError(msg);
             });
         return () => { cancelled = true; };
-    }, [code, theme, remoteAllowed]);
+    }, [cacheKey, mermaidTheme, source, remoteAllowed, inView]);
 
     // Fullscreen lifecycle: Escape exits, focus moves to the close button and
     // back to the trigger on close.
@@ -459,7 +567,12 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
 
     if (!svg) {
         return (
-            <div className="my-4 p-4 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-secondary)] animate-pulse text-xs text-[var(--text-muted)] text-center">
+            <div
+                ref={placeholderRef}
+                data-source-line={sourceLine != null ? String(sourceLine) : undefined}
+                data-source-end-line={sourceEndLine != null ? String(sourceEndLine) : undefined}
+                className="my-4 p-4 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-secondary)] animate-pulse text-xs text-[var(--text-muted)] text-center"
+            >
                 {t("mermaid.rendering")}
             </div>
         );
@@ -473,7 +586,7 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
                 data-source-line={sourceLine != null ? String(sourceLine) : undefined}
                 data-source-end-line={sourceEndLine != null ? String(sourceEndLine) : undefined}
             >
-                <MermaidView svg={svg} source={code} onFullscreen={() => setFullscreen(true)} getExportSvg={() => renderPlainSvg(code, theme)} />
+                <MermaidView svg={svg} source={code} onFullscreen={openFullscreen} getExportSvg={getExportSvg} />
             </div>
             {fullscreen &&
                 createPortal(
@@ -501,7 +614,7 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
                             <div className="w-full h-full p-2">
                                 {/* Same SVG, re-keyed: two copies with one id
                                     would share markers/styles. MMV-06. */}
-                                <MermaidView svg={rekeySvg(svg, idRef.current, `${idRef.current}fs`)} getExportSvg={() => renderPlainSvg(code, theme)} contain />
+                                <MermaidView svg={rekeySvg(svg, idRef.current, `${idRef.current}fs`)} getExportSvg={getExportSvg} contain />
                             </div>
                         </div>
                     </div>,

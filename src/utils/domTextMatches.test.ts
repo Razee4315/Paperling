@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { collectDomMatches } from "./domTextMatches";
+import { collectDomMatches, collectStaticDomMatches } from "./domTextMatches";
 
 const root = (html: string): HTMLElement => {
     const el = document.createElement("div");
@@ -58,5 +58,35 @@ describe("collectDomMatches", () => {
         // A review line split at a change boundary: two text nodes, one hit each.
         const el = root('<div class="cm-deletedLine"><del>buy <span>milk</span> and milk</del></div>');
         expect(collectDomMatches(el, "milk", false)).toHaveLength(2);
+    });
+
+    it("prunes multiple comma-joined skip selectors and ancestors of root", () => {
+        const el = root(
+            '<div role="toolbar"><span>target</span></div>' +
+            '<span class="katex-mathml"><math><mi>target</mi></math></span>' +
+            '<button><b>target</b></button>' +
+            '<p>keep target here</p>',
+        );
+        const skip = ["button", "[role='toolbar']", ".katex-mathml"];
+        const matches = collectDomMatches(el, "target", false, skip);
+        expect(matches).toHaveLength(1);
+        expect(matches[0].startContainer.parentElement?.tagName).toBe("P");
+
+        // When root itself sits inside a skipped subtree, return no matches.
+        const inner = el.querySelector<HTMLElement>("[role='toolbar'] span")!;
+        expect(collectDomMatches(inner, "target", false, skip)).toEqual([]);
+    });
+
+    it("collectStaticDomMatches returns StaticRange instances with identical offsets", () => {
+        const el = root("<p>alpha beta alpha</p><button>alpha</button>");
+        const live = collectDomMatches(el, "alpha", false, ["button"]);
+        const stat = collectStaticDomMatches(el, "alpha", false, ["button"]);
+        expect(stat).toHaveLength(live.length);
+        for (let i = 0; i < live.length; i++) {
+            expect(stat[i].startContainer).toBe(live[i].startContainer);
+            expect(stat[i].startOffset).toBe(live[i].startOffset);
+            expect(stat[i].endContainer).toBe(live[i].endContainer);
+            expect(stat[i].endOffset).toBe(live[i].endOffset);
+        }
     });
 });

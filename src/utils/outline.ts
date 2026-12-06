@@ -49,7 +49,7 @@ const isParagraphLine = (line: string) =>
 const clean = (raw: string) => stripInlineMarkdown(raw.replace(CUSTOM_ID, "")).trim();
 
 export function extractHeadings(content: string): OutlineHeading[] {
-    const lines = content.replace(/\r\n?/g, "\n").split("\n");
+    const lines = (content.includes("\r") ? content.replace(/\r\n?/g, "\n") : content).split("\n");
     const out: OutlineHeading[] = [];
     let i = 0;
     if (lines[0]?.trim() === "---") {
@@ -57,39 +57,55 @@ export function extractHeadings(content: string): OutlineHeading[] {
         if (end > 0) i = end + 1;
     }
     let fence: { char: string; len: number } | null = null;
-    let paraStart = -1; // first line of the paragraph above, for setext
+    // Earliest line that may belong to a setext paragraph above the current
+    // line; updated after frontmatter, fences, ATX and setext headings so
+    // isParagraphLine only runs backwards when a rare SETEXT_UNDERLINE appears.
+    let blockFloor = i;
     for (; i < lines.length; i++) {
         const line = lines[i];
+        let first = 0;
+        while (first < 3 && line.charCodeAt(first) === 32) first++;
+        const ch = line.charCodeAt(first);
         if (fence) {
-            const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
-            if (close && close[1][0] === fence.char && close[1].length >= fence.len) fence = null;
+            if (ch === 96 || ch === 126) {
+                const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+                if (close && close[1][0] === fence.char && close[1].length >= fence.len) {
+                    fence = null;
+                    blockFloor = i + 1;
+                }
+            }
             continue;
         }
-        const open = line.match(FENCE);
-        if (open) {
-            fence = { char: open[1][0], len: open[1].length };
-            paraStart = -1;
-            continue;
+        if (ch === 96 || ch === 126) {
+            const open = line.match(FENCE);
+            if (open) {
+                fence = { char: open[1][0], len: open[1].length };
+                blockFloor = i + 1;
+                continue;
+            }
         }
-        const atx = line.match(ATX);
-        if (atx) {
-            const text = clean(atx[2] ?? "");
-            const customId = atx[2]?.match(CUSTOM_ID)?.[1];
-            if (text) out.push({ text, level: atx[1].length, line: i + 1, ...(customId ? { customId } : {}) });
-            paraStart = -1;
-            continue;
+        if (ch === 35) {
+            const atx = line.match(ATX);
+            if (atx) {
+                const text = clean(atx[2] ?? "");
+                const customId = atx[2]?.match(CUSTOM_ID)?.[1];
+                if (text) out.push({ text, level: atx[1].length, line: i + 1, ...(customId ? { customId } : {}) });
+                blockFloor = i + 1;
+                continue;
+            }
         }
-        const underline = line.match(SETEXT_UNDERLINE);
-        if (underline && paraStart !== -1) {
-            const text = clean(lines.slice(paraStart, i).map((l) => l.trim()).join(" "));
-            if (text) out.push({ text, level: underline[1][0] === "=" ? 1 : 2, line: paraStart + 1 });
-            paraStart = -1;
-            continue;
-        }
-        if (isParagraphLine(line)) {
-            if (paraStart === -1) paraStart = i;
-        } else {
-            paraStart = -1;
+        if (ch === 61 || ch === 45) {
+            const underline = line.match(SETEXT_UNDERLINE);
+            if (underline) {
+                let start = i;
+                while (start > blockFloor && isParagraphLine(lines[start - 1])) start--;
+                if (start < i) {
+                    const text = clean(lines.slice(start, i).map((l) => l.trim()).join(" "));
+                    if (text) out.push({ text, level: underline[1][0] === "=" ? 1 : 2, line: start + 1 });
+                }
+                blockFloor = i + 1;
+                continue;
+            }
         }
     }
     return out;

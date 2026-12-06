@@ -23,8 +23,10 @@ export interface DocumentStats {
     readingTimeMin: number;
 }
 
-const stripFrontmatter = (s: string): string => s.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
-const stripInlineCode = (s: string): string => s.replace(/`[^`\n]*`/g, "");
+const stripFrontmatter = (s: string): string =>
+    s.startsWith("---") ? s.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "") : s;
+const stripInlineCode = (s: string): string =>
+    s.includes("`") ? s.replace(/`[^`\n]*`/g, "") : s;
 
 /**
  * Remove fenced code blocks line-by-line. Handles both ``` and ~~~ fences and
@@ -33,6 +35,7 @@ const stripInlineCode = (s: string): string => s.replace(/`[^`\n]*`/g, "");
  * fenced blocks encountered (an unclosed trailing fence still counts as one).
  */
 function stripFencedCode(s: string): { text: string; blocks: number } {
+    if (!s.includes("```") && !s.includes("~~~")) return { text: s, blocks: 0 };
     const lines = s.split("\n");
     const out: string[] = [];
     let fence: string | null = null;
@@ -56,22 +59,76 @@ function stripFencedCode(s: string): { text: string; blocks: number } {
 
 // CJK ideographs + kana: these scripts don't use spaces, so each character
 // counts as one word (the convention used by Word, Pages, and iA Writer).
-const CJK_RE = /[⺀-⻿぀-ヿ㇀-㇯㐀-䶿一-鿿豈-﫿]/g;
+// Matches [⺀-⻿぀-ヿ㇀-㇯㐀-䶿一-鿿豈-﫿].
+function isCjkCode(code: number): boolean {
+    return (
+        (code >= 0x4E00 && code <= 0x9FFF) ||
+        (code >= 0x3400 && code <= 0x4DBF) ||
+        (code >= 0x3040 && code <= 0x30FF) ||
+        (code >= 0x2E80 && code <= 0x2EFF) ||
+        (code >= 0x31C0 && code <= 0x31EF) ||
+        (code >= 0xF900 && code <= 0xFAFF)
+    );
+}
+
+const UNICODE_WORD_CHAR = /[\p{L}\p{N}]/u;
+const NON_ASCII_SPACE = /\s/;
+
+function isAsciiSpace(code: number): boolean {
+    return code === 32 || (code >= 9 && code <= 13);
+}
 
 /**
  * Count words in already-stripped prose. A token only counts when it contains
  * at least one letter or digit — so leftover markdown syntax tokens (`#`,
  * `-`, `|`, `---`, `**`) never inflate the count, while `**bold**` attached
  * to a word still counts as one word. CJK characters count individually.
+ *
+ * Single-pass zero-array scanner: avoids allocating intermediate CJK match
+ * arrays, replaced strings, and split-token arrays on large documents.
  */
 export function countWords(prose: string): number {
-    if (!prose) return 0;
-    const cjk = prose.match(CJK_RE);
-    const nonCjk = cjk ? prose.replace(CJK_RE, " ") : prose;
-    let words = cjk ? cjk.length : 0;
-    for (const token of nonCjk.split(/\s+/)) {
-        if (token && /[\p{L}\p{N}]/u.test(token)) words++;
+    const len = prose.length;
+    if (len === 0) return 0;
+    let words = 0;
+    let tokenHasWordChar = false;
+    for (let i = 0; i < len; i++) {
+        const code = prose.charCodeAt(i);
+        if (code < 128) {
+            if (isAsciiSpace(code)) {
+                if (tokenHasWordChar) {
+                    words++;
+                    tokenHasWordChar = false;
+                }
+            } else if (
+                !tokenHasWordChar &&
+                ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57))
+            ) {
+                tokenHasWordChar = true;
+            }
+            continue;
+        }
+        if (isCjkCode(code)) {
+            if (tokenHasWordChar) {
+                words++;
+                tokenHasWordChar = false;
+            }
+            words++;
+            continue;
+        }
+        const ch = (code >= 0xD800 && code <= 0xDBFF && i + 1 < len)
+            ? prose.slice(i, ++i + 1)
+            : prose[i];
+        if (NON_ASCII_SPACE.test(ch)) {
+            if (tokenHasWordChar) {
+                words++;
+                tokenHasWordChar = false;
+            }
+        } else if (!tokenHasWordChar && UNICODE_WORD_CHAR.test(ch)) {
+            tokenHasWordChar = true;
+        }
     }
+    if (tokenHasWordChar) words++;
     return words;
 }
 
@@ -92,9 +149,36 @@ const ABBREV_RE = /\b(?:e\.g|i\.e|etc|vs|cf|Mr|Mrs|Ms|Dr|Prof|St|No|Fig|approx)\
 
 /** Sentence terminators followed by whitespace/EOL — skips decimals like 3.14. */
 const SENTENCE_END_RE = /[.!?]+(?=\s|$)/g;
+const PARAGRAPH_GAP_RE = /\n\s*\n+/g;
+const HEADING_RE = /^#{1,6}\s+\S/gm;
+const INLINE_LINK_RE = /(?<!\!)\[[^\]\n]*\]\([^)\n]+\)/g;
+const REF_LINK_RE = /(?<!\!)\[[^\]\n]+\]\[[^\]\n]*\]/g;
+const AUTO_LINK_RE = /<https?:\/\/[^>\s]+>/g;
+const WIKI_LINK_RE = /\[\[[^\]\n]+\]\]/g;
+const IMAGE_RE = /!\[[^\]\n]*\]\([^)\n]+\)/g;
+
+function countRegexMatches(text: string, re: RegExp): number {
+    re.lastIndex = 0;
+    let count = 0;
+    while (re.exec(text) !== null) count++;
+    return count;
+}
 
 export function computeStats(source: string): DocumentStats {
-    const lines = source.length === 0 ? 0 : source.split("\n").length;
+    let lines = source.length === 0 ? 0 : 1;
+    let charsNoSpaces = 0;
+    for (let i = 0; i < source.length; i++) {
+        const code = source.charCodeAt(i);
+        if (code === 10) {
+            lines++;
+            continue;
+        }
+        if (code < 128) {
+            if (!isAsciiSpace(code)) charsNoSpaces++;
+        } else if (!NON_ASCII_SPACE.test(source[i])) {
+            charsNoSpaces++;
+        }
+    }
 
     const body = stripFrontmatter(source);
     const { text: noFences, blocks: codeBlocks } = stripFencedCode(body);
@@ -105,28 +189,28 @@ export function computeStats(source: string): DocumentStats {
 
     let sentences = 0;
     if (trimmed.length > 0) {
-        const ends = trimmed.match(SENTENCE_END_RE);
-        const abbrevs = trimmed.match(ABBREV_RE);
-        sentences = Math.max((ends ? ends.length : 0) - (abbrevs ? abbrevs.length : 0), 0);
+        const ends = countRegexMatches(trimmed, SENTENCE_END_RE);
+        const abbrevs = countRegexMatches(trimmed, ABBREV_RE);
+        sentences = Math.max(ends - abbrevs, 0);
         if (sentences === 0) sentences = 1;
     }
 
     const paragraphs = trimmed.length === 0
         ? 0
-        : trimmed.split(/\n\s*\n+/).filter((p) => p.trim().length > 0).length;
+        : 1 + countRegexMatches(trimmed, PARAGRAPH_GAP_RE);
 
-    const headings = (body.match(/^#{1,6}\s+\S/gm) || []).length;
+    const headings = countRegexMatches(body, HEADING_RE);
     // Links: inline [t](u), reference [t][ref], autolink <http://…>, wikilink [[t]].
-    const inlineLinks = (body.match(/(?<!\!)\[[^\]\n]*\]\([^)\n]+\)/g) || []).length;
-    const refLinks = (body.match(/(?<!\!)\[[^\]\n]+\]\[[^\]\n]*\]/g) || []).length;
-    const autoLinks = (body.match(/<https?:\/\/[^>\s]+>/g) || []).length;
-    const wikiLinks = (body.match(/\[\[[^\]\n]+\]\]/g) || []).length;
+    const inlineLinks = countRegexMatches(body, INLINE_LINK_RE);
+    const refLinks = countRegexMatches(body, REF_LINK_RE);
+    const autoLinks = countRegexMatches(body, AUTO_LINK_RE);
+    const wikiLinks = countRegexMatches(body, WIKI_LINK_RE);
     const links = inlineLinks + refLinks + autoLinks + wikiLinks;
-    const images = (body.match(/!\[[^\]\n]*\]\([^)\n]+\)/g) || []).length;
+    const images = countRegexMatches(body, IMAGE_RE);
 
     return {
         chars: source.length,
-        charsNoSpaces: source.replace(/\s/g, "").length,
+        charsNoSpaces,
         words,
         sentences,
         paragraphs,

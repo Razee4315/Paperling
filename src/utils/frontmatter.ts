@@ -23,6 +23,22 @@ export interface FrontmatterResult {
 }
 
 const FM_REGEX = /^---\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)(?:\r?\n|$)/;
+// Upper bound on how far to scan for a closing frontmatter fence so a large
+// document beginning with a horizontal rule `---` never scans megabytes.
+const MAX_FRONTMATTER_SCAN = 65_536;
+
+function matchFrontmatter(source: string): RegExpMatchArray | null {
+    if (!source.startsWith("---")) return null;
+    const c3 = source.charCodeAt(3);
+    if (c3 !== 10 && !(c3 === 13 && source.charCodeAt(4) === 10)) return null;
+    const truncated = source.length > MAX_FRONTMATTER_SCAN;
+    const head = truncated ? source.slice(0, MAX_FRONTMATTER_SCAN) : source;
+    const match = head.match(FM_REGEX);
+    if (!match || (truncated && match[0].length === head.length && !match[0].endsWith("\n"))) {
+        return null;
+    }
+    return match;
+}
 
 const stripQuotes = (s: string): string => {
     const t = s.trim();
@@ -87,7 +103,7 @@ function looksLikeYamlFrontmatter(yaml: string): boolean {
 }
 
 export function parseFrontmatter(source: string): FrontmatterResult {
-    const match = source.match(FM_REGEX);
+    const match = matchFrontmatter(source);
     if (!match || !looksLikeYamlFrontmatter(match[1])) {
         return { body: source, data: {}, hasFrontmatter: false };
     }
@@ -208,7 +224,7 @@ const formatValue = (v: FrontmatterValue): string => {
  * block. Falls back to appending cleanly or serializing if absent.
  */
 export function updateFrontmatterKey(source: string, key: string, value: FrontmatterValue): string {
-    const match = source.match(FM_REGEX);
+    const match = matchFrontmatter(source);
     if (!match) return serializeFrontmatter({ [key]: value }, source);
     const eol = source.includes("\r\n") ? "\r\n" : "\n";
     const fullHeader = match[0];

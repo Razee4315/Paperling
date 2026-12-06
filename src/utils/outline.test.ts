@@ -32,4 +32,28 @@ describe("extractHeadings (TOC-03)", () => {
     it("ignores empty ATX headings", () => {
         expect(extractHeadings("#\n\n## \n\n## ok")).toEqual([{ text: "ok", level: 2, line: 5 }]);
     });
+
+    it("matches CRLF and LF identically and keeps backwards setext scan bounded by fences and blocks", () => {
+        const lf = [
+            "   # Indented Three",
+            "    # Indented Four Code",
+            "```",
+            "fenced text",
+            "```",
+            "---",
+            "> quote",
+            "---",
+            "Real Setext",
+            "second line",
+            "---",
+            "---",
+        ].join("\n");
+        const crlf = lf.replace(/\n/g, "\r\n");
+        const expected = [
+            { text: "Indented Three", level: 1, line: 1 },
+            { text: "Real Setext second line", level: 2, line: 9 },
+        ];
+        expect(extractHeadings(lf)).toEqual(expected);
+        expect(extractHeadings(crlf)).toEqual(expected);
+    });
 });

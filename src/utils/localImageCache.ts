@@ -27,6 +27,16 @@ export interface LocalImageCacheDeps {
     createUrl: (blob: Blob) => string;
     revokeUrl: (url: string) => void;
     cap?: number;
+    /** Skip re-stat'ing a cached entry within this window (ms). Default 0
+     *  re-stats every lookup; MarkdownPreview passes 2000ms to avoid IPC storms
+     *  on rapid focus/scroll bursts. PERF-B3. */
+    statTtlMs?: number;
+    /** Prefer evicting entries with refCount === 0 before actively displayed
+     *  images. Opt-in so existing eviction tests keep deterministic FIFO/LRU
+     *  behavior; enabled by MarkdownPreview. PERF-B3. */
+    preferEvictUnretained?: boolean;
+    /** Clock source (injectable for tests). */
+    now?: () => number;
 }
 
 /** Join a document folder and a validated relative path for a stat call. */
@@ -40,8 +50,17 @@ export interface LocalImageCache {
     release: (url: string) => void;
 }
 
-export function createLocalImageCache({ stat, read, createUrl, revokeUrl, cap = 100 }: LocalImageCacheDeps): LocalImageCache {
-    const entries = new Map<string, { url: string; mtime: number | null }>();
+export function createLocalImageCache({
+    stat,
+    read,
+    createUrl,
+    revokeUrl,
+    cap = 100,
+    statTtlMs = 0,
+    preferEvictUnretained = false,
+    now = Date.now,
+}: LocalImageCacheDeps): LocalImageCache {
+    const entries = new Map<string, { url: string; mtime: number | null; checkedAt: number }>();
     const inFlight = new Map<string, Promise<string>>();
     const refCounts = new Map<string, number>();
     const pendingRevoke = new Set<string>();
@@ -55,10 +74,37 @@ export function createLocalImageCache({ stat, read, createUrl, revokeUrl, cap = 
         }
     }
 
+    function evictOne(excludeKey: string) {
+        if (preferEvictUnretained) {
+            for (const [candidateKey, candidate] of entries) {
+                if (candidateKey === excludeKey) continue;
+                if ((refCounts.get(candidate.url) ?? 0) === 0) {
+                    retireUrl(candidate.url);
+                    entries.delete(candidateKey);
+                    return;
+                }
+            }
+        }
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey !== undefined) {
+            retireUrl(entries.get(oldestKey)!.url);
+            entries.delete(oldestKey);
+        }
+    }
+
     const getLocalImageUrl = function getLocalImageUrl(baseDir: string, relPath: string, mimeType: string): Promise<string> {
         const key = `${baseDir}\u0000${relPath}`;
         const running = inFlight.get(key);
         if (running) return running;
+        if (statTtlMs > 0) {
+            const hit = entries.get(key);
+            if (hit !== undefined && now() - hit.checkedAt < statTtlMs) {
+                // Touch LRU order without hitting IPC stat.
+                entries.delete(key);
+                entries.set(key, hit);
+                return Promise.resolve(hit.url);
+            }
+        }
         const lookup = lookUp(key, baseDir, relPath, mimeType).finally(() => inFlight.delete(key));
         inFlight.set(key, lookup);
         return lookup;
@@ -84,12 +130,14 @@ export function createLocalImageCache({ stat, read, createUrl, revokeUrl, cap = 
 
     async function lookUp(key: string, baseDir: string, relPath: string, mimeType: string): Promise<string> {
         const mtime = await stat(joinImagePath(baseDir, relPath));
+        const checkedAt = now();
         const hit = entries.get(key);
         if (hit !== undefined) {
             entries.delete(key);
             // Unknown mtime (stat failed) keeps the cached copy rather than
             // re-reading on every render; the read below surfaces real errors.
             if (mtime === null || hit.mtime === mtime) {
+                hit.checkedAt = checkedAt;
                 entries.set(key, hit);
                 return hit.url;
             }
@@ -97,13 +145,9 @@ export function createLocalImageCache({ stat, read, createUrl, revokeUrl, cap = 
         }
         const buf = await read(baseDir, relPath);
         const url = createUrl(new Blob([buf], { type: mimeType }));
-        entries.set(key, { url, mtime });
+        entries.set(key, { url, mtime, checkedAt });
         if (entries.size > cap) {
-            const oldestKey = entries.keys().next().value;
-            if (oldestKey !== undefined) {
-                retireUrl(entries.get(oldestKey)!.url);
-                entries.delete(oldestKey);
-            }
+            evictOne(key);
         }
         return url;
     }

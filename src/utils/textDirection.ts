@@ -40,7 +40,17 @@ const LETTER = /\p{L}/u;
  * Unicode bidi algorithm, which is what `dir="auto"` does in browsers.
  */
 export function firstStrongDirection(text: string): "ltr" | "rtl" | null {
-    for (const ch of text) {
+    const len = text.length;
+    for (let i = 0; i < len; i++) {
+        const code = text.charCodeAt(i);
+        // Fast path for ASCII: letters are strong LTR; digits/punctuation/space are neutral.
+        if (code < 128) {
+            if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) return "ltr";
+            continue;
+        }
+        const ch = (code >= 0xD800 && code <= 0xDBFF && i + 1 < len)
+            ? text.slice(i, ++i + 1)
+            : text[i];
         if (RTL_CHAR.test(ch)) return "rtl";
         if (LETTER.test(ch)) return "ltr";
     }

@@ -86,4 +86,36 @@ describe("createLocalImageCache", () => {
         get.release(urlA);
         expect(deps.revokeUrl).toHaveBeenCalledWith(urlA);
     });
+
+    it("skips re-stat within statTtlMs and prefers evicting unretained entries when enabled (PERF-B3)", async () => {
+        let clock = 1000;
+        let n = 0;
+        const deps = {
+            stat: vi.fn(async () => 100),
+            read: vi.fn(async () => new ArrayBuffer(4)),
+            createUrl: vi.fn(() => `blob:${++n}`),
+            revokeUrl: vi.fn(),
+        };
+        const get = createLocalImageCache({
+            ...deps,
+            cap: 2,
+            statTtlMs: 2000,
+            preferEvictUnretained: true,
+            now: () => clock,
+        });
+        const urlA = await get("/d", "a.png", "image/png");
+        get.retain(urlA);
+        clock += 500; // within 2000ms TTL -> no second stat
+        expect(await get("/d", "a.png", "image/png")).toBe(urlA);
+        expect(deps.stat).toHaveBeenCalledTimes(1);
+
+        clock += 2000; // past TTL -> re-stats once
+        expect(await get("/d", "a.png", "image/png")).toBe(urlA);
+        expect(deps.stat).toHaveBeenCalledTimes(2);
+
+        const urlB = await get("/d", "b.png", "image/png"); // unretained
+        await get("/d", "c.png", "image/png"); // should evict unretained b.png instead of retained a.png
+        expect(deps.revokeUrl).toHaveBeenCalledWith(urlB);
+        expect(deps.revokeUrl).not.toHaveBeenCalledWith(urlA);
+    });
 });

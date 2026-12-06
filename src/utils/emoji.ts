@@ -10,15 +10,19 @@
  * that. Replacing earlier would turn the id into `#launch` and break them.
  */
 
-import { rankFileNames } from "./wikilinkComplete";
-
 export type EmojiNames = Readonly<Record<string, string>>;
 
+/** Synchronously readable once loadEmojiNames() has resolved (PERF-C2). */
+export let emojiNamesCache: EmojiNames | null = null;
 let namesPromise: Promise<EmojiNames> | null = null;
 
 export const loadEmojiNames = (): Promise<EmojiNames> => {
+    if (emojiNamesCache) return Promise.resolve(emojiNamesCache);
     if (!namesPromise) {
-        namesPromise = import("gemoji").then((m) => m.nameToEmoji).catch((err) => {
+        namesPromise = import("gemoji").then((m) => {
+            emojiNamesCache = m.nameToEmoji;
+            return m.nameToEmoji;
+        }).catch((err) => {
             namesPromise = null; // a failed chunk load may succeed next time
             throw err;
         });
@@ -68,6 +72,28 @@ export function matchEmojiPrefix(textBefore: string): { from: number; query: str
     return m ? { from: m.index + m[1].length, query: m[2].toLowerCase() } : null;
 }
 
+const emojiCollator = new Intl.Collator();
+const cachedEmojiKeys = new WeakMap<EmojiNames, readonly string[]>();
+
+function getEmojiKeys(names: EmojiNames): readonly string[] {
+    let keys = cachedEmojiKeys.get(names);
+    if (!keys) {
+        keys = Object.keys(names);
+        cachedEmojiKeys.set(names, keys);
+    }
+    return keys;
+}
+
 export function rankEmoji(names: EmojiNames, query: string, limit = 30): { name: string; emoji: string }[] {
-    return rankFileNames(Object.keys(names), query, limit).map((name) => ({ name, emoji: names[name] }));
+    const q = query.toLowerCase();
+    const scored: { name: string; rank: number; idx: number; len: number }[] = [];
+    for (const name of getEmojiKeys(names)) {
+        const idx = name.toLowerCase().indexOf(q);
+        if (q && idx === -1) continue;
+        scored.push({ name, rank: q === "" || idx === 0 ? 0 : 1, idx: idx < 0 ? 0 : idx, len: name.length });
+    }
+    scored.sort(
+        (a, b) => a.rank - b.rank || a.idx - b.idx || a.len - b.len || emojiCollator.compare(a.name, b.name),
+    );
+    return scored.slice(0, limit).map((s) => ({ name: s.name, emoji: names[s.name] }));
 }

@@ -1,12 +1,21 @@
 import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState, useTransition, memo, createContext, useContext } from "react";
 import { flushSync } from "react-dom";
-import Markdown, { defaultUrlTransform, type ExtraProps } from "react-markdown";
+import { Fragment, jsx, jsxs } from "react/jsx-runtime";
+import { defaultUrlTransform, type ExtraProps } from "react-markdown";
+import { unified } from "unified";
+import remarkParse from "remark-parse";
+import remarkRehype from "remark-rehype";
+import { VFile } from "vfile";
+import { visit } from "unist-util-visit";
+import { toJsxRuntime } from "hast-util-to-jsx-runtime";
+import { toText } from "hast-util-to-text";
+import { urlAttributes } from "html-url-attributes";
+import { common, createLowlight } from "lowlight";
 import remarkGfm from "remark-gfm";
 import remarkFlexibleMarkers from "remark-flexible-markers";
 import remarkSupersub from "../utils/remarkSupersub";
 import { remarkDefinitionList, defListHastHandlers } from "remark-definition-list";
 import remarkCustomHeadingId from "../utils/remarkCustomHeadingId";
-import rehypeHighlight from "rehype-highlight";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import { rehypeBlockDirection, type TextDirection } from "../utils/textDirection";
@@ -20,11 +29,11 @@ import { lineToOffset, offsetToLine, type AnchorList, type Scroller } from "../u
 import { MermaidBlock, isMermaidLanguage } from "./MermaidBlock";
 import { wikilinkLabel } from "../utils/wikilinkAnchor";
 import remarkNoteSyntax, { stripNoteComments } from "../utils/remarkNoteSyntax";
-import { splitMarkdownBlocks } from "../utils/markdownBlocks";
+import { splitMarkdownBlocks, type MarkdownBlock as MarkdownChunk } from "../utils/markdownBlocks";
 import { isUnsafeRelativePath } from "../utils/documentPaths";
 import { slugify } from "../utils/outline";
 import { isTocMarker, tocMarkdown } from "../utils/tableOfContents";
-import { hasEmojiShortcode, loadEmojiNames, rehypeEmoji, type EmojiNames } from "../utils/emoji";
+import { emojiNamesCache, hasEmojiShortcode, loadEmojiNames, rehypeEmoji, type EmojiNames } from "../utils/emoji";
 import { getRemoteImages, getReaderEditing } from "../utils/persistence";
 import { useReaderEditor } from "../hooks/useReaderEditor";
 import { matchesBinding } from "../config/keybindings";
@@ -47,14 +56,93 @@ function OrderedList({ node, children, style, ...props }: React.ComponentProps<"
 // block: RENDERING still requires math delimiters ($...$ or $$...$$), because
 // nothing converts a bare \ce{} into a math node (#111).
 const MATH_DETECTION_REGEX = /(\$\$[\s\S]+?\$\$)|(^ {0,3}(?:`{3,}|~{3,})[ \t]*math\b)|((?:^|[^\d$])\$(?:[^\s$]|[^\s$][^\n$]*?[^\s$])\$(?!\d))|(\\ce\{)|(\\pu\{)/m;
-const hasMath = (s: string): boolean => MATH_DETECTION_REGEX.test(s);
+const hasMath = (s: string): boolean => {
+    // PERF-B5: fast-exit before running the multiline regex on prose-only docs.
+    if (!s.includes("$") && !s.includes("\\ce{") && !s.includes("\\pu{") && !s.includes("math")) {
+        return false;
+    }
+    return MATH_DETECTION_REGEX.test(s);
+};
 
-// rehype-highlight config. `detect: false` is the library default — pinned here
-// explicitly so a future default change can't silently turn full-language
-// auto-detection back on. Only fenced blocks with an explicit language are
-// highlighted; untagged blocks render plain. Unknown language tags are ignored
-// gracefully by the plugin (no throw). PREVIEW-02.
-const HIGHLIGHT_OPTIONS = { detect: false } as const;
+// PERF-B5: zero-allocation newline counter replacing `s.split("\n").length`.
+function countNewlines(s: string): number {
+    let n = 0;
+    let idx = s.indexOf("\n");
+    while (idx !== -1) {
+        n++;
+        idx = s.indexOf("\n", idx + 1);
+    }
+    return n;
+}
+
+// PERF-A1: singleton lazy lowlight highlighter replacing per-block
+// `rehypeHighlight({ detect: false })`. Initializes ONE `createLowlight(common)`
+// instance on the first language-tagged `<pre><code>` element instead of
+// rebuilding ~37 highlight.js grammars 100-400x per document. Preserves
+// `detect: false`, `hljs` class on `<code>`, and graceful unknown-language
+// fallback (PREVIEW-02).
+let lowlightSingleton: ReturnType<typeof createLowlight> | null = null;
+const getLowlight = () => (lowlightSingleton ??= createLowlight(common));
+
+function extractCodeLanguage(className: unknown): false | string | undefined {
+    if (!Array.isArray(className)) return undefined;
+    let lang: string | undefined;
+    for (let i = 0; i < className.length; i++) {
+        const value = String(className[i]);
+        if (value === "no-highlight" || value === "nohighlight") return false;
+        if (!lang && value.startsWith("lang-")) lang = value.slice(5);
+        else if (!lang && value.startsWith("language-")) lang = value.slice(9);
+    }
+    return lang;
+}
+
+interface HastElementLike {
+    type: string;
+    tagName?: string;
+    value?: string;
+    properties?: Record<string, unknown>;
+    children?: HastElementLike[];
+}
+
+function rehypeLazyHighlight() {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return (tree: any) => {
+        visit(tree, "element", (node: HastElementLike, _index, parent: HastElementLike | undefined) => {
+            if (
+                node.tagName !== "code" ||
+                !parent ||
+                parent.type !== "element" ||
+                parent.tagName !== "pre"
+            ) {
+                return;
+            }
+            const lang = extractCodeLanguage(node.properties?.className);
+            if (!lang) return; // detect: false — leave untagged / no-highlight blocks plain
+            node.properties = node.properties || {};
+            const classNames: unknown[] = Array.isArray(node.properties.className)
+                ? node.properties.className
+                : (node.properties.className = []);
+            if (!classNames.includes("hljs")) {
+                classNames.unshift("hljs");
+            }
+            // Mermaid blocks are intercepted by CodeBlock -> MermaidBlock;
+            // don't wake lowlight for mermaid-only notes.
+            if (lang === "mermaid") return;
+            const lowlight = getLowlight();
+            if (!lowlight.registered(lang)) return;
+            try {
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                const text = toText(node as any, { whitespace: "pre" });
+                const result = lowlight.highlight(lang, text);
+                if (result.children.length > 0) {
+                    node.children = result.children as unknown as HastElementLike[];
+                }
+            } catch {
+                // Unknown language or grammar error — leave plain text untouched.
+            }
+        });
+    };
+}
 
 // GFM's strikethrough tokenizer claims single tildes by default (micromark's
 // `singleTilde` defaults to true), which would consume `~sub~` at PARSE time —
@@ -185,6 +273,9 @@ function rehypeHeadingIds() {
     };
 }
 
+const HEADING_ID_SELECTOR =
+    "h1[data-heading-id],h2[data-heading-id],h3[data-heading-id],h4[data-heading-id],h5[data-heading-id],h6[data-heading-id]";
+
 /**
  * Make heading ids unique across the whole rendered document, in order: the
  * first "## Setup" keeps #setup, the next becomes #setup-1, and so on (custom
@@ -193,7 +284,7 @@ function rehypeHeadingIds() {
  */
 function dedupeHeadingIds(root: HTMLElement) {
     const seen = new Map<string, number>();
-    for (const h of root.querySelectorAll<HTMLElement>("[data-heading-id]")) {
+    for (const h of root.querySelectorAll<HTMLElement>(HEADING_ID_SELECTOR)) {
         const base = h.getAttribute("data-heading-id") || "section";
         const count = seen.get(base) ?? 0;
         seen.set(base, count + 1);
@@ -212,24 +303,6 @@ export function sourceLineOf(el: Element): number {
     // for every table and code block. SYNC-02.
     const offset = Number(el.closest("[data-line-offset]")?.getAttribute("data-line-offset")) || 0;
     return rel + offset;
-}
-
-// Nearest source line at the top of the scroll container, via the data-source-line
-// anchors above. Binary search over the blocks (rect.top is monotonic in document
-// order) so it's O(log n) getBoundingClientRect calls per scroll frame. PREVIEW-05.
-function topSourceLine(container: HTMLElement): number | null {
-    const blocks = container.querySelectorAll<HTMLElement>("[data-source-line]");
-    if (blocks.length === 0) return null;
-    // Sample a little below the top edge so a block scrolled to the very top
-    // (e.g. via a TOC click that lands it there) is reliably counted as current.
-    const top = container.getBoundingClientRect().top + 14;
-    let lo = 0, hi = blocks.length - 1, ans = 0;
-    while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (blocks[mid].getBoundingClientRect().top <= top) { ans = mid; lo = mid + 1; }
-        else hi = mid - 1;
-    }
-    return sourceLineOf(blocks[ans]);
 }
 
 // .preview-column's px-8, both sides: the margin a wide code block keeps from
@@ -266,9 +339,9 @@ interface MarkdownPreviewProps {
     liveContent?: string;
     allowReaderEditing?: boolean;
     content: string;
-    fileName: string;
-    fileSize: number;
-    onEditClick: () => void;
+    fileName?: string;
+    fileSize?: number;
+    onEditClick?: () => void;
     /** Center the reading column (~800px, Obsidian-style). Default on;
      *  off = the preview fills the window (RLL-01). */
     readableLineLength?: boolean;
@@ -338,6 +411,8 @@ const rewriteWikilinks = (text: string): string =>
     });
 
 export function rewriteWikilinksOutsideCode(body: string): string {
+    // PERF-B5: fast-exit when the document contains no wikilinks at all.
+    if (!body.includes("[[")) return body;
     const out: string[] = [];
     let inFence = false;
     let inBlockMath = false;
@@ -396,6 +471,8 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
 
 // Module-level shared cache for local image blobs, revalidated by mtime so an
 // image rewritten on disk shows its new version. See localImageCache. IMG-04.
+// PERF-B3: 2s stat TTL prevents focus/scroll IPC storms; unretained entries are
+// evicted before actively displayed images.
 const getCachedLocalImageUrl = createLocalImageCache({
     stat: (path) =>
         invoke<{ modified: number } | null>("get_file_info", { path }).then(
@@ -411,7 +488,96 @@ const getCachedLocalImageUrl = createLocalImageCache({
     read: (baseDir, relPath) => invoke<ArrayBuffer>("read_image_file", { baseDir, relPath }),
     createUrl: (blob) => URL.createObjectURL(blob),
     revokeUrl: (url) => URL.revokeObjectURL(url),
+    statTtlMs: 2000,
+    preferEvictUnretained: true,
 });
+
+// PERF-B3: shared IntersectionObserver (`rootMargin: "600px 0px"`) for local
+// image IPC loading and shared window event fan-out so 100 images register 2
+// window listeners total instead of 200.
+const imageVisibilityCallbacks = new Map<Element, () => void>();
+let imageIO: IntersectionObserver | null = null;
+const imageFocusSubscribers = new Set<() => void>();
+const imageRemoteToggleSubscribers = new Set<() => void>();
+const imageForceLoadSubscribers = new Set<() => void>();
+let imageWindowListenersBound = false;
+
+const dispatchImageFocus = () => {
+    for (const cb of imageFocusSubscribers) cb();
+};
+const dispatchImageRemoteToggle = () => {
+    for (const cb of imageRemoteToggleSubscribers) cb();
+};
+const dispatchImageForceLoad = () => {
+    for (const cb of imageForceLoadSubscribers) cb();
+};
+
+function bindImageWindowListeners() {
+    if (imageWindowListenersBound) return;
+    window.addEventListener("focus", dispatchImageFocus);
+    window.addEventListener("paperling:remote-images-toggle", dispatchImageRemoteToggle);
+    window.addEventListener("beforeprint", dispatchImageForceLoad);
+    window.addEventListener("paperling:load-all-images", dispatchImageForceLoad);
+    imageWindowListenersBound = true;
+}
+
+function maybeUnbindImageWindowListeners() {
+    if (
+        imageWindowListenersBound &&
+        imageFocusSubscribers.size === 0 &&
+        imageRemoteToggleSubscribers.size === 0 &&
+        imageForceLoadSubscribers.size === 0
+    ) {
+        window.removeEventListener("focus", dispatchImageFocus);
+        window.removeEventListener("paperling:remote-images-toggle", dispatchImageRemoteToggle);
+        window.removeEventListener("beforeprint", dispatchImageForceLoad);
+        window.removeEventListener("paperling:load-all-images", dispatchImageForceLoad);
+        imageWindowListenersBound = false;
+    }
+}
+
+function subscribeImageWindowEvents(onRemoteToggle: () => void, onFocus: () => void, onForceLoad: () => void): () => void {
+    bindImageWindowListeners();
+    imageRemoteToggleSubscribers.add(onRemoteToggle);
+    imageFocusSubscribers.add(onFocus);
+    imageForceLoadSubscribers.add(onForceLoad);
+    return () => {
+        imageRemoteToggleSubscribers.delete(onRemoteToggle);
+        imageFocusSubscribers.delete(onFocus);
+        imageForceLoadSubscribers.delete(onForceLoad);
+        maybeUnbindImageWindowListeners();
+    };
+}
+
+function observeImageVisibility(el: Element, onVisible: () => void): () => void {
+    if (typeof IntersectionObserver === "undefined") {
+        onVisible();
+        return () => {};
+    }
+    if (!imageIO) {
+        imageIO = new IntersectionObserver(
+            (entries) => {
+                for (const entry of entries) {
+                    if (entry.isIntersecting) {
+                        const cb = imageVisibilityCallbacks.get(entry.target);
+                        if (cb) {
+                            imageVisibilityCallbacks.delete(entry.target);
+                            imageIO?.unobserve(entry.target);
+                            cb();
+                        }
+                    }
+                }
+            },
+            { rootMargin: "600px 0px" },
+        );
+    }
+    imageVisibilityCallbacks.set(el, onVisible);
+    imageIO.observe(el);
+    return () => {
+        imageVisibilityCallbacks.delete(el);
+        imageIO?.unobserve(el);
+    };
+}
 
 /**
  * Turn a markdown-derived URL back into a filesystem path.
@@ -453,23 +619,31 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
     const [error, setError] = useState(false);
     const [remoteEnabled, setRemoteEnabled] = useState(getRemoteImages);
     const [approvedSrc, setApprovedSrc] = useState<string | null>(null);
+    const [inView, setInView] = useState(() => typeof IntersectionObserver === "undefined");
+    const placeholderRef = useRef<HTMLSpanElement>(null);
     const remote = /^https:\/\//i.test(src);
     const blocked = remote && !remoteEnabled && approvedSrc !== src;
 
-    useEffect(() => {
-        const onToggle = () => { setRemoteEnabled(getRemoteImages()); setApprovedSrc(null); };
-        window.addEventListener("paperling:remote-images-toggle", onToggle);
-        return () => window.removeEventListener("paperling:remote-images-toggle", onToggle);
-    }, []);
-
     // Bumped on window focus so local images re-check their file, matching
     // the document's own focus-time external-change check. IMG-04.
+    // Shared window listeners (PERF-B3): N images register 1 set of listeners.
     const [refreshTick, setRefreshTick] = useState(0);
+    useEffect(
+        () =>
+            subscribeImageWindowEvents(
+                () => { setRemoteEnabled(getRemoteImages()); setApprovedSrc(null); },
+                () => setRefreshTick((n) => n + 1),
+                () => setInView(true),
+            ),
+        [],
+    );
+
     useEffect(() => {
-        const onFocus = () => setRefreshTick((n) => n + 1);
-        window.addEventListener("focus", onFocus);
-        return () => window.removeEventListener("focus", onFocus);
-    }, []);
+        if (inView) return;
+        const el = placeholderRef.current;
+        if (!el) return;
+        return observeImageVisibility(el, () => setInView(true));
+    }, [inView, blocked, error, imageSrc]);
 
     // Only a different image (or base folder) clears what is shown; a refresh
     // keeps the current picture up until the re-checked one is ready, so a
@@ -532,6 +706,10 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
             return;
         }
 
+        // PERF-B3: defer local disk IPC until the image is within 600px of the
+        // viewport (or bypassed in jsdom / beforeprint).
+        if (!inView) return;
+
         const ext = cleanPath.split('.').pop()?.toLowerCase() || 'png';
         const mimeType = IMAGE_MIME_TYPES[ext] || 'image/png';
 
@@ -555,7 +733,7 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
             // Don't revoke the URL — the cache owns it. Cache eviction handles
             // revocation when the entry is pushed out by LRU pressure.
         };
-    }, [src, cacheSrc, rawPath, isWikilink, baseDir, blocked, refreshTick]);
+    }, [src, cacheSrc, rawPath, isWikilink, baseDir, blocked, refreshTick, inView]);
 
     // Hold a retain reference on cached blob URLs while this <img> displays them,
     // so LRU eviction doesn't revoke a URL that is still mounted.
@@ -586,7 +764,7 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
 
     if (!imageSrc) {
         return (
-            <span className="block my-4 p-4 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-secondary)] animate-pulse">
+            <span ref={placeholderRef} className="block my-4 p-4 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-secondary)] animate-pulse">
                 <span className="block h-32 bg-[var(--bg-tertiary)] rounded"></span>
             </span>
         );
@@ -835,9 +1013,24 @@ function FrontmatterCard({
  *  component body (PREVIEW-07). */
 const TaskLineContext = createContext<number | null>(null);
 
+/** Ref-backed action bag so module-scope renderers (`MARKDOWN_COMPONENTS`)
+ *  invoke the latest callbacks without recreating component maps or triggering
+ *  context re-renders (PERF-A2). */
+interface PreviewActions {
+    handleTaskToggle: (bodyLine: number, checked: boolean) => void;
+    onWikilinkClick?: (target: string) => void;
+    onNavigateRelative?: (href: string) => void;
+    mainRef: React.RefObject<HTMLElement | null>;
+}
+const PreviewActionsContext = createContext<React.RefObject<PreviewActions> | null>(null);
+/** Consumed ONLY by ImgRenderer / LocalImage so switching directories never
+ *  re-renders non-image markdown blocks (PERF-A2). */
+const BaseDirContext = createContext<string | null>(null);
+
 /** Interactive task checkbox — local optimistic state, parent writes to source. */
-function InteractiveTaskCheckbox({ initialChecked, onToggle }: { initialChecked: boolean; onToggle: (line: number, checked: boolean) => void }) {
+function InteractiveTaskCheckbox({ initialChecked }: { initialChecked: boolean }) {
     const line = useContext(TaskLineContext);
+    const actionsRef = useContext(PreviewActionsContext);
     const [checked, setChecked] = useState(initialChecked);
     useEffect(() => setChecked(initialChecked), [initialChecked]);
     return (
@@ -853,7 +1046,7 @@ function InteractiveTaskCheckbox({ initialChecked, onToggle }: { initialChecked:
                 setChecked(next);
                 // The li line is relative to its render block (PERF-02).
                 const offset = Number(e.currentTarget.closest("[data-line-offset]")?.getAttribute("data-line-offset")) || 0;
-                onToggle(line + offset, next);
+                actionsRef?.current.handleTaskToggle(line + offset, next);
             }}
             className="mr-2 cursor-pointer accent-[var(--accent)]"
         />
@@ -942,18 +1135,349 @@ const H6Renderer = ({ node, ...props }: HeadingProps) => <HeadingWithAnchor leve
 // used to make the entire preview pannable sideways, so a vertical reading
 // scroll kept drifting into empty space. Module-scope for renderer identity
 // stability (PREVIEW-06).
-const TableRenderer = ({ node, ...props }: React.HTMLAttributes<HTMLTableElement> & { node?: unknown }) => (
+const TableRenderer = ({ node: _node, ...props }: React.HTMLAttributes<HTMLTableElement> & { node?: unknown }) => (
     <div className="table-scroll">
         <table {...props} />
     </div>
 );
 
-/** One independently rendered markdown block (PERF-02). Memoized on its text
- *  and the (stable) plugin/renderer sets, so an edit elsewhere in the document
- *  never re-parses it. */
+// PERF-A2: module-scope renderers so component identity is globally constant
+// across all documents, edits, and directory changes.
+function ImgRenderer({ src, alt, node: _node, ...props }: React.ImgHTMLAttributes<HTMLImageElement> & { node?: unknown }) {
+    const baseDir = useContext(BaseDirContext);
+    return <LocalImage src={src || ""} alt={alt || "image"} baseDir={baseDir} {...props} />;
+}
+
+function AnchorRenderer({ href, children, node: _node, ...rest }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) {
+    const actionsRef = useContext(PreviewActionsContext);
+    // Wikilink: open same-folder file via callback
+    if (href && href.startsWith("wikilink:")) {
+        const target = decodeMarkdownPath(href.slice("wikilink:".length));
+        return (
+            <a
+                {...rest}
+                href="#"
+                // Marker for the exporter, which turns wikilinks into
+                // plain text (they're meaningless outside the app).
+                data-wikilink={target}
+                onClick={(e) => {
+                    e.preventDefault();
+                    actionsRef?.current.onWikilinkClick?.(target);
+                }}
+                className="text-[var(--syntax-link)] border-b border-dashed border-[var(--syntax-link)] hover:opacity-80"
+                title={`Wikilink: ${target}`}
+            >
+                {children}
+            </a>
+        );
+    }
+    // In-page hash link (#section). The Tauri webview's URL doesn't
+    // play well with native hash navigation, so we scroll explicitly.
+    // Falls back to a fuzzy heading-text match when the slug doesn't
+    // exactly match an existing id (different markdown anchor styles).
+    if (href && href.startsWith("#")) {
+        return (
+            <a
+                {...rest}
+                href={href}
+                onClick={(e) => {
+                    e.preventDefault();
+                    const id = decodeMarkdownPath(href.slice(1));
+                    const container = actionsRef?.current.mainRef.current ?? null;
+                    const escapedId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+                        ? CSS.escape(id)
+                        : id.replace(/([^\w-])/g, "\\$1");
+                    let el: HTMLElement | null = id
+                        ? (container
+                            ? container.querySelector<HTMLElement>(`#${escapedId}`)
+                            : document.getElementById(id))
+                        : null;
+                    if (!el) {
+                        // Fuzzy fallback: find a heading whose textContent
+                        // slugifies to a string containing the requested id.
+                        const needle = id.toLowerCase().replace(/-/g, " ").trim();
+                        const headings = (container ?? document).querySelectorAll<HTMLElement>(
+                            ".markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4, .markdown-body h5, .markdown-body h6"
+                        );
+                        for (const h of headings) {
+                            const text = (h.textContent ?? "").toLowerCase();
+                            if (text.includes(needle) || needle.includes(text.trim())) {
+                                el = h;
+                                break;
+                            }
+                        }
+                    }
+                    if (el) window.dispatchEvent(new CustomEvent("paperling:record-nav"));
+                    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }}
+            >
+                {children}
+            </a>
+        );
+    }
+    // Relative links to local markdown files — `[x](note.md)`,
+    // `[y](sub/note.md)`, `[z](../other.md)` — open in-app like wikilinks
+    // instead of doing nothing. Only .md/.markdown (optionally with a
+    // #fragment) are claimed so other relative links fall through. NAV-05.
+    if (
+        href &&
+        actionsRef?.current.onNavigateRelative &&
+        !/^(https?:|mailto:|data:|wikilink:|#)/i.test(href) &&
+        /\.(md|markdown)(#.*)?$/i.test(href)
+    ) {
+        const targetHref = href;
+        return (
+            <a
+                {...rest}
+                // Keep the real relative href (not "#"): exports capture
+                // this DOM verbatim, so the link stays alive in exported
+                // HTML while in-app clicks still route through the
+                // callback below. EXPORT-04.
+                href={targetHref}
+                data-relative-md="true"
+                onClick={(e) => {
+                    e.preventDefault();
+                    actionsRef?.current.onNavigateRelative?.(targetHref);
+                }}
+                // onClick never sees middle-click; with a real href the
+                // webview would otherwise get a new-window request for
+                // tauri.localhost/<file>.md.
+                onAuxClick={(e) => e.preventDefault()}
+            >
+                {children}
+            </a>
+        );
+    }
+    // External http(s) and mailto links — route through the OS default
+    // handler so the webview itself doesn't navigate away from the app.
+    // Every OTHER relative target (report.pdf, results.csv, img.png…)
+    // gets preventDefault unconditionally: leaving its href live let a
+    // plain click navigate the whole webview to tauri.localhost/<file>
+    // and blank the app. NAV-07.
+    const isExternal = !!href && /^(https?:|mailto:)/i.test(href);
+    return (
+        <a
+            href={href}
+            {...rest}
+            {...(isExternal
+                ? { rel: "noopener noreferrer", target: "_blank" }
+                : {})}
+            onClick={(e) => {
+                e.preventDefault();
+                if (!isExternal || !href) return;
+                openUrl(href).catch((err) =>
+                    console.error("Failed to open external URL:", err)
+                );
+            }}
+        >
+            {children}
+        </a>
+    );
+}
+
+function ParagraphRenderer({ node: _node, children, ...rest }: React.HTMLAttributes<HTMLParagraphElement> & { node?: unknown }) {
+    return typeof children === "string" && isTocMarker(children) ? <TocBlock {...rest} /> : <p {...rest}>{children}</p>;
+}
+
+// Every list item publishes its source line for task checkboxes below it.
+// The li node is a real source node and always carries a position; the
+// checkbox <input> is SYNTHESIZED by remark-gfm and carries none, so the
+// line must come from here (PREVIEW-07).
+function ListItemRenderer({ node, children, ...rest }: React.LiHTMLAttributes<HTMLLIElement> & { node?: { position?: { start?: { line?: number } } } }) {
+    return (
+        <li {...rest}>
+            <TaskLineContext.Provider value={node?.position?.start?.line ?? null}>
+                {children}
+            </TaskLineContext.Provider>
+        </li>
+    );
+}
+
+// Interactive task checkbox: remarkGfm renders <input type="checkbox" disabled />.
+// Identified by its SOURCE LINE (via TaskLineContext from the enclosing li),
+// which is stable no matter how many render passes run (PREVIEW-07).
+function InputRenderer({ type, checked, node: _node, ...rest }: React.InputHTMLAttributes<HTMLInputElement> & { node?: unknown }) {
+    if (type !== "checkbox") return <input type={type} checked={checked} {...rest} />;
+    return <InteractiveTaskCheckbox initialChecked={!!checked} />;
+}
+
+const MARKDOWN_COMPONENTS = {
+    img: ImgRenderer,
+    a: AnchorRenderer,
+    pre: PreRenderer,
+    ol: OrderedList,
+    table: TableRenderer,
+    h1: H1Renderer,
+    h2: H2Renderer,
+    h3: H3Renderer,
+    h4: H4Renderer,
+    h5: H5Renderer,
+    h6: H6Renderer,
+    p: ParagraphRenderer,
+    li: ListItemRenderer,
+    input: InputRenderer,
+} as const;
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type FrozenMarkdownProcessor = { parse: (file: VFile) => any; runSync: (tree: any, file: VFile) => any };
+
+/** Build ONE frozen unified processor shared across all blocks in a render
+ *  (PERF-A1). Preserves the exact plugin order and `rehypeRaw -> rehypeSanitize`
+ *  security boundary byte-for-byte. */
+function buildMarkdownProcessor(
+    mathPlugins: PluginPair | null,
+    textDirection: TextDirection,
+    emojiNames: EmojiNames | null,
+): FrozenMarkdownProcessor {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const p: any = unified()
+        .use(remarkParse)
+        .use(remarkGfm, GFM_OPTIONS);
+    if (mathPlugins) p.use(mathPlugins.remark);
+    p.use(remarkFlexibleMarkers)
+        .use(remarkSupersub)
+        .use(remarkDefinitionList)
+        .use(remarkCustomHeadingId)
+        .use(remarkNoteSyntax)
+        .use(remarkRehype, { ...REMARK_REHYPE_OPTIONS, allowDangerousHtml: true })
+        .use(rehypeRaw)
+        .use(rehypeSanitize, SANITIZE_SCHEMA);
+    if (mathPlugins) p.use(mathPlugins.rehype, { maxSize: 500, maxExpand: 100 });
+    p.use(rehypeLazyHighlight)
+        .use(rehypeSourceLine)
+        .use(rehypeHeadingIds);
+    // rehypeEmoji stays behind rehypeHeadingIds: see utils/emoji.ts.
+    if (emojiNames) p.use(rehypeEmoji, { names: emojiNames });
+    // rehypeBlockDirection (BIDI-01) runs last, after sanitize, and only in
+    // "auto": a forced direction is a single `dir` on .markdown-body instead.
+    if (textDirection === "auto") p.use(rehypeBlockDirection);
+    return p.freeze() as FrozenMarkdownProcessor;
+}
+
+/** Lightweight frozen processor for `[TOC]` lists (no rehypeRaw, no line anchors). */
+function buildTocProcessor(
+    mathPlugins: PluginPair | null,
+    emojiNames: EmojiNames | null,
+): FrozenMarkdownProcessor {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const p: any = unified()
+        .use(remarkParse)
+        .use(remarkGfm, GFM_OPTIONS);
+    if (mathPlugins) p.use(mathPlugins.remark);
+    p.use(remarkFlexibleMarkers)
+        .use(remarkSupersub)
+        .use(remarkDefinitionList)
+        .use(remarkCustomHeadingId)
+        .use(remarkNoteSyntax)
+        .use(remarkRehype, { ...REMARK_REHYPE_OPTIONS, allowDangerousHtml: true });
+    if (emojiNames) p.use(rehypeEmoji, { names: emojiNames });
+    return p.freeze() as FrozenMarkdownProcessor;
+}
+
+/** Run the shared frozen processor, apply `mdUrlTransform` to URL attributes
+ *  (matching react-markdown's `post()`), and convert HAST -> React elements. */
+function renderMarkdownWithProcessor(processor: FrozenMarkdownProcessor, text: string) {
+    const file = new VFile(text);
+    const tree = processor.runSync(processor.parse(file), file);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    visit(tree, (node: any, index: number | undefined, parent: any) => {
+        if (node.type === "raw" && parent && typeof index === "number") {
+            parent.children[index] = { type: "text", value: node.value };
+            return index;
+        }
+        if (node.type === "element" && node.properties) {
+            for (const key in urlAttributes) {
+                if (
+                    Object.prototype.hasOwnProperty.call(urlAttributes, key) &&
+                    Object.prototype.hasOwnProperty.call(node.properties, key)
+                ) {
+                    const test = (urlAttributes as Record<string, readonly string[] | null>)[key];
+                    if (test === null || test.includes(node.tagName)) {
+                        node.properties[key] = mdUrlTransform(String(node.properties[key] || ""));
+                    }
+                }
+            }
+        }
+    });
+    return toJsxRuntime(tree, {
+        Fragment,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        components: MARKDOWN_COMPONENTS as any,
+        ignoreInvalidStyle: true,
+        jsx,
+        jsxs,
+        passKeys: true,
+        passNode: true,
+    });
+}
+
+/** PERF-A4: reconcile chunk React keys across edits via prefix/suffix matching
+ *  so editing 1 chunk preserves its key (reconciling in place instead of
+ *  unmounting/remounting LocalImage and MermaidBlock on every keystroke). */
+export function reconcileBlockKeys(
+    prev: readonly { text: string; stableKey: string }[] | null,
+    next: readonly MarkdownChunk[],
+    allocKey: () => string,
+): { text: string; stableKey: string; lineOffset: number }[] {
+    const nLen = next.length;
+    if (!prev || prev.length === 0) {
+        return next.map((b) => ({ text: b.text, stableKey: allocKey(), lineOffset: b.lineOffset }));
+    }
+    const keys = new Array<string | undefined>(nLen);
+    const pLen = prev.length;
+    let p = 0;
+    while (p < pLen && p < nLen && prev[p].text === next[p].text) {
+        keys[p] = prev[p].stableKey;
+        p++;
+    }
+    let pEnd = pLen;
+    let nEnd = nLen;
+    while (pEnd > p && nEnd > p && prev[pEnd - 1].text === next[nEnd - 1].text) {
+        keys[nEnd - 1] = prev[pEnd - 1].stableKey;
+        pEnd--;
+        nEnd--;
+    }
+    // Middle changed region [p..pEnd) vs [p..nEnd): first match identical texts,
+    // then pair remaining slots positionally so in-place edits keep their key.
+    if (p < nEnd) {
+        const byText = new Map<string, number[]>();
+        for (let i = p; i < pEnd; i++) {
+            const list = byText.get(prev[i].text);
+            if (list) list.push(i);
+            else byText.set(prev[i].text, [i]);
+        }
+        const usedPrev = new Uint8Array(pEnd - p);
+        for (let j = p; j < nEnd; j++) {
+            const matches = byText.get(next[j].text);
+            if (matches && matches.length > 0) {
+                const pi = matches.shift()!;
+                usedPrev[pi - p] = 1;
+                keys[j] = prev[pi].stableKey;
+            }
+        }
+        let cursor = p;
+        for (let j = p; j < nEnd; j++) {
+            if (keys[j] !== undefined) continue;
+            while (cursor < pEnd && usedPrev[cursor - p]) cursor++;
+            if (cursor < pEnd) {
+                usedPrev[cursor - p] = 1;
+                keys[j] = prev[cursor].stableKey;
+                cursor++;
+            } else {
+                keys[j] = allocKey();
+            }
+        }
+    }
+    return next.map((b, i) => ({
+        text: b.text,
+        stableKey: keys[i]!,
+        lineOffset: b.lineOffset,
+    }));
+}
+
 /** What a `[TOC]` paragraph renders. Context, so it follows heading edits in
  *  other blocks without re-rendering the marker's whole block. */
-const TocContext = createContext<{ markdown: string; remarkPlugins: unknown[]; rehypePlugins: unknown[]; components: Record<string, unknown> } | null>(null);
+const TocContext = createContext<{ markdown: string; processor: FrozenMarkdownProcessor } | null>(null);
 
 /**
  * `[TOC]` swaps at the paragraph, not by rewriting the source text: the block
@@ -965,36 +1489,22 @@ function TocBlock(props: React.HTMLAttributes<HTMLElement>) {
     const toc = useContext(TocContext);
     return (
         <nav {...props} className="md-toc" aria-label="Table of contents">
-            {toc?.markdown && <MarkdownBlock text={toc.markdown} remarkPlugins={toc.remarkPlugins} rehypePlugins={toc.rehypePlugins} components={toc.components} />}
+            {toc?.markdown && <MarkdownBlock text={toc.markdown} processor={toc.processor} />}
         </nav>
     );
 }
 
+/** One independently rendered markdown block (PERF-02 + PERF-A1). Memoized on
+ *  its text and the shared frozen processor, so an edit elsewhere in the
+ *  document never re-parses it. */
 const MarkdownBlock = memo(function MarkdownBlock({
     text,
-    remarkPlugins,
-    rehypePlugins,
-    components,
+    processor,
 }: {
     text: string;
-    remarkPlugins: unknown[];
-    rehypePlugins: unknown[];
-    components: Record<string, unknown>;
+    processor: FrozenMarkdownProcessor;
 }) {
-    return (
-        <Markdown
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            remarkPlugins={remarkPlugins as any}
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            rehypePlugins={rehypePlugins as any}
-            remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
-            urlTransform={mdUrlTransform}
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            components={components as any}
-        >
-            {text}
-        </Markdown>
-    );
+    return renderMarkdownWithProcessor(processor, text);
 });
 
 function MarkdownPreviewImpl({
@@ -1035,11 +1545,9 @@ function MarkdownPreviewImpl({
     const [readerLinkError, setReaderLinkError] = useState("");
 
     // lineCount is derived here (instead of being passed as a prop) so the
-    // preview's split happens once, against the same `content` we render.
-    // App used to compute this from live content and pass it down, which
-    // double-scanned the document on every keystroke and reported the wrong
-    // count for the (debounced) snapshot we're actually rendering.
-    const lineCount = useMemo(() => content.split("\n").length, [content]);
+    // preview's count happens once against the same `content` we render,
+    // without allocating a split-lines array (PERF-B5).
+    const lineCount = useMemo(() => countNewlines(content) + 1, [content]);
 
     // Latest content via ref so handleTaskToggle (and therefore the components
     // map) stays reference-stable across keystrokes — without this the map is
@@ -1128,174 +1636,23 @@ function MarkdownPreviewImpl({
         onContentChange(lines.join("\n"));
     }, [onContentChange]);
 
-    const components = useMemo(() => ({
-        img: ({ src, alt, node: _node, ...props }: React.ImgHTMLAttributes<HTMLImageElement> & { node?: unknown }) => (
-            <LocalImage src={src || ''} alt={alt || 'image'} baseDir={baseDir} {...props} />
-        ),
-        a: ({ href, children, node, ...rest }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) => {
-            // Wikilink: open same-folder file via callback
-            if (href && href.startsWith("wikilink:")) {
-                const target = decodeMarkdownPath(href.slice("wikilink:".length));
-                return (
-                    <a
-                        {...rest}
-                        href="#"
-                        // Marker for the exporter, which turns wikilinks into
-                        // plain text (they're meaningless outside the app).
-                        data-wikilink={target}
-                        onClick={(e) => {
-                            e.preventDefault();
-                            onWikilinkClick?.(target);
-                        }}
-                        className="text-[var(--syntax-link)] border-b border-dashed border-[var(--syntax-link)] hover:opacity-80"
-                        title={`Wikilink: ${target}`}
-                    >
-                        {children}
-                    </a>
-                );
-            }
-            // In-page hash link (#section). The Tauri webview's URL doesn't
-            // play well with native hash navigation, so we scroll explicitly.
-            // Falls back to a fuzzy heading-text match when the slug doesn't
-            // exactly match an existing id (different markdown anchor styles).
-            if (href && href.startsWith("#")) {
-                return (
-                    <a
-                        {...rest}
-                        href={href}
-                        onClick={(e) => {
-                            e.preventDefault();
-                            const id = decodeMarkdownPath(href.slice(1));
-                            const container = mainRef.current;
-                            const escapedId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-                                ? CSS.escape(id)
-                                : id.replace(/([^\w-])/g, "\\$1");
-                            let el: HTMLElement | null = id
-                                ? (container
-                                    ? container.querySelector<HTMLElement>(`#${escapedId}`)
-                                    : document.getElementById(id))
-                                : null;
-                            if (!el) {
-                                // Fuzzy fallback: find a heading whose textContent
-                                // slugifies to a string containing the requested id.
-                                const needle = id.toLowerCase().replace(/-/g, " ").trim();
-                                const headings = (container ?? document).querySelectorAll<HTMLElement>(
-                                    ".markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4, .markdown-body h5, .markdown-body h6"
-                                );
-                                for (const h of headings) {
-                                    const text = (h.textContent ?? "").toLowerCase();
-                                    if (text.includes(needle) || needle.includes(text.trim())) {
-                                        el = h;
-                                        break;
-                                    }
-                                }
-                            }
-                            if (el) window.dispatchEvent(new CustomEvent("paperling:record-nav"));
-                            el?.scrollIntoView({ behavior: "smooth", block: "start" });
-                        }}
-                    >
-                        {children}
-                    </a>
-                );
-            }
-            // Relative links to local markdown files — `[x](note.md)`,
-            // `[y](sub/note.md)`, `[z](../other.md)` — open in-app like wikilinks
-            // instead of doing nothing. Only .md/.markdown (optionally with a
-            // #fragment) are claimed so other relative links fall through. NAV-05.
-            if (
-                href &&
-                onNavigateRelative &&
-                !/^(https?:|mailto:|data:|wikilink:|#)/i.test(href) &&
-                /\.(md|markdown)(#.*)?$/i.test(href)
-            ) {
-                const targetHref = href;
-                return (
-                    <a
-                        {...rest}
-                        // Keep the real relative href (not "#"): exports capture
-                        // this DOM verbatim, so the link stays alive in exported
-                        // HTML while in-app clicks still route through the
-                        // callback below. EXPORT-04.
-                        href={targetHref}
-                        data-relative-md="true"
-                        onClick={(e) => {
-                            e.preventDefault();
-                            onNavigateRelative(targetHref);
-                        }}
-                        // onClick never sees middle-click; with a real href the
-                        // webview would otherwise get a new-window request for
-                        // tauri.localhost/<file>.md.
-                        onAuxClick={(e) => e.preventDefault()}
-                    >
-                        {children}
-                    </a>
-                );
-            }
-            // External http(s) and mailto links — route through the OS default
-            // handler so the webview itself doesn't navigate away from the app.
-            // Every OTHER relative target (report.pdf, results.csv, img.png…)
-            // gets preventDefault unconditionally: leaving its href live let a
-            // plain click navigate the whole webview to tauri.localhost/<file>
-            // and blank the app. NAV-07.
-            const isExternal = !!href && /^(https?:|mailto:)/i.test(href);
-            return (
-                <a
-                    href={href}
-                    {...rest}
-                    {...(isExternal
-                        ? { rel: "noopener noreferrer", target: "_blank" }
-                        : {})}
-                    onClick={(e) => {
-                        e.preventDefault();
-                        if (!isExternal || !href) return;
-                        openUrl(href).catch((err) =>
-                            console.error("Failed to open external URL:", err)
-                        );
-                    }}
-                >
-                    {children}
-                </a>
-            );
-        },
-        pre: PreRenderer,
-        ol: OrderedList,
-        table: TableRenderer,
-        h1: H1Renderer,
-        h2: H2Renderer,
-        h3: H3Renderer,
-        h4: H4Renderer,
-        h5: H5Renderer,
-        h6: H6Renderer,
-        // Every list item publishes its source line for task checkboxes below it.
-        // The li node is a real source node and always carries a position; the
-        // checkbox <input> is SYNTHESIZED by remark-gfm and carries none, so the
-        // line must come from here (PREVIEW-07).
-        p: ({ node, children, ...rest }: React.HTMLAttributes<HTMLParagraphElement> & { node?: unknown }) => {
-            void node;
-            return typeof children === "string" && isTocMarker(children) ? <TocBlock {...rest} /> : <p {...rest}>{children}</p>;
-        },
-        li: ({ node, children, ...rest }: React.LiHTMLAttributes<HTMLLIElement> & { node?: { position?: { start?: { line?: number } } } }) => (
-            <li {...rest}>
-                <TaskLineContext.Provider value={node?.position?.start?.line ?? null}>
-                    {children}
-                </TaskLineContext.Provider>
-            </li>
-        ),
-        // Interactive task checkbox: react-markdown + remarkGfm renders <input type="checkbox" disabled />.
-        // The task is identified by its SOURCE LINE (via TaskLineContext from the
-        // enclosing li), which is stable no matter how many render passes run.
-        // Earlier designs used render-order counters; both the count-on-click and
-        // the capture-on-render variants mis-addressed tasks once React re-ran the
-        // renderers out of lockstep with the component body (PREVIEW-07).
-        input: ({ type, checked, ...rest }: React.InputHTMLAttributes<HTMLInputElement>) => {
-            if (type !== "checkbox") return <input type={type} checked={checked} {...rest} />;
-            return <InteractiveTaskCheckbox initialChecked={!!checked} onToggle={handleTaskToggle} />;
-        },
-    }), [baseDir, handleTaskToggle, onWikilinkClick, onNavigateRelative]);
+    // Ref-backed action bag for module-scope MARKDOWN_COMPONENTS (PERF-A2).
+    const actionsRef = useRef<PreviewActions>({
+        handleTaskToggle,
+        onWikilinkClick,
+        onNavigateRelative,
+        mainRef,
+    });
+    actionsRef.current = {
+        handleTaskToggle,
+        onWikilinkClick,
+        onNavigateRelative,
+        mainRef,
+    };
 
     // Parse YAML frontmatter once per content change. We render it as a
-    // metadata card and pass the *body* (without the --- block) to react-markdown
-    // so the raw YAML doesn't appear as a thematic break + heading.
+    // metadata card and pass the *body* (without the --- block) to the markdown
+    // pipeline so the raw YAML doesn't appear as a thematic break + heading.
     // Frontmatter is stripped from the rendered body, so data-source-line values
     // are body-relative. Add the stripped line count back so the line we report
     // is CONTENT-relative — matching the editor caret line and the TOC's heading
@@ -1303,13 +1660,14 @@ function MarkdownPreviewImpl({
     // entry is off by the number of frontmatter lines.
     const fmOffsetRef = useRef(0);
 
-    const { body: parsedBody, data: frontmatter, complexKeys, hasFrontmatter } = useMemo(
-        () => parseFrontmatter(previewContent),
-        [previewContent]
-    );
-    fmOffsetRef.current = hasFrontmatter
-        ? Math.max(0, previewContent.split("\n").length - parsedBody.split("\n").length)
-        : 0;
+    const { body: parsedBody, data: frontmatter, complexKeys, hasFrontmatter, fmOffset } = useMemo(() => {
+        const res = parseFrontmatter(previewContent);
+        const offset = res.hasFrontmatter
+            ? Math.max(0, countNewlines(previewContent) - countNewlines(res.body))
+            : 0;
+        return { ...res, fmOffset: offset };
+    }, [previewContent]);
+    fmOffsetRef.current = fmOffset;
 
     // Pre-process wikilinks: [[Foo]] and [[Foo|alias]] → [alias](wikilink:Foo).
     // We use a custom href scheme so the link click handler can detect them
@@ -1340,7 +1698,8 @@ function MarkdownPreviewImpl({
     }, [renderBody, mathPlugins]);
 
     // Same for the emoji table, once a document looks like it has a :shortcode:.
-    const [emojiNames, setEmojiNames] = useState<EmojiNames | null>(null);
+    // Seed synchronously from emojiNamesCache so subsequent tabs skip a flash (PERF-C2).
+    const [emojiNames, setEmojiNames] = useState<EmojiNames | null>(() => emojiNamesCache);
     useEffect(() => {
         if (emojiNames || !hasEmojiShortcode(renderBody)) return;
         let cancelled = false;
@@ -1348,26 +1707,15 @@ function MarkdownPreviewImpl({
         return () => { cancelled = true; };
     }, [renderBody, emojiNames]);
 
-    // Order matters: GFM first (its tokenizer must own `~~strike~~` before
-    // the supersub text pass sees single tildes), math next when active
-    // (`$a~b$` becomes an inlineMath node the text-level plugins skip), then the
-    // extended syntaxes: ==mark==, ^sup^/~sub~, definition lists, {#id}. SYNTAX-01.
-    const remarkPlugins = useMemo(
-        () => (mathPlugins
-            ? [[remarkGfm, GFM_OPTIONS], mathPlugins.remark, remarkFlexibleMarkers, remarkSupersub, remarkDefinitionList, remarkCustomHeadingId, remarkNoteSyntax]
-            : [[remarkGfm, GFM_OPTIONS], remarkFlexibleMarkers, remarkSupersub, remarkDefinitionList, remarkCustomHeadingId, remarkNoteSyntax]),
-        [mathPlugins]
+    // PERF-A1: build ONE shared frozen unified processor for the whole document.
+    const processor = useMemo(
+        () => buildMarkdownProcessor(mathPlugins, textDirection, emojiNames),
+        [mathPlugins, textDirection, emojiNames],
     );
-    // rehypeBlockDirection (BIDI-01) runs last, after sanitize, and only in
-    // "auto": a forced direction is a single `dir` on .markdown-body instead.
-    const rehypePlugins = useMemo(() => {
-        const base = mathPlugins
-            ? [rehypeRaw, [rehypeSanitize, SANITIZE_SCHEMA], [mathPlugins.rehype, { maxSize: 500, maxExpand: 100 }], [rehypeHighlight, HIGHLIGHT_OPTIONS], rehypeSourceLine, rehypeHeadingIds]
-            : [rehypeRaw, [rehypeSanitize, SANITIZE_SCHEMA], [rehypeHighlight, HIGHLIGHT_OPTIONS], rehypeSourceLine, rehypeHeadingIds];
-        // rehypeEmoji stays behind rehypeHeadingIds: see utils/emoji.ts.
-        if (emojiNames) base.push([rehypeEmoji, { names: emojiNames }]);
-        return textDirection === "auto" ? [...base, rehypeBlockDirection] : base;
-    }, [mathPlugins, textDirection, emojiNames]);
+    const tocProcessor = useMemo(
+        () => buildTocProcessor(mathPlugins, emojiNames),
+        [mathPlugins, emojiNames],
+    );
 
     // Render the heavy markdown tree from a deferred copy of the body, updated
     // inside a transition. A burst of edits (already coalesced by App's debounce)
@@ -1396,7 +1744,13 @@ function MarkdownPreviewImpl({
     const [, startBodyTransition] = useTransition();
     useEffect(() => {
         if (reader.frozen) return;
-        startBodyTransition(() => setRendered({ body: renderBody, content }));
+        startBodyTransition(() =>
+            setRendered((prev) =>
+                prev.body === renderBody && prev.content === content
+                    ? prev
+                    : { body: renderBody, content },
+            ),
+        );
         // `content` rides along only to report what was rendered.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [renderBody, readerRevision]);
@@ -1408,18 +1762,37 @@ function MarkdownPreviewImpl({
     }, [rendered]);
 
     // Top-level blocks of the body (null = render it whole, e.g. footnotes).
-    // PERF-02.
-    const blocks = useMemo(() => splitMarkdownBlocks(renderedBody), [renderedBody]);
-    const tocValue = useMemo(
-        () => ({
-            markdown: /\[toc\]/i.test(renderedBody) ? tocMarkdown(renderedBody) : "",
-            remarkPlugins,
-            rehypePlugins: emojiNames ? [[rehypeEmoji, { names: emojiNames }]] : [],
-            components,
-        }),
-        [renderedBody, remarkPlugins, components, emojiNames],
+    // PERF-02 + PERF-A4: stabilize chunk React keys across in-place edits.
+    const rawBlocks = useMemo(() => splitMarkdownBlocks(renderedBody), [renderedBody]);
+    const prevBlocksRef = useRef<{ docKey: string | null; list: { text: string; stableKey: string }[] } | null>(null);
+    const nextKeyIdRef = useRef(0);
+    const blocks = useMemo(() => {
+        if (!rawBlocks) {
+            prevBlocksRef.current = null;
+            return null;
+        }
+        const prev = prevBlocksRef.current?.docKey === docKey ? prevBlocksRef.current.list : null;
+        const reconciled = reconcileBlockKeys(prev, rawBlocks, () => `b${++nextKeyIdRef.current}`);
+        prevBlocksRef.current = { docKey, list: reconciled };
+        return reconciled;
+    }, [rawBlocks, docKey]);
+
+    // PERF-C2: memoize tocMarkdown separately so tocValue identity stays stable
+    // when prose edits don't alter headings.
+    const tocMd = useMemo(
+        () => (/\[toc\]/i.test(renderedBody) ? tocMarkdown(renderedBody) : ""),
+        [renderedBody],
     );
+    const tocValue = useMemo(
+        () => ({ markdown: tocMd, processor: tocProcessor }),
+        [tocMd, tocProcessor],
+    );
+
+    // PERF-C2: skip the DOM scan when readerEditing stays continuously false.
+    const hadTabIndexRef = useRef(false);
     useLayoutEffect(() => {
+        if (!readerEditing && !hadTabIndexRef.current) return;
+        hadTabIndexRef.current = readerEditing;
         mainRef.current?.querySelectorAll<HTMLElement>("[data-source-line]").forEach((element) => {
             if (readerEditing) element.setAttribute("tabindex", "0");
             else element.removeAttribute("tabindex");
@@ -1450,167 +1823,38 @@ function MarkdownPreviewImpl({
         if (el) scrollMaxRef.current = el.scrollHeight - el.clientHeight;
     }, []);
 
-    // Track scroll: update active-line indicator + report fraction for split-sync.
-    // Coalesced to one update per animation frame so fast scrolling can't fire the
-    // cross-pane sync (and its layout writes) many times per frame. PREVIEW-04.
-    const scrollRafRef = useRef(0);
-    const handleScroll = useCallback(() => {
-        if (scrollRafRef.current) return;
-        scrollRafRef.current = requestAnimationFrame(() => {
-            scrollRafRef.current = 0;
-            const element = mainRef.current;
-            if (!element) return;
-            const max = scrollMaxRef.current;
-            const fraction = max > 0 ? element.scrollTop / max : 0;
-            if (onLineChange) {
-                // Accurate source line from the data-source-line anchors (made
-                // content-relative via the frontmatter offset); fall back to the
-                // fraction estimate before the body has rendered.
-                const accurate = topSourceLine(element);
-                const currentLine = accurate != null
-                    ? accurate + fmOffsetRef.current
-                    : (max <= 0 ? 1 : Math.max(1, Math.ceil(fraction * lineCount)));
-                onLineChange(currentLine);
-            }
-            onScrollFraction?.(fraction);
-        });
-    }, [lineCount, onLineChange, onScrollFraction]);
-
-    // Set up scroll listener
-    useEffect(() => {
-        const element = mainRef.current;
-        if (!element) return;
-
-        element.addEventListener("scroll", handleScroll);
-        handleScroll();
-
-        return () => {
-            element.removeEventListener("scroll", handleScroll);
-        };
-    }, [handleScroll]);
-
-    // Refresh the cached scroll extent on pane resize (split-divider drag, window
-    // resize) and whenever the rendered body changes height. ResizeObserver fires
-    // on box-size changes; the renderedBody effect covers content growth (which
-    // changes scrollHeight without changing the element's own box). PREVIEW-04.
-    // The same observer publishes the pane's usable width, the limit a wide code
-    // block may grow to past the reading column (.code-block-inner, RLL-02).
-    useEffect(() => {
-        refreshScrollMax();
-        const el = mainRef.current;
-        if (!el || typeof ResizeObserver === "undefined") return;
-        const onResize = () => {
-            refreshScrollMax();
-            // Zero width: the pane is hidden (Code view), nothing to measure.
-            if (el.clientWidth > 0) el.style.setProperty("--preview-wide-max", `${el.clientWidth - PREVIEW_GUTTERS_PX}px`);
-        };
-        onResize();
-        const ro = new ResizeObserver(onResize);
-        ro.observe(el);
-        return () => ro.disconnect();
-    }, [refreshScrollMax]);
-    useEffect(() => { refreshScrollMax(); }, [renderedBody, blocks, mathPlugins, readerRevision, refreshScrollMax]);
-    // Reset the id on cleanup: StrictMode (dev) remounts effects, and a stale
-    // non-zero id left handleScroll bailing out forever (no line reports, no
-    // split sync).
-    useEffect(() => () => {
-        if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
-        scrollRafRef.current = 0;
-    }, []);
-
-    // Per-tab reading position (SWITCH-01). The scroll offset is recorded as
-    // the reader scrolls; on a tab switch it is saved for the outgoing tab
-    // and the incoming tab's offset is restored before the first paint, so
-    // there is no flash of the wrong place followed by a jump. A tab last
-    // seen while the preview was hidden (code mode) has no entry and falls
-    // back to the line-based restore event from the session.
-    useEffect(() => {
-        const el = mainRef.current;
-        if (!el) return;
-        const record = () => { lastScrollTopRef.current = el.scrollTop; };
-        el.addEventListener("scroll", record, { passive: true });
-        return () => el.removeEventListener("scroll", record);
-    }, []);
-    useLayoutEffect(() => {
-        const el = mainRef.current;
-        const outgoing = shownKeyRef.current;
-        if (!el || outgoing === docKey) return;
-        shownKeyRef.current = docKey;
-        const cache = scrollByKeyRef.current;
-        const visible = el.clientHeight > 0;
-        if (outgoing) {
-            cache.delete(outgoing);
-            if (visible) cache.set(outgoing, lastScrollTopRef.current);
-            while (cache.size > 40) cache.delete(cache.keys().next().value as string);
-        }
-        const saved = docKey ? cache.get(docKey) : undefined;
-        restoredScrollRef.current = visible && saved !== undefined;
-        el.scrollTop = restoredScrollRef.current ? saved! : 0;
-        lastScrollTopRef.current = el.scrollTop;
-        refreshScrollMax();
-    }, [docKey, refreshScrollMax]);
-
-    // Jump-to-line requests from the TOC / command palette (NAV-01). Finds the
-    // last rendered block whose source line is at-or-above the target line via
-    // the data-source-line anchors — exact even when headings repeat, unlike
-    // the old text-matching approach. Lines are content-relative; the anchors
-    // are body-relative, hence the frontmatter offset.
-    useEffect(() => {
-        const handler = (e: Event) => {
-            // The tab switch already restored the exact reading position.
-            if ((e as CustomEvent).detail?.source === "tab-restore" && restoredScrollRef.current) return;
-            const line = Number((e as CustomEvent).detail?.line);
-            const container = mainRef.current;
-            if (!container || !Number.isFinite(line) || line < 1) return;
-            const target = line - fmOffsetRef.current;
-            const blocks = container.querySelectorAll<HTMLElement>("[data-source-line]");
-            let best: HTMLElement | null = null;
-            for (const b of blocks) {
-                const l = sourceLineOf(b);
-                if (l <= target) best = b;
-                else break;
-            }
-            if (!best) return;
-            // Land the block a few px below the top edge so active-line
-            // detection (which samples ~14px down) resolves to THIS block.
-            const top = best.getBoundingClientRect().top
-                - container.getBoundingClientRect().top
-                + container.scrollTop - 8;
-            container.scrollTo({ top, behavior: "auto" });
-        };
-        window.addEventListener("paperling:goto-line", handler);
-        return () => window.removeEventListener("paperling:goto-line", handler);
-    }, []);
-
-    // Snap to the top when a different file is opened, so you don't land
-    // mid-document at the previous file's scroll offset. NAV-04.
-    useEffect(() => {
-        const toTop = (e: Event) => {
-            if ((e as CustomEvent).detail?.source === "tab-restore" && restoredScrollRef.current) return;
-            if (mainRef.current) mainRef.current.scrollTop = 0;
-        };
-        window.addEventListener("paperling:scroll-top", toTop);
-        return () => window.removeEventListener("paperling:scroll-top", toTop);
-    }, []);
-
-    // Source-line anchors for scroll sync and mode handoff (SYNC-01 /
-    // MODE-01): every top-level block carries data-source-line (body-relative;
-    // the frontmatter offset makes it content-relative like the editor's).
-    // Rects are read lazily by the binary search, so a scroll frame measures
-    // O(log n) blocks, not all of them.
+    // Source-line anchors for scroll sync, active-line reporting, goto-line,
+    // and mode handoff (SYNC-01 / MODE-01 / PERF-B2): read wrapper
+    // `data-line-offset` ONCE per `.md-block` instead of `closest()` per node.
     const lineCountRef = useRef(lineCount);
     lineCountRef.current = lineCount;
-    const anchorList = useCallback((): AnchorList | null => {
+    const anchorList = useCallback((allowHidden = false): AnchorList | null => {
         const el = mainRef.current;
-        if (!el || el.clientHeight === 0) return null; // hidden pane
+        if (!el || (!allowHidden && el.clientHeight === 0)) return null; // hidden pane
         const scrollHeight = el.scrollHeight;
         let cached = anchorCacheRef.current;
         if (!cached || cached.scrollHeight !== scrollHeight) {
-            const nodes = Array.from(el.querySelectorAll<HTMLElement>("[data-source-line]"));
+            const nodes: HTMLElement[] = [];
+            const lines: number[] = [];
             const off = fmOffsetRef.current;
+            const wrappers = el.querySelectorAll<HTMLElement>(".md-block");
+            if (wrappers.length > 0) {
+                for (const wrapper of wrappers) {
+                    const wrapperOffset = (Number(wrapper.getAttribute("data-line-offset")) || 0) + off;
+                    for (const node of wrapper.querySelectorAll<HTMLElement>("[data-source-line]")) {
+                        nodes.push(node);
+                        lines.push((Number(node.getAttribute("data-source-line")) || 1) + wrapperOffset);
+                    }
+                }
+            } else {
+                for (const node of el.querySelectorAll<HTMLElement>("[data-source-line]")) {
+                    nodes.push(node);
+                    lines.push((Number(node.getAttribute("data-source-line")) || 1) + off);
+                }
+            }
             cached = {
                 blocks: nodes,
-                lines: nodes.map((node) => sourceLineOf(node) + off),
+                lines,
                 tops: new Array<number>(nodes.length).fill(NaN),
                 scrollHeight,
             };
@@ -1633,6 +1877,135 @@ function MarkdownPreviewImpl({
             endLine: lineCountRef.current + 1,
             endTop: entry.scrollHeight,
         };
+    }, []);
+
+    // Track scroll: record per-tab scroll position, update active-line
+    // indicator, and report fraction for split-sync via ONE passive scroll
+    // listener reading refs so edits never detach/re-attach it (PERF-B2).
+    const onLineChangeRef = useRef(onLineChange);
+    onLineChangeRef.current = onLineChange;
+    const onScrollFractionRef = useRef(onScrollFraction);
+    onScrollFractionRef.current = onScrollFraction;
+    const scrollRafRef = useRef(0);
+    useEffect(() => {
+        const element = mainRef.current;
+        if (!element) return;
+
+        const scheduleFrame = () => {
+            if (scrollRafRef.current) return;
+            scrollRafRef.current = requestAnimationFrame(() => {
+                scrollRafRef.current = 0;
+                const el = mainRef.current;
+                if (!el) return;
+                const max = scrollMaxRef.current;
+                const fraction = max > 0 ? el.scrollTop / max : 0;
+                const lineCb = onLineChangeRef.current;
+                if (lineCb) {
+                    const list = anchorList();
+                    const currentLine = list && list.count > 0
+                        ? Math.max(1, Math.floor(offsetToLine(list, el.scrollTop + 14)))
+                        : (max <= 0 ? 1 : Math.max(1, Math.ceil(fraction * lineCountRef.current)));
+                    lineCb(currentLine);
+                }
+                onScrollFractionRef.current?.(fraction);
+            });
+        };
+
+        const onScroll = () => {
+            lastScrollTopRef.current = element.scrollTop;
+            scheduleFrame();
+        };
+
+        element.addEventListener("scroll", onScroll, { passive: true });
+        scheduleFrame();
+
+        return () => {
+            element.removeEventListener("scroll", onScroll);
+            if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
+            scrollRafRef.current = 0;
+        };
+    }, [anchorList]);
+
+    // Refresh the cached scroll extent on pane resize (split-divider drag, window
+    // resize, reading-width change #320) and whenever the rendered body changes
+    // height. ResizeObserver fires on box-size changes; the renderedBody effect
+    // covers content growth (which changes scrollHeight without changing the
+    // element's own box). PREVIEW-04.
+    // The same observer publishes the pane's usable width, the limit a wide code
+    // block may grow to past the reading column (.code-block-inner, RLL-02).
+    useEffect(() => {
+        refreshScrollMax();
+        const el = mainRef.current;
+        if (!el || typeof ResizeObserver === "undefined") return;
+        const onResize = () => {
+            refreshScrollMax();
+            // Zero width: the pane is hidden (Code view), nothing to measure.
+            if (el.clientWidth > 0) el.style.setProperty("--preview-wide-max", `${el.clientWidth - PREVIEW_GUTTERS_PX}px`);
+        };
+        onResize();
+        const ro = new ResizeObserver(onResize);
+        ro.observe(el);
+        const col = el.querySelector<HTMLElement>(".preview-column");
+        if (col) ro.observe(col);
+        return () => ro.disconnect();
+    }, [refreshScrollMax]);
+    useEffect(() => { refreshScrollMax(); }, [renderedBody, blocks, mathPlugins, readerRevision, refreshScrollMax]);
+
+    // Per-tab reading position restore (SWITCH-01).
+    useLayoutEffect(() => {
+        const el = mainRef.current;
+        const outgoing = shownKeyRef.current;
+        if (!el || outgoing === docKey) return;
+        shownKeyRef.current = docKey;
+        const cache = scrollByKeyRef.current;
+        const visible = el.clientHeight > 0;
+        if (outgoing) {
+            cache.delete(outgoing);
+            if (visible) cache.set(outgoing, lastScrollTopRef.current);
+            while (cache.size > 40) cache.delete(cache.keys().next().value as string);
+        }
+        const saved = docKey ? cache.get(docKey) : undefined;
+        restoredScrollRef.current = visible && saved !== undefined;
+        el.scrollTop = restoredScrollRef.current ? saved! : 0;
+        lastScrollTopRef.current = el.scrollTop;
+        refreshScrollMax();
+    }, [docKey, refreshScrollMax]);
+
+    // Jump-to-line requests from the TOC / command palette (NAV-01). Reuses
+    // cached anchorList() binary search (PERF-B2) instead of walking the DOM.
+    useEffect(() => {
+        const handler = (e: Event) => {
+            // The tab switch already restored the exact reading position.
+            if ((e as CustomEvent).detail?.source === "tab-restore" && restoredScrollRef.current) return;
+            const line = Number((e as CustomEvent).detail?.line);
+            const container = mainRef.current;
+            if (!container || !Number.isFinite(line) || line < 1) return;
+            const list = anchorList(true);
+            if (!list || list.count === 0) return;
+            let lo = 0, hi = list.count - 1, best = -1;
+            while (lo <= hi) {
+                const mid = (lo + hi) >> 1;
+                if (list.lineAt(mid) <= line) { best = mid; lo = mid + 1; }
+                else hi = mid - 1;
+            }
+            if (best < 0) return;
+            // Land the block a few px below the top edge so active-line
+            // detection (which samples ~14px down) resolves to THIS block.
+            container.scrollTo({ top: list.topAt(best) - 8, behavior: "auto" });
+        };
+        window.addEventListener("paperling:goto-line", handler);
+        return () => window.removeEventListener("paperling:goto-line", handler);
+    }, [anchorList]);
+
+    // Snap to the top when a different file is opened, so you don't land
+    // mid-document at the previous file's scroll offset. NAV-04.
+    useEffect(() => {
+        const toTop = (e: Event) => {
+            if ((e as CustomEvent).detail?.source === "tab-restore" && restoredScrollRef.current) return;
+            if (mainRef.current) mainRef.current.scrollTop = 0;
+        };
+        window.addEventListener("paperling:scroll-top", toTop);
+        return () => window.removeEventListener("paperling:scroll-top", toTop);
     }, []);
 
     // A handoff/sync target set just before the body re-renders (switching
@@ -1694,7 +2067,8 @@ function MarkdownPreviewImpl({
                 pendingLineRef.current = null;
                 const el = mainRef.current;
                 if (!el) return;
-                const max = el.scrollHeight - el.clientHeight;
+                // PERF-B2: reuse cached scrollMaxRef instead of forcing reflow.
+                const max = scrollMaxRef.current || (el.scrollHeight - el.clientHeight);
                 if (max > 0) el.scrollTop = max * f;
             },
             getTopLine: () => {
@@ -1762,7 +2136,7 @@ function MarkdownPreviewImpl({
                 {/* The horizontal last-resort clip lives here, at pane width, so a
                     wide code block can leave the reading column. RLL-02. */}
                 <div className="preview-clip">
-                <div className={`preview-column ${readableLineLength ? "max-w-[800px] mx-auto" : "w-full"} px-8 pt-12 pb-28`}>
+                <div className={`preview-column ${readableLineLength ? "preview-column-bounded" : "w-full"} px-8 pt-12 pb-28`}>
                     {hasFrontmatter && (
                         <FrontmatterCard
                             key={docKey ?? "__no_doc__"}
@@ -1807,33 +2181,27 @@ function MarkdownPreviewImpl({
                             if (tag) window.dispatchEvent(new CustomEvent("paperling:search", { detail: { query: `#${tag}` } }));
                         }}
                     >
+                        <PreviewActionsContext.Provider value={actionsRef}>
+                        <BaseDirContext.Provider value={baseDir}>
                         <TocContext.Provider value={tocValue}>
                         {blocks ? (
-                            // Block-by-block (PERF-02): each wrapper is
+                            // Block-by-block (PERF-02 + PERF-A4): each wrapper is
                             // display:contents (no layout box) and carries the
-                            // block's line offset; the memoized block only
-                            // re-renders when its own text changes.
+                            // block's line offset; stable keys reconcile edited
+                            // blocks in place while untouched blocks skip renders.
                             blocks.map((b) => (
-                                <div key={`${b.key}-${readerRevision}`} className="md-block" data-line-offset={b.lineOffset}>
-                                    <MarkdownBlock
-                                        text={b.text}
-                                        remarkPlugins={remarkPlugins}
-                                        rehypePlugins={rehypePlugins}
-                                        components={components}
-                                    />
+                                <div key={`${b.stableKey}-${readerRevision}`} className="md-block" data-line-offset={b.lineOffset}>
+                                    <MarkdownBlock text={b.text} processor={processor} />
                                 </div>
                             ))
                         ) : (
                             <div key={readerRevision} className="md-whole">
-                                <MarkdownBlock
-                                    text={renderedBody}
-                                    remarkPlugins={remarkPlugins}
-                                    rehypePlugins={rehypePlugins}
-                                    components={components}
-                                />
+                                <MarkdownBlock text={renderedBody} processor={processor} />
                             </div>
                         )}
                         </TocContext.Provider>
+                        </BaseDirContext.Provider>
+                        </PreviewActionsContext.Provider>
                     </div>
                 </div>
                 </div>
@@ -1866,11 +2234,28 @@ function MarkdownPreviewImpl({
     );
 }
 
-// React.memo so we skip the heavy markdown re-parse + reconcile when only
-// the editor cursor moved or selection changed. App re-renders on every
-// keystroke (live `content` state); without memo, that re-render flowed
-// straight through and called react-markdown again with the same input.
-// All inputs to MarkdownPreview are either stable (callbacks via useCallback,
-// filePath/fileName) or genuine work triggers (debounced content) — the
-// default shallow prop comparator is exactly what we want.
-export const MarkdownPreview = memo(MarkdownPreviewImpl);
+// Custom comparator ignores unused legacy props (`fileName`, `fileSize`,
+// `onEditClick`) so App re-renders that only update `fileSize` on live typing
+// don't re-render MarkdownPreview while `content` is still debounced.
+function arePreviewPropsEqual(prev: MarkdownPreviewProps, next: MarkdownPreviewProps): boolean {
+    return (
+        prev.content === next.content &&
+        prev.liveContent === next.liveContent &&
+        prev.allowReaderEditing === next.allowReaderEditing &&
+        prev.readableLineLength === next.readableLineLength &&
+        prev.onLineChange === next.onLineChange &&
+        prev.filePath === next.filePath &&
+        prev.markdownBodyRef === next.markdownBodyRef &&
+        prev.textDirection === next.textDirection &&
+        prev.onContentChange === next.onContentChange &&
+        prev.onScrollFraction === next.onScrollFraction &&
+        prev.registerScroller === next.registerScroller &&
+        prev.onWikilinkClick === next.onWikilinkClick &&
+        prev.onNavigateRelative === next.onNavigateRelative &&
+        prev.onRendered === next.onRendered &&
+        prev.docKey === next.docKey &&
+        prev.onReaderSelection === next.onReaderSelection
+    );
+}
+
+export const MarkdownPreview = memo(MarkdownPreviewImpl, arePreviewPropsEqual);

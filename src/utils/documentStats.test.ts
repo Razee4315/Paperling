@@ -105,4 +105,16 @@ describe("countSourceWords", () => {
     it("returns 0 for empty input", () => {
         expect(countSourceWords("")).toBe(0);
     });
+
+    it("single-pass countWords and computeStats handle mixed CJK, Unicode, astral letters, and whitespace", () => {
+        expect(countWords("a你好b")).toBe(4);
+        expect(countWords("--你--")).toBe(1);
+        expect(countWords("café\u00A0привет\tمرحبا")).toBe(3);
+        expect(countWords("𝐀𝐁 123 ***")).toBe(2);
+        const s = computeStats("First line.\n\n\nSecond\u00A0line!\r\nThird line.");
+        expect(s.lines).toBe(5);
+        expect(s.paragraphs).toBe(2);
+        expect(s.words).toBe(6);
+        expect(s.charsNoSpaces).toBe("Firstline.Secondline!Thirdline.".length);
+    });
 });
