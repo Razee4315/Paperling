@@ -139,6 +139,23 @@ describe("prepareDocxHtml & print contrast", () => {
         expect(html).toContain("color: #111111;");
         expect(typeof printHtmlDocument).toBe("function");
     });
+
+    it("folds DOCX transforms into prepareExportHtml in a single pass and loads KaTeX CSS on demand", async () => {
+        const raw =
+            '<button>Copy</button><p><span class="katex"><annotation encoding="application/x-tex">a^2+b^2</annotation></span></p>' +
+            '<ul><li><input type="checkbox" checked="">Done</li></ul>';
+        const docxReady = await prepareExportHtml(raw, { forDocx: true });
+        expect(docxReady).not.toContain("<button");
+        expect(docxReady).toContain("<code>a^2+b^2</code>");
+        expect(docxReady).toContain("☑ Done");
+
+        // Non-math HTML omits KaTeX CSS; math HTML includes the loaded KaTeX stylesheet.
+        const plainHtml = generateHTML("<p>plain</p>", "t", "light", "inter", "medium", true, "", ".katex{font:normal 1em KaTeX_Main}");
+        expect(plainHtml).not.toContain(".katex{font:normal 1em KaTeX_Main}");
+        const mathCleaned = await prepareExportHtml('<span class="katex">x</span>');
+        const mathHtml = generateHTML(mathCleaned, "t", "light", "inter", "medium", true, "", ".katex{font:normal 1em KaTeX_Main}");
+        expect(mathHtml).toContain(".katex{font:normal 1em KaTeX_Main}");
+    });
 });
 
 describe("exportToDocx", () => {

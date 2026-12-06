@@ -109,6 +109,13 @@ describe("audit regression fixes", () => {
         expect(handleEnter(st("1. one\n", 6))?.text).toBe("1. one\n2. \n");
     });
 
+    it("Enter on a numbered list mid-line renumbers following items and preserves later prose/indents", () => {
+        const doc = "1. hello world\n2. second\n  1. nested\n3. third\nplain tail\n";
+        const r = handleEnter(st(doc, 8)); // split between "hello" and " world"
+        expect(r?.text).toBe("1. hello\n2.  world\n3. second\n  1. nested\n3. third\nplain tail\n");
+        expect(r?.selStart).toBe(12);
+    });
+
     it("wrapSelection unwraps markers INSIDE the selection (SHC-07)", () => {
         const r = wrapSelection(st("**bold**", 0, 8), "**");
         expect(r.text).toBe("bold");

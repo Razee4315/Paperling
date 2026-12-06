@@ -30,19 +30,28 @@ function classify(href: string): EditorLink | null {
     return { kind: "relative", target: h };
 }
 
-/** The link covering 0-based column `col` of `line`, or null. */
+const LINK_WINDOW = 500;
+
+/** The link covering 0-based column `col` of `line`, or null.
+ *  Bounded to a ±500-char window around `col` so huge minified/long lines
+ *  cannot trigger quadratic regex backtracking during Ctrl+mousemove. */
 export function linkAt(line: string, col: number): EditorLink | null {
-    const within = (m: RegExpMatchArray) => m.index !== undefined && col >= m.index && col <= m.index + m[0].length;
-    for (const m of line.matchAll(WIKILINK)) {
+    if (col < 0 || col > line.length) return null;
+    const winStart = Math.max(0, col - LINK_WINDOW);
+    const winEnd = Math.min(line.length, col + LINK_WINDOW);
+    const slice = winStart === 0 && winEnd === line.length ? line : line.slice(winStart, winEnd);
+    const localCol = col - winStart;
+    const within = (m: RegExpMatchArray) => m.index !== undefined && localCol >= m.index && localCol <= m.index + m[0].length;
+    for (const m of slice.matchAll(WIKILINK)) {
         if (within(m)) return { kind: "wikilink", target: m[1].trim() };
     }
-    for (const m of line.matchAll(MD_LINK)) {
+    for (const m of slice.matchAll(MD_LINK)) {
         if (within(m)) return classify(m[1]);
     }
-    for (const m of line.matchAll(AUTOLINK)) {
+    for (const m of slice.matchAll(AUTOLINK)) {
         if (within(m)) return classify(m[1]);
     }
-    for (const m of line.matchAll(BARE_URL)) {
+    for (const m of slice.matchAll(BARE_URL)) {
         if (within(m)) return classify(m[0]);
     }
     return null;

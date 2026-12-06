@@ -38,7 +38,7 @@ const parentFolderOf = (path: string): string => {
 
 export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSettings, onFileDrop, onOpenRecent, onOpenRecentFolder }: WelcomeScreenProps) {
     const { t, locale } = useI18n();
-    const [recents, setRecents] = useState<RecentFile[]>([]);
+    const [recents, setRecents] = useState<RecentFile[]>(getRecentFiles);
     const [recentFolders] = useState(getRecentFolders);
     const [missing, setMissing] = useState<Set<string>>(new Set());
     // Highlight while a markdown file is dragged over the welcome screen so
@@ -93,12 +93,11 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
     };
 
     useEffect(() => {
-        const list = getRecentFiles();
-        setRecents(list);
+        if (recents.length === 0) return;
         // Quick existence check for each — gray out missing entries
         let cancelled = false;
         Promise.all(
-            list.map(async (f) => {
+            recents.map(async (f) => {
                 try {
                     await invoke("get_file_info", { path: f.path });
                     return null;
@@ -111,6 +110,8 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
             setMissing(new Set(results.filter((p): p is string => !!p)));
         });
         return () => { cancelled = true; };
+        // Only run the existence sweep once on mount against the initial recents list.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     // Drag highlight via the NATIVE Tauri drag events. With Tauri's drag-drop

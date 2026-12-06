@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { TextCommandId } from "../utils/textCommands";
 
 export interface SlashCommand {
@@ -47,7 +47,7 @@ interface SlashMenuProps {
     onClose: () => void;
 }
 
-export function SlashMenu({ isOpen, position, query, onSelect, onClose }: SlashMenuProps) {
+export const SlashMenu = memo(function SlashMenu({ isOpen, position, query, onSelect, onClose }: SlashMenuProps) {
     const [activeIdx, setActiveIdx] = useState(0);
     const listRef = useRef<HTMLUListElement>(null);
     const menuRef = useRef<HTMLDivElement>(null);
@@ -152,4 +152,4 @@ export function SlashMenu({ isOpen, position, query, onSelect, onClose }: SlashM
             </ul>
         </div>
     );
-}
+});

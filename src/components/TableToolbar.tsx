@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import type { Align, TableOp } from "../utils/tableModel";
 import { useI18n, type TKey } from "../i18n";
 
@@ -33,7 +33,7 @@ const ALIGN_BTNS: Array<Btn & { align: Align }> = [
     { op: { kind: "align", align: "right" }, align: "right", icon: "format_align_right", titleKey: "tableToolbar.alignRight" },
 ];
 
-export function TableToolbar({ anchor, activeAlign, onOp }: TableToolbarProps) {
+export const TableToolbar = memo(function TableToolbar({ anchor, activeAlign, onOp }: TableToolbarProps) {
     const { t } = useI18n();
     const ref = useRef<HTMLDivElement>(null);
     const [adjusted, setAdjusted] = useState<{ left: number; top: number } | null>(null);
@@ -51,7 +51,7 @@ export function TableToolbar({ anchor, activeAlign, onOp }: TableToolbarProps) {
         // Float just above the table, but never tuck under the ~48px app title
         // bar (where it would cover the window controls) for a top-of-doc table.
         const top = Math.max(48, anchor.y - rect.height - 6);
-        setAdjusted({ left, top });
+        setAdjusted((prev) => (prev && prev.left === left && prev.top === top ? prev : { left, top }));
     }, [anchor]);
 
     if (!anchor) return null;
@@ -104,4 +104,4 @@ export function TableToolbar({ anchor, activeAlign, onOp }: TableToolbarProps) {
             {button({ op: { kind: "format" }, icon: "grid_on", titleKey: "tableToolbar.tidy" })}
         </div>
     );
-}
+});

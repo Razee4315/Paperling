@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { IS_TOUCH } from "../utils/platform";
 import { useI18n } from "../i18n";
 
@@ -61,10 +61,23 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
     const { t } = useI18n();
     const listRef = useRef<HTMLDivElement>(null);
     const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+    const tabRefCallbacks = useRef<Map<string, (el: HTMLDivElement | null) => void>>(new Map());
+    const getTabRef = useCallback((id: string) => {
+        let cb = tabRefCallbacks.current.get(id);
+        if (!cb) {
+            cb = (el: HTMLDivElement | null) => {
+                if (el) tabRefs.current.set(id, el);
+                else {
+                    tabRefs.current.delete(id);
+                    tabRefCallbacks.current.delete(id);
+                }
+            };
+            tabRefCallbacks.current.set(id, cb);
+        }
+        return cb;
+    }, []);
     const [dragIndex, setDragIndex] = useState<number | null>(null);
     const [overIndex, setOverIndex] = useState<number | null>(null);
-    // How far the dragged tab has followed the pointer, in px.
-    const [dragDx, setDragDx] = useState(0);
     // True for the frame after a drop, so tabs snap into their new DOM order
     // instead of animating out of their old shifted positions.
     const [settling, setSettling] = useState(false);
@@ -78,14 +91,25 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
     // macOS webview, so `draggable` tabs never moved there. TABS-24.
     // `rects` is the strip's layout at drag start: once tabs are transformed,
     // live bounding rects would chase their own animation.
+    // `dx` is applied directly to the dragged DOM element in rAF so continuous
+    // pointer movement does not re-render React on every pixel.
     const mouseDragRef = useRef<{
         pointerId: number;
+        id: string;
         from: number;
         x: number;
+        dx: number;
+        raf: number;
+        el: HTMLDivElement | null;
         started: boolean;
         over: number;
         rects: { left: number; right: number }[];
     } | null>(null);
+
+    useEffect(() => () => {
+        const drag = mouseDragRef.current;
+        if (drag?.raf) window.cancelAnimationFrame(drag.raf);
+    }, []);
 
     // Keep the active tab scrolled into view when it changes (e.g. Ctrl+Tab to a
     // tab that's currently off-screen in an overflowing bar). TABS-13.
@@ -114,7 +138,18 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
     const onPointerDown = (e: React.PointerEvent, id: string, index: number) => {
         if (e.pointerType !== "touch") {
             if (e.button !== 0 || !onReorder) return;
-            mouseDragRef.current = { pointerId: e.pointerId, from: index, x: e.clientX, started: false, over: index, rects: [] };
+            mouseDragRef.current = {
+                pointerId: e.pointerId,
+                id,
+                from: index,
+                x: e.clientX,
+                dx: 0,
+                raf: 0,
+                el: null,
+                started: false,
+                over: index,
+                rects: [],
+            };
             return;
         }
         if (!onContextMenu) return;
@@ -136,6 +171,7 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
             if (!drag.started) {
                 if (Math.abs(e.clientX - drag.x) < DRAG_START_PX) return;
                 drag.started = true;
+                drag.el = tabRefs.current.get(drag.id) ?? (e.currentTarget as HTMLDivElement);
                 drag.rects = tabs.map((t) => {
                     const r = tabRefs.current.get(t.id)?.getBoundingClientRect();
                     return { left: r?.left ?? 0, right: r?.right ?? 0 };
@@ -152,7 +188,15 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
                 Math.max(e.clientX - drag.x, rects[0].left - origin.left),
                 rects[rects.length - 1].right - origin.right,
             );
-            setDragDx(dx);
+            drag.dx = dx;
+            if (!drag.raf) {
+                drag.raf = window.requestAnimationFrame(() => {
+                    drag.raf = 0;
+                    if (mouseDragRef.current === drag && drag.el) {
+                        drag.el.style.transform = drag.dx ? `translateX(${drag.dx}px)` : "";
+                    }
+                });
+            }
             // Its slot is wherever its centre now sits.
             const over = tabIndexAtX(rects, (origin.left + origin.right) / 2 + dx);
             if (over !== drag.over) {
@@ -172,6 +216,11 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
         const drag = mouseDragRef.current;
         if (!drag || drag.pointerId !== e.pointerId) return;
         mouseDragRef.current = null;
+        if (drag.raf) {
+            window.cancelAnimationFrame(drag.raf);
+            drag.raf = 0;
+        }
+        if (drag.el) drag.el.style.transform = "";
         if (!drag.started) return;
         // The click that follows the release must not also select the tab. If
         // no click comes (released off the strip), drop the flag after this
@@ -181,7 +230,6 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
         if (commit && drag.over >= 0 && drag.over !== drag.from) onReorder?.(drag.from, drag.over);
         setDragIndex(null);
         setOverIndex(null);
-        setDragDx(0);
         setSettling(true);
         window.requestAnimationFrame(() => setSettling(false));
     };
@@ -230,7 +278,7 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
                 const isActive = tab.id === activeId;
                 const isDragged = dragIndex === index;
                 let offset = 0;
-                if (isDragged) offset = dragDx;
+                if (isDragged) offset = mouseDragRef.current?.dx ?? 0;
                 else if (dragIndex !== null && overIndex !== null) {
                     const r = mouseDragRef.current?.rects[dragIndex];
                     offset = tabShiftFor(index, dragIndex, overIndex, r ? r.right - r.left : 0);
@@ -238,10 +286,7 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
                 return (
                     <div
                         key={tab.id}
-                        ref={(el) => {
-                            if (el) tabRefs.current.set(tab.id, el);
-                            else tabRefs.current.delete(tab.id);
-                        }}
+                        ref={getTabRef(tab.id)}
                         role="tab"
                         aria-selected={isActive}
                         tabIndex={isActive ? 0 : -1}

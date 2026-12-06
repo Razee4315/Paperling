@@ -28,8 +28,10 @@ interface AIPanelProps {
     maxWidth?: string;
     isOpen: boolean;
     onClose: () => void;
-    /** Current document text. */
-    note: string;
+    /** Current document text (or pass `getNote` to read on demand without re-rendering on keystrokes). */
+    note?: string;
+    /** Lazy document reader so the shell does not have to re-render AIPanel on every editor keystroke. */
+    getNote?: () => string;
     fileName: string;
     /** Currently-selected text in the editor, if any. */
     selectionText: string;
@@ -85,6 +87,8 @@ function AiMarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>
     }
     return null;
 }
+
+const AI_REMARK_PLUGINS = [remarkGfm];
 
 const AI_MARKDOWN_COMPONENTS = {
     img: (props: React.ImgHTMLAttributes<HTMLImageElement>) => <AiMarkdownImage {...props} />,
@@ -143,7 +147,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
                     {m.content ? (
                         <>
                             <div className="markdown-body !text-sm [&_*]:!text-sm [&_h1]:!text-base [&_h2]:!text-sm [&_pre]:!text-xs">
-                                <Markdown remarkPlugins={[remarkGfm]} components={AI_MARKDOWN_COMPONENTS}>{m.content}</Markdown>
+                                <Markdown remarkPlugins={AI_REMARK_PLUGINS} components={AI_MARKDOWN_COMPONENTS}>{m.content}</Markdown>
                             </div>
                             {!busy && (
                                 <div className="flex justify-end mt-1">
@@ -171,7 +175,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
     );
 });
 
-function AIPanelImpl({ isOpen, onClose, note, fileName, selectionText, aiConfig, onProposeEdit, onDiscardEdit, docKey, width, onWidthChange, maxWidth }: AIPanelProps) {
+function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, aiConfig, onProposeEdit, onDiscardEdit, docKey, width, onWidthChange, maxWidth }: AIPanelProps) {
     // Stored chats (#111). Closing the panel unmounts it, so message state used
     // to die with it. Read the saved history once, then resume the most recent
     // chat, which makes close/reopen and app restarts non-destructive.
@@ -201,8 +205,19 @@ function AIPanelImpl({ isOpen, onClose, note, fileName, selectionText, aiConfig,
     const [editingIndex, setEditingIndex] = useState<number | null>(null);
     const savedDraftRef = useRef("");
     const [replyReview, setReplyReview] = useState<{ text: string; note: string; docKey: string | null | undefined } | null>(null);
-    const contextRef = useRef({ note, docKey });
-    contextRef.current = { note, docKey };
+    const noteRef = useRef(note);
+    noteRef.current = note;
+    const getNoteRef = useRef(getNote);
+    getNoteRef.current = getNote;
+    const readNote = useCallback(() => (getNoteRef.current ? getNoteRef.current() : (noteRef.current ?? "")), []);
+    const contextRef = useRef({ docKey });
+    contextRef.current = { docKey };
+    const messagesRef = useRef(messages);
+    messagesRef.current = messages;
+    const busyRef = useRef(busy);
+    busyRef.current = busy;
+    const editingIndexRef = useRef(editingIndex);
+    editingIndexRef.current = editingIndex;
 
     const configured = !!aiConfig.endpoint && !!aiConfig.model;
 
@@ -305,33 +320,86 @@ function AIPanelImpl({ isOpen, onClose, note, fileName, selectionText, aiConfig,
 
         const ctrl = new AbortController();
         abortRef.current = ctrl;
+        const currentNote = readNote();
+        let pendingDelta = "";
+        let tokenRaf = 0;
+        let hasFlushedFirst = false;
+        const cancelTokenRaf = () => {
+            if (tokenRaf) {
+                cancelAnimationFrame(tokenRaf);
+                tokenRaf = 0;
+            }
+        };
+        const flushPendingTokens = () => {
+            cancelTokenRaf();
+            if (!pendingDelta) return;
+            if (abortRef.current !== ctrl || ctrl.signal.aborted) {
+                pendingDelta = "";
+                return;
+            }
+            const chunk = pendingDelta;
+            pendingDelta = "";
+            setMessages((prev) => {
+                const copy = prev.slice();
+                const cur = copy[assistantIdx];
+                if (cur) copy[assistantIdx] = { role: "assistant", content: cur.content + chunk };
+                return copy;
+            });
+        };
+        const onAbort = () => {
+            cancelTokenRaf();
+            if (!replacingTranscript && pendingDelta && abortRef.current === ctrl) {
+                const chunk = pendingDelta;
+                pendingDelta = "";
+                setMessages((prev) => {
+                    const copy = prev.slice();
+                    const cur = copy[assistantIdx];
+                    if (cur) copy[assistantIdx] = { role: "assistant", content: cur.content + chunk };
+                    return copy;
+                });
+            } else {
+                pendingDelta = "";
+            }
+        };
+        ctrl.signal.addEventListener("abort", onAbort, { once: true });
         try {
             const msgs = mode === "agent"
-                ? buildAgentMessages(history, note, selectionText, text)
-                : buildAskMessages(history, note, selectionText, text);
+                ? buildAgentMessages(history, currentNote, selectionText, text)
+                : buildAskMessages(history, currentNote, selectionText, text);
             const full = await streamChat(msgs, aiConfig, {
                 signal: ctrl.signal,
                 onToken: (delta) => {
                     if (abortRef.current !== ctrl || ctrl.signal.aborted) return;
-                    setMessages((prev) => {
-                        const copy = prev.slice();
-                        const cur = copy[assistantIdx];
-                        if (cur) copy[assistantIdx] = { role: "assistant", content: cur.content + delta };
-                        return copy;
-                    });
+                    pendingDelta += delta;
+                    if (!hasFlushedFirst) {
+                        hasFlushedFirst = true;
+                        flushPendingTokens();
+                        return;
+                    }
+                    if (!tokenRaf) {
+                        tokenRaf = requestAnimationFrame(() => {
+                            tokenRaf = 0;
+                            flushPendingTokens();
+                        });
+                    }
                 },
             });
-            if (abortRef.current !== ctrl || ctrl.signal.aborted) return;
+            if (abortRef.current !== ctrl || ctrl.signal.aborted) {
+                cancelTokenRaf();
+                pendingDelta = "";
+                return;
+            }
+            flushPendingTokens();
             if (!full.trim()) throw new Error("AI returned an empty response. Try again or check the endpoint.");
             // Agent mode: if the reply was edit blocks, apply them and hand the
             // proposed document to the editor for review (replacing the raw blocks
             // that briefly streamed into the bubble with a clean summary).
             if (mode === "agent") {
-                if (contextRef.current.note !== note || contextRef.current.docKey !== docKey) {
+                if (readNote() !== currentNote || contextRef.current.docKey !== docKey) {
                     setError("The document changed while the reply was generated. No changes were proposed; send again for the current document.");
                     return;
                 }
-                const res = parseEdits(full, note);
+                const res = parseEdits(full, currentNote);
                 if (res.hasEdits) {
                     let summary: string;
                     if (res.applied > 0) {
@@ -348,16 +416,36 @@ function AIPanelImpl({ isOpen, onClose, note, fileName, selectionText, aiConfig,
                 }
                 else {
                     setError("No document changes were proposed. This reply contains no valid edit blocks. You can retry with a clearer request, or review the full reply as a replacement document below.");
-                    if (full.trim()) setReplyReview({ text: full, note, docKey });
+                    if (full.trim()) setReplyReview({ text: full, note: currentNote, docKey });
                 }
             }
         } catch (e) {
-            if (abortRef.current !== ctrl) return;
+            cancelTokenRaf();
+            if (abortRef.current !== ctrl) {
+                pendingDelta = "";
+                return;
+            }
             if ((e as Error).name !== "AbortError") setError((e as Error).message);
-            if (replacingTranscript) restoreTranscript();
-            // New questions keep any useful partial answer; empty bubbles go.
-            else setMessages((prev) => (prev[assistantIdx]?.content ? prev : prev.slice(0, assistantIdx)));
+            if (replacingTranscript) {
+                pendingDelta = "";
+                restoreTranscript();
+            } else {
+                // New questions keep any useful partial answer; empty bubbles go.
+                const flushedChunk = pendingDelta;
+                pendingDelta = "";
+                setMessages((prev) => {
+                    const cur = prev[assistantIdx];
+                    const combined = (cur?.content ?? "") + flushedChunk;
+                    if (!combined) return prev.slice(0, assistantIdx);
+                    if (!flushedChunk) return prev;
+                    const copy = prev.slice();
+                    copy[assistantIdx] = { role: "assistant", content: combined };
+                    return copy;
+                });
+            }
         } finally {
+            cancelTokenRaf();
+            ctrl.signal.removeEventListener("abort", onAbort);
             if (abortRef.current === ctrl) {
                 // A late Stop may race with a successful transport completion.
                 if (ctrl.signal.aborted && replacingTranscript) restoreTranscript();
@@ -366,7 +454,10 @@ function AIPanelImpl({ isOpen, onClose, note, fileName, selectionText, aiConfig,
                 abortRef.current = null;
             }
         }
-    }, [input, busy, configured, messages, editingIndex, note, docKey, selectionText, aiConfig, mode, onProposeEdit, onDiscardEdit]);
+    }, [input, busy, configured, messages, editingIndex, readNote, docKey, selectionText, aiConfig, mode, onProposeEdit, onDiscardEdit]);
+
+    const sendRef = useRef(send);
+    sendRef.current = send;
 
     const stop = useCallback(() => abortRef.current?.abort(), []);
 
@@ -381,15 +472,20 @@ function AIPanelImpl({ isOpen, onClose, note, fileName, selectionText, aiConfig,
         onDiscardEdit?.();
         return originalTranscript;
     }, [onDiscardEdit]);
-    const editMessage = (index: number) => {
-        if (busy) return;
-        if (editingIndex == null) savedDraftRef.current = inputDraftRef.current;
-        const text = messages[index].content;
+    const editMessage = useCallback((index: number) => {
+        if (busyRef.current) return;
+        if (editingIndexRef.current == null) savedDraftRef.current = inputDraftRef.current;
+        const msg = messagesRef.current[index];
+        if (!msg) return;
+        const text = msg.content;
         setEditingIndex(index);
         setInput(text);
         inputDraftRef.current = text;
         if (inputRef.current) { inputRef.current.value = text; inputRef.current.focus(); }
-    };
+    }, []);
+    const handleRegenerate = useCallback((text: string, idx: number) => {
+        void sendRef.current({ text, history: messagesRef.current.slice(0, idx) });
+    }, []);
     const cancelEdit = () => {
         setEditingIndex(null);
         setInput(savedDraftRef.current);
@@ -483,6 +579,14 @@ function AIPanelImpl({ isOpen, onClose, note, fileName, selectionText, aiConfig,
     }, [isOpen, historyOpen, onClose]);
 
     if (!isOpen) return null;
+
+    let lastUserIdx = -1;
+    for (let idx = messages.length - 1; idx >= 0; idx--) {
+        if (messages[idx].role === "user") {
+            lastUserIdx = idx;
+            break;
+        }
+    }
 
     // Enter-to-send is a desktop convention. On a phone the return key is where
     // newline lives (there is no Shift to hold), and Enter-that-sends posts
@@ -652,9 +756,9 @@ function AIPanelImpl({ isOpen, onClose, note, fileName, selectionText, aiConfig,
                             i={i}
                             busy={busy}
                             copied={copiedIdx === i}
-                            canRegenerate={m.role === "user" && !messages.slice(i + 1).some((next) => next.role === "user")}
+                            canRegenerate={i === lastUserIdx}
                             onEdit={editMessage}
-                            onRegenerate={(text, idx) => void send({ text, history: messages.slice(0, idx) })}
+                            onRegenerate={handleRegenerate}
                             onCopy={copyReply}
                         />
                     ))
@@ -663,7 +767,7 @@ function AIPanelImpl({ isOpen, onClose, note, fileName, selectionText, aiConfig,
                     <div className="px-3 py-2 text-xs text-[var(--danger)] bg-[var(--danger)]/10 rounded-[var(--radius-sm)] whitespace-pre-wrap">{error}</div>
                 )}
                 {replyReview && <button className="text-xs underline text-[var(--text-primary)]" onClick={() => {
-                    if (contextRef.current.note !== replyReview.note || contextRef.current.docKey !== replyReview.docKey) {
+                    if (readNote() !== replyReview.note || contextRef.current.docKey !== replyReview.docKey) {
                         setError("The document changed. Send again before reviewing a replacement.");
                         setReplyReview(null);
                         return;

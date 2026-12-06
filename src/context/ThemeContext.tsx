@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, ReactNode } from 'react';
 import { ensureFontLoaded } from '../fonts';
 import { getFontStack, sanitizeCustomFontFamily } from '../utils/fontFamily';
 import { parseZoom, stepZoom, ZOOM_DEFAULT } from '../utils/zoom';
@@ -166,18 +166,21 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         getValidated(FONT_SIZE_STORAGE_KEY, VALID_FONT_SIZES, 'medium')
     );
 
-    const setTheme = (newTheme: Theme) => {
+    const themeRef = useRef(theme);
+    themeRef.current = theme;
+
+    const setTheme = useCallback((newTheme: Theme) => {
         setFollowSystemState(false);
         setThemeState(newTheme);
         localStorage.setItem(THEME_STORAGE_KEY, newTheme);
-    };
+    }, []);
 
-    const setFollowSystem = (follow: boolean) => {
+    const setFollowSystem = useCallback((follow: boolean) => {
         setFollowSystemState(follow);
         if (follow) setThemeState(systemTheme(systemPrefersDark()));
         // Turning it off keeps what is on screen as the explicit choice.
-        localStorage.setItem(THEME_STORAGE_KEY, follow ? SYSTEM_THEME : theme);
-    };
+        localStorage.setItem(THEME_STORAGE_KEY, follow ? SYSTEM_THEME : themeRef.current);
+    }, []);
 
     // Track the OS setting live while following it (sunset auto-switch, or the
     // user flipping dark mode with the app open).
@@ -227,26 +230,26 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         window.dispatchEvent(new Event('resize'));
     }, [zoom]);
 
-    const setAccent = (newAccent: AccentId) => {
+    const setAccent = useCallback((newAccent: AccentId) => {
         setAccentState(newAccent);
         localStorage.setItem(ACCENT_STORAGE_KEY, newAccent);
-    };
+    }, []);
 
-    const setFont = (newFont: FontFamily) => {
+    const setFont = useCallback((newFont: FontFamily) => {
         setFontState(newFont);
         localStorage.setItem(FONT_STORAGE_KEY, newFont);
-    };
+    }, []);
 
-    const setCustomFont = (newFont: string) => {
+    const setCustomFont = useCallback((newFont: string) => {
         const safeFont = sanitizeCustomFontFamily(newFont);
         setCustomFontState(safeFont);
         localStorage.setItem(CUSTOM_FONT_STORAGE_KEY, safeFont);
-    };
+    }, []);
 
-    const setFontSize = (newSize: FontSize) => {
+    const setFontSize = useCallback((newSize: FontSize) => {
         setFontSizeState(newSize);
         localStorage.setItem(FONT_SIZE_STORAGE_KEY, newSize);
-    };
+    }, []);
 
     // Apply theme, font, font size, and accent to document in a single effect.
     // Also lazy-load the chosen body font's CSS (no-op for the eager Inter
@@ -262,8 +265,45 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         applyAccentVars(accent, el);
     }, [theme, font, fontSize, customFont, accent]);
 
+    const contextValue = useMemo(
+        () => ({
+            theme,
+            setTheme,
+            followSystem,
+            setFollowSystem,
+            zoom,
+            zoomBy,
+            resetZoom,
+            accent,
+            setAccent,
+            font,
+            setFont,
+            customFont,
+            setCustomFont,
+            fontSize,
+            setFontSize,
+        }),
+        [
+            theme,
+            setTheme,
+            followSystem,
+            setFollowSystem,
+            zoom,
+            zoomBy,
+            resetZoom,
+            accent,
+            setAccent,
+            font,
+            setFont,
+            customFont,
+            setCustomFont,
+            fontSize,
+            setFontSize,
+        ],
+    );
+
     return (
-        <ThemeContext.Provider value={{ theme, setTheme, followSystem, setFollowSystem, zoom, zoomBy, resetZoom, accent, setAccent, font, setFont, customFont, setCustomFont, fontSize, setFontSize }}>
+        <ThemeContext.Provider value={contextValue}>
             {children}
         </ThemeContext.Provider>
     );

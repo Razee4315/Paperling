@@ -406,28 +406,40 @@ export function handleEnter(state: EditorState, opts?: EditorKeyOpts): EditorRes
         // same-indent items below it (2.→3.→4. …, stopping at the first line
         // that breaks the chain). The old code only incremented the new item,
         // leaving the rest of the list stale after any insert. SHC-06.
+        // Walk forward line-by-line via indexOf("\n") rather than splitting
+        // the entire remainder of the document on every Enter.
         let nextMarker = marker;
-        const lineEnd = lineEndIndex(text, selStart);
+        const lineEnd = fullLineEnd;
         const remainder = text.slice(selStart, lineEnd); // rest of the caret line ("" at line end)
         const newline = text.slice(lineEnd, lineEnd + 1); // the line's "\n", or "" at EOF
-        const afterLine = text.slice(lineEnd + 1); // lines after the caret line
         let tail: string;
         const numMatch = marker.match(/^(\d+)\.$/);
-        if (numMatch && afterLine) {
+        if (numMatch && lineEnd + 1 < text.length) {
             const current = parseInt(numMatch[1], 10);
             nextMarker = `${current + 1}.`;
-            const restLines = afterLine.split("\n");
+            const changed: string[] = [];
+            let scan = lineEnd + 1;
             let expected = current + 2;
-            for (let i = 0; i < restLines.length; i++) {
-                const m = restLines[i].match(/^(\s*)(\d+)(\.\s)/);
+            while (scan < text.length) {
+                const nl = text.indexOf("\n", scan);
+                const end = nl === -1 ? text.length : nl;
+                const lineStr = text.slice(scan, end);
+                const m = lineStr.match(/^(\s*)(\d+)(\.\s)/);
                 if (!m || m[1] !== indent || parseInt(m[2], 10) !== expected - 1) break;
-                restLines[i] = `${m[1]}${expected}${m[3]}` + restLines[i].slice(m[0].length);
+                changed.push(`${m[1]}${expected}${m[3]}${lineStr.slice(m[0].length)}${nl === -1 ? "" : "\n"}`);
                 expected++;
+                if (nl === -1) {
+                    scan = text.length;
+                    break;
+                }
+                scan = nl + 1;
             }
-            tail = remainder + newline + restLines.join("\n");
+            tail = changed.length > 0
+                ? remainder + newline + changed.join("") + text.slice(scan)
+                : text.slice(selStart);
         } else {
             if (numMatch) nextMarker = `${parseInt(numMatch[1], 10) + 1}.`;
-            tail = remainder + newline + afterLine;
+            tail = text.slice(selStart);
         }
 
         const insert = `\n${indent}${nextMarker} ${taskBox}`;
