@@ -12,6 +12,11 @@ import {
     getLocalePreference, setLocalePreference,
     getZenMode, setZenMode,
     getAIHistoryTurns, setAIHistoryTurns, AI_HISTORY_TURNS_DEFAULT, AI_HISTORY_TURNS_MAX,
+    getReadingWidthMode, setReadingWidthMode,
+    getReadingWidthPx, setReadingWidthPx,
+    getReadableLineLength, setReadableLineLength,
+    applyReadingWidth,
+    READING_WIDTH_DEFAULT_PX, READING_WIDTH_MIN_PX, READING_WIDTH_MAX_PX,
 } from "./persistence";
 
 beforeEach(() => localStorage.clear());
@@ -252,5 +257,49 @@ describe("locale preference (I18N-02)", () => {
         }
         localStorage.setItem("paperling:locale", JSON.stringify("it"));
         expect(getLocalePreference()).toBe("system");
+    });
+});
+
+describe("reading width (#320, RLL-01)", () => {
+    it("defaults to 'default' (800px) and migrates legacy readableLineLength=false to 'full'", () => {
+        expect(getReadingWidthMode()).toBe("default");
+        expect(getReadingWidthPx()).toBe(READING_WIDTH_DEFAULT_PX);
+        expect(getReadableLineLength()).toBe(true);
+
+        localStorage.setItem("paperling:readableLineLength", JSON.stringify(false));
+        expect(getReadingWidthMode()).toBe("full");
+        expect(getReadableLineLength()).toBe(false);
+    });
+
+    it("round-trips mode and clamps custom width into valid bounds", () => {
+        setReadingWidthMode("custom");
+        expect(getReadingWidthMode()).toBe("custom");
+        expect(getReadableLineLength()).toBe(true);
+
+        setReadingWidthPx(1120);
+        expect(getReadingWidthPx()).toBe(1120);
+
+        setReadingWidthPx(100);
+        expect(getReadingWidthPx()).toBe(READING_WIDTH_MIN_PX);
+
+        setReadingWidthPx(9999);
+        expect(getReadingWidthPx()).toBe(READING_WIDTH_MAX_PX);
+
+        setReadableLineLength(false);
+        expect(getReadingWidthMode()).toBe("full");
+    });
+
+    it("applies CSS custom properties onto documentElement", () => {
+        applyReadingWidth("default", 1100);
+        expect(document.documentElement.style.getPropertyValue("--reading-width")).toBe("800px");
+        expect(document.documentElement.style.getPropertyValue("--editor-reading-width")).toBe("820px");
+
+        applyReadingWidth("full", 1100);
+        expect(document.documentElement.style.getPropertyValue("--reading-width")).toBe("none");
+        expect(document.documentElement.style.getPropertyValue("--editor-reading-width")).toBe("none");
+
+        applyReadingWidth("custom", 1100);
+        expect(document.documentElement.style.getPropertyValue("--reading-width")).toBe("1100px");
+        expect(document.documentElement.style.getPropertyValue("--editor-reading-width")).toBe("1120px");
     });
 });

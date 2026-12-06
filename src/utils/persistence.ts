@@ -29,7 +29,13 @@ export function migrateLegacyKeys(): void {
         }
     } catch { /* storage unavailable — nothing to migrate */ }
 }
-migrateLegacyKeys();
+// Skip the full localStorage scan on normal returning launches once the profile
+// has already been initialized under the current "paperling:" prefix (PERF-BOOT).
+try {
+    if (typeof localStorage !== "undefined" && localStorage.getItem("paperling:defaultsVersion") === null) {
+        migrateLegacyKeys();
+    }
+} catch { /* storage unavailable */ }
 
 const KEY_RECENT_FILES = "paperling:recentFiles";
 const KEY_LAST_FILE = "paperling:lastFile";
@@ -109,7 +115,7 @@ export const addRecentFile = (path: string, name: string): RecentFile[] => {
 const setRecentPin = (path: string, pinned: boolean): RecentFile[] => {
     const list = readRecentFiles().map((f) => (f.path === path ? { ...f, pinned } : f));
     safeSet(KEY_RECENT_FILES, list);
-    return getRecentFiles();
+    return [...list.filter((f) => f.pinned), ...list.filter((f) => !f.pinned)];
 };
 
 export const pinRecentFile = (path: string): RecentFile[] => setRecentPin(path, true);
@@ -274,13 +280,63 @@ export const getWorkspaceDirectory = (): string | null => {
 };
 export const setWorkspaceDirectory = (v: string | null): void => safeSet("paperling:workspaceDirectory", v);
 
-// Readable line length (RLL-01): center the preview in a comfortable
-// ~800px column, Obsidian-style. ON by default — long measure (~100+ chars)
-// is measurably harder to read, and the pre-#205 behavior is the better
-// default; the toggle exists for users who want the full window width.
+// Reading width (RLL-01 / #320): controls the preview column width (and
+// matching readable editor column). Replaces the binary toggle with Default
+// (800px), Full (unbounded), and Custom (480–1600px), while keeping full
+// backwards compatibility with the legacy `paperling:readableLineLength` key.
 const KEY_READABLE_LINE_LENGTH = "paperling:readableLineLength";
-export const getReadableLineLength = (): boolean => safeGet<boolean>(KEY_READABLE_LINE_LENGTH, true);
-export const setReadableLineLength = (v: boolean): void => safeSet(KEY_READABLE_LINE_LENGTH, v);
+const KEY_READING_WIDTH_MODE = "paperling:readingWidthMode";
+const KEY_READING_WIDTH_PX = "paperling:readingWidthPx";
+export type ReadingWidthMode = "default" | "full" | "custom";
+export const READING_WIDTH_DEFAULT_PX = 800;
+export const READING_WIDTH_MIN_PX = 480;
+export const READING_WIDTH_MAX_PX = 1600;
+export const READING_WIDTH_STEP_PX = 20;
+
+export function clampReadingWidthPx(value: number): number {
+    if (!Number.isFinite(value)) return READING_WIDTH_DEFAULT_PX;
+    const rounded = Math.round(value / 10) * 10;
+    return Math.min(READING_WIDTH_MAX_PX, Math.max(READING_WIDTH_MIN_PX, rounded));
+}
+
+export const getReadingWidthMode = (): ReadingWidthMode => {
+    const stored = safeGet<unknown>(KEY_READING_WIDTH_MODE, null);
+    if (stored === "default" || stored === "full" || stored === "custom") return stored;
+    // Legacy migration: existing users who turned off Readable line length stay on Full width.
+    return safeGet<boolean>(KEY_READABLE_LINE_LENGTH, true) ? "default" : "full";
+};
+export const setReadingWidthMode = (mode: ReadingWidthMode): void => {
+    safeSet(KEY_READING_WIDTH_MODE, mode);
+    safeSet(KEY_READABLE_LINE_LENGTH, mode !== "full");
+};
+
+export const getReadingWidthPx = (): number => {
+    const stored = safeGet<unknown>(KEY_READING_WIDTH_PX, READING_WIDTH_DEFAULT_PX);
+    return typeof stored === "number" ? clampReadingWidthPx(stored) : READING_WIDTH_DEFAULT_PX;
+};
+export const setReadingWidthPx = (px: number): void => {
+    safeSet(KEY_READING_WIDTH_PX, clampReadingWidthPx(px));
+};
+
+/** Apply the reading-width CSS custom properties directly on :root for zero-re-render 60fps updates (#320). */
+export function applyReadingWidth(mode: ReadingWidthMode, customPx: number): void {
+    if (typeof document === "undefined") return;
+    const el = document.documentElement;
+    if (mode === "full") {
+        el.style.setProperty("--reading-width", "none");
+        el.style.setProperty("--editor-reading-width", "none");
+    } else if (mode === "custom") {
+        const px = clampReadingWidthPx(customPx);
+        el.style.setProperty("--reading-width", `${px}px`);
+        el.style.setProperty("--editor-reading-width", `${px + 20}px`);
+    } else {
+        el.style.setProperty("--reading-width", `${READING_WIDTH_DEFAULT_PX}px`);
+        el.style.setProperty("--editor-reading-width", `${READING_WIDTH_DEFAULT_PX + 20}px`);
+    }
+}
+
+export const getReadableLineLength = (): boolean => getReadingWidthMode() !== "full";
+export const setReadableLineLength = (v: boolean): void => setReadingWidthMode(v ? "default" : "full");
 
 // Text direction (issue #216, BIDI-01): "auto" gives each line/block the
 // direction of its first strong character; "rtl"/"ltr" force one direction
