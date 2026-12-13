@@ -1,5 +1,9 @@
 ---
 import Base from "../../layouts/Base.astro";
+import showcase from "../../assets/screenshots/showcase-dark.png";
+import files from "../../assets/screenshots/file-explorer.png";
+import commands from "../../assets/screenshots/command-palette.png";
+import mobile from "../../assets/screenshots/mobile-reader.png";
 import Aside from "../../components/Aside.astro";
 import { Image } from "astro:assets";
 import { features, url } from "../../lib/site";
@@ -11,6 +15,22 @@ export function getStaticPaths() {
   }));
 }
 const { feature } = Astro.props;
+const shots: Record<string, [ImageMetadata, string]> = {
+  "local-files": [files, "A Markdown folder open in Paperling’s file explorer"],
+  "focused-writing": [
+    commands,
+    "Paperling’s command palette over an open document",
+  ],
+  "math-and-diagrams": [
+    showcase,
+    "A rendered equation and a flowchart beside their Markdown source",
+  ],
+  "live-preview": [
+    mobile,
+    "A field note and task list in Paperling’s Android Reader",
+  ],
+};
+const shot = shots[feature.slug];
 ---
 
 <Base
@@ -51,6 +71,15 @@ const { feature } = Astro.props;
               Paste this into Code view, then open Split view to see the result.
             </p>
           </>
+        )}
+        {shot && (
+          <Image
+            src={shot[0]}
+            alt={shot[1]}
+            widths={[400, 800, 1280]}
+            sizes="(max-width:760px) 90vw,730px"
+            style="max-height:480px;width:auto;margin-block:26px;border-radius:10px"
+          />
         )}
         <h2>A good next step</h2>
         <p>

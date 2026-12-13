@@ -1,8 +1,9 @@
 ---
 import Base from "../layouts/Base.astro";
-import { Image } from "astro:assets";
+import Mascot from "../components/Mascot.astro";
+import Icon from "../components/Icon.astro";
 import { SITE, url } from "../lib/site";
-import { mascotJuggle } from "../lib/art";
+
 const platforms = [
   {
     name: "Windows",
@@ -16,7 +17,7 @@ const platforms = [
     note: "A universal download for Apple Silicon and Intel Macs.",
     formats: "Universal .dmg",
     steps:
-      "Open the .dmg and copy Paperling into Applications. The app is not Apple-notarized; read the installation notes in the repository if macOS blocks it.",
+      "Open the .dmg and copy Paperling into Applications. The app is not Apple-notarized. Read the installation notes in the repository if macOS blocks it.",
   },
   {
     name: "Linux",
@@ -27,10 +28,10 @@ const platforms = [
   },
   {
     name: "Android",
-    note: "Android 10+ on arm64 devices. Distributed directly as an APK, rather than through the Play Store.",
+    note: "Android 10+ on arm64 devices. Distributed directly as an APK on GitHub.",
     formats: "arm64 .apk",
     steps:
-      "Open the release page on your phone and download the .apk. Android may ask you to allow installation from your browser. Review that permission before continuing. Updating from 1.0.50: that version was signed with an older key, so save each note first (Menu → Save as… → Save to Downloads), uninstall it, install the new APK, then reopen your notes with Open from device. Later updates install normally.",
+      "Open the release page on your phone and download the .apk. Android may ask you to allow installation from your browser. Review that permission before continuing. Version 1.0.50 used an older signing key. If updating from that version, save each note first (Menu → Save as… → Save to Downloads), uninstall it, install the new APK, then reopen your notes with Open from device. Later updates install normally.",
   },
 ];
 ---
@@ -43,38 +44,34 @@ const platforms = [
 >
   <div class="wrap">
     <header class="page-heading has-art">
-      <Image
-        class="heading-art"
-        src={mascotJuggle}
-        alt=""
-        widths={[240, 480]}
-        sizes="240px"
-        loading="eager"
-      />
-      <h1>
-        Make yourself
-        <br />
-        <em>at home.</em>
-      </h1>
+      <Mascot pose="read" class="heading-art" eager />
+      <h1>Download Paperling</h1>
       <p>
-        Free and open source. No Paperling account required. Choose your
-        platform, then pick the matching file under Assets on GitHub Releases.
+        Free and open source. Find the right file for your device below, then
+        choose it under Assets on GitHub Releases.
       </p>
     </header>
-    <div class="platform-grid">
+    <div class="packages">
+      <div class="release">
+        <h2>Find your installer</h2>
+        <a class="button" href={SITE.releases}>
+          <Icon name="download" />
+          Open GitHub Releases ↗
+        </a>
+      </div>
       {platforms.map((p) => (
-        <section class="platform-card" data-reveal>
-          <h2>{p.name}</h2>
+        <details class="platform">
+          <summary>
+            <strong>{p.name}</strong>
+            <span>{p.formats}</span>
+            <span aria-hidden="true">+</span>
+          </summary>
           <p>{p.note}</p>
-          <p class="fine">{p.formats}</p>
-          <a class="button" href={SITE.releases}>
+          <p>{p.steps}</p>
+          <a class="text-link" href={SITE.releases}>
             Find {p.name} downloads ↗
           </a>
-          <details class="install-notes">
-            <summary>Installation notes</summary>
-            <p>{p.steps}</p>
-          </details>
-        </section>
+        </details>
       ))}
     </div>
     <div class="article-layout">
@@ -94,9 +91,9 @@ const platforms = [
         </p>
         <h2>New to Markdown?</h2>
         <p>
-          <a href={url("guide/")}>Start with a short guide</a>: open a file, try
-          a heading, and see the preview. You can set up optional AI later, or
-          leave it off entirely.
+          <a href={url("guide/")}>Start with a short guide</a> to open a file,
+          try a heading, and see the preview. You can set up optional AI later,
+          or leave it off entirely.
         </p>
       </article>
       <aside class="aside-card">
@@ -109,3 +106,94 @@ const platforms = [
     </div>
   </div>
 </Base>
+
+<style>
+  .packages {
+    border: 2px solid;
+    border-radius: 16px;
+    background: white;
+    box-shadow: 3px 4px var(--ink);
+    margin-bottom: 58px;
+    overflow: hidden;
+  }
+  .release,
+  .platform summary {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    justify-content: space-between;
+    padding: 22px 30px;
+  }
+  .release {
+    background: var(--sage);
+  }
+  .release h2 {
+    font-size: 30px;
+  }
+  .platform {
+    border-top: 1px solid var(--line);
+  }
+  .platform summary {
+    display: grid;
+    grid-template-columns: 24% 1fr 20px;
+    list-style: none;
+  }
+  .platform summary:hover {
+    background: #fff6e2;
+  }
+  .platform summary:focus-visible {
+    outline-offset: -4px;
+  }
+  .platform summary strong {
+    font: 800 22px var(--display);
+  }
+  .platform summary span {
+    font: 15px var(--mono);
+  }
+  .platform summary span:last-child {
+    font-size: 24px;
+    transition: transform 0.2s;
+  }
+  .platform[open] summary span:last-child {
+    transform: rotate(45deg);
+  }
+  .platform p,
+  .platform a {
+    display: block;
+    margin: 0 30px 14px;
+    max-width: 70ch;
+  }
+  .platform a {
+    margin-bottom: 26px;
+  }
+  @media (max-width: 760px) {
+    .release {
+      flex-direction: column;
+      padding: 18px 12px;
+    }
+    .release h2 {
+      font-size: 26px;
+    }
+    .release .button {
+      font-size: 14px;
+      padding: 9px 12px;
+    }
+    .platform summary {
+      grid-template-columns: 1fr 18px;
+      padding: 14px;
+      gap: 5px;
+    }
+    .platform summary span {
+      font-size: 13px;
+      grid-row: 2;
+    }
+    .platform summary span:last-child {
+      grid-column: 2;
+      grid-row: 1/3;
+    }
+    .platform p,
+    .platform a {
+      margin-inline: 14px;
+    }
+  }
+</style>

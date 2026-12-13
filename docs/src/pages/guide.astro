@@ -1,9 +1,10 @@
 ---
 import Base from "../layouts/Base.astro";
-import Aside from "../components/Aside.astro";
+import Mascot from "../components/Mascot.astro";
+import { Image } from "astro:assets";
+import split from "../assets/screenshots/split-dark.png";
+import { sample } from "../lib/note";
 import { url } from "../lib/site";
-const sample =
-  "# A little room to think\n\nToday, I want to **make something useful**.\n\n- [x] Open a fresh page\n- [ ] Write a first thought\n\n## A useful link\n\n[Markdown guide](https://www.markdownguide.org/)\n\n| Idea | Next step |\n| --- | --- |\n| A better README | Write the introduction |";
 ---
 
 <Base
@@ -13,15 +14,12 @@ const sample =
   crumbs={[{ label: "Getting started", path: "guide/" }]}
 >
   <div class="wrap">
-    <header class="page-heading">
-      <h1>
-        From opening a file
-        <br />
-        to <em>finding your flow.</em>
-      </h1>
+    <header class="page-heading has-art">
+      <Mascot pose="fold" class="heading-art" eager />
+      <h1>Your first note in Paperling</h1>
       <p>
-        You don't need a system before you can write a note. Start with one file
-        and let the rest follow.
+        Write a flight plan, see it in Split view and save it as a Markdown
+        file.
       </p>
     </header>
     <div class="article-layout">
@@ -30,27 +28,39 @@ const sample =
         <p>
           <a href={url("download/")}>Download Paperling</a> for your device and
           launch the app. Open an existing .md file, or create a new document.
-          On desktop, Ctrl+O opens a file and Ctrl+N creates a note; use Cmd
+          On desktop, Ctrl+O opens a file and Ctrl+N creates a note. Use Cmd
           instead of Ctrl on macOS.
         </p>
         <h2>2. Make a little structure</h2>
         <p>
           Markdown is plain text with a few conventions. A # starts a heading,
-          pairs of asterisks make text bold, and a dash starts a list. Try this
-          in Code view:
+          pairs of asterisks make text bold, and a dash starts a list. Paste
+          this example into Code view.
         </p>
-        <pre><code>{sample}</code></pre>
+        <div class="example">
+          <button id="copy" aria-live="polite">
+            Copy Markdown
+          </button>
+          <pre tabindex="0"><code>{sample}</code></pre>
+        </div>
         <h2>3. Find your favorite view</h2>
         <p>
           Use Reader view to read the rendered document. Code view gives you the
           source. Split view keeps both alongside each other. On desktop, Ctrl+E
-          toggles Reader/Code and Ctrl+backslash toggles Split; use Cmd on
+          toggles Reader/Code and Ctrl+backslash toggles Split. Use Cmd on
           macOS.
         </p>
+        <Image
+          class="split"
+          src={split}
+          widths={[500, 900, 1400]}
+          sizes="(max-width: 760px) 90vw, 730px"
+          alt="Paperling in Split view with source on the left and a formatted task list and table on the right."
+        />
         <h2>4. Give it a home</h2>
         <p>
           Save your document with a .md extension in a folder you control.
-          Ctrl+S saves; Ctrl+Shift+S uses Save As (Cmd on macOS). Keep backups
+          Ctrl+S saves. Ctrl+Shift+S opens Save As (Cmd on macOS). Keep backups
           of important work. Optional auto-save can be configured in settings.
         </p>
         <h2>5. Add only what you need</h2>
@@ -78,7 +88,57 @@ const sample =
           while you settle in.
         </p>
       </article>
-      <Aside />
+      <aside class="aside-card">
+        <h2>Try it here first</h2>
+        <p>Change a heading or try bold text in the live example.</p>
+        <a class="text-link" href={url() + "#demo"}>
+          Open the demo
+        </a>
+        <a class="text-link" href={url("shortcuts/")}>
+          Keyboard shortcuts
+        </a>
+      </aside>
     </div>
   </div>
 </Base>
+
+<style>
+  .example {
+    background: var(--ink);
+    border-radius: 12px;
+    margin: 18px 0 30px;
+  }
+  .example button {
+    display: block;
+    margin-left: auto;
+    color: white;
+    font-size: 14px;
+    padding: 14px 18px;
+    text-decoration: underline;
+    outline-offset: -5px;
+  }
+  .example pre {
+    margin: 0;
+    padding-top: 0;
+  }
+  .split {
+    margin-top: 26px;
+    border-radius: 10px;
+  }
+</style>
+<script>
+  const copy = document.querySelector("#copy")!;
+  copy.addEventListener("click", async () => {
+    const code = document.querySelector("pre code")!;
+    try {
+      await navigator.clipboard.writeText(code.textContent!);
+      copy.textContent = "Copied";
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      copy.textContent = "Text selected. Copy it from your browser.";
+    }
+  });
+</script>

@@ -1,4 +1,6 @@
 ---
+import Mascot from "../../components/Mascot.astro";
+import Palette from "../../components/Palette.astro";
 import Base from "../../layouts/Base.astro";
 import { Image } from "astro:assets";
 import { features, url } from "../../lib/site";
@@ -12,34 +14,55 @@ import { featureIcons } from "../../lib/art";
   crumbs={[{ label: "Features", path: "features/" }]}
 >
   <div class="wrap">
-    <header class="page-heading">
-      <h1>
-        Room for the words.
-        <br />
-        <em>Tools for the rest.</em>
-      </h1>
+    <header class="page-heading has-art">
+      <Mascot class="heading-art" pose="edit" eager />
+      <h1>Writing tools for Markdown</h1>
       <p>
-        From a one-line note to a technical deep dive. Everything below is
-        included in Paperling; optional AI services have their own setup and
-        pricing.
+        Write in plain text, add a diagram or link another note. Explore each
+        feature or search for a tool below.
       </p>
     </header>
-    <div class="index-grid">
+    <div class="directory">
       {features.map((f) => (
-        <a class="index-card" data-reveal href={url("features/" + f.slug + "/")}>
+        <a href={url("features/" + f.slug + "/")}>
           <Image
-            class="index-icon"
             src={featureIcons[f.slug]}
             alt=""
-            widths={[88, 176]}
-            sizes="88px"
+            widths={[62, 124]}
+            sizes="62px"
           />
-          <span class="card-label">{f.name}</span>
-          <h2>{f.title}</h2>
+          <h2>{f.name}</h2>
           <p>{f.description}</p>
-          <span class="text-link">Take a closer look ↗</span>
+          <span aria-hidden="true">↗</span>
         </a>
       ))}
     </div>
+    <section class="section">
+      <h2>Find a tool</h2>
+      <Palette />
+    </section>
   </div>
 </Base>
+<style>
+  .directory img {
+    width: 56px;
+    height: 56px;
+    object-fit: contain;
+  }
+  section h2 {
+    text-align: center;
+    margin-bottom: 28px;
+  }
+  @media (max-width: 760px) {
+    .directory a {
+      grid-template-columns: 40px 1fr 24px;
+    }
+    .directory img {
+      width: 38px;
+      height: 38px;
+    }
+    .directory p {
+      grid-column: 1/-1;
+    }
+  }
+</style>

@@ -1,4 +1,5 @@
 ---
+import Mascot from "../../components/Mascot.astro";
 import Base from "../../layouts/Base.astro";
 import { comparisons } from "../../lib/comparisons";
 import { url } from "../../lib/site";
@@ -11,26 +12,46 @@ import { url } from "../../lib/site";
   crumbs={[{ label: "Compare", path: "compare/" }]}
 >
   <div class="wrap">
-    <header class="page-heading">
-      <h1>
-        Find your kind
-        <br />
-        of <em>writing space.</em>
-      </h1>
+    <header class="page-heading has-art">
+      <Mascot pose="swatches" class="heading-art" eager />
+      <h1>Which editor fits the way you write?</h1>
       <p>
-        There is no single best Markdown editor for everyone. Start with what
-        you need to do, then pick the tool that gets out of your way.
+        Paperling opens a single Markdown file or a whole folder. See where
+        other editors take a different approach.
       </p>
     </header>
-    <div class="index-grid">
+    <div class="directory">
       {comparisons.map((c) => (
-        <a class="index-card" data-reveal href={url("compare/" + c.slug + "/")}>
-          <span class="card-label">Paperling vs {c.name}</span>
-          <h2>{c.tagline}</h2>
-          <p>{c.intro}</p>
-          <span class="text-link">Read the comparison ↗</span>
+        <a href={url("compare/" + c.slug + "/")}>
+          <h2>
+            <small>Paperling vs</small>
+            {c.name}
+          </h2>
+          <p>{c.verdict}</p>
+          <span aria-hidden="true">↗</span>
         </a>
       ))}
     </div>
+    <div class="section">
+      <a class="button" href={url() + "#demo"}>
+        Try the live preview
+      </a>
+    </div>
   </div>
 </Base>
+<style>
+  .directory a {
+    grid-template-columns: 26% 1fr 42px;
+  }
+  small {
+    display: block;
+    font: 600 14px var(--sans);
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  @media (max-width: 760px) {
+    .directory a {
+      grid-template-columns: 1fr 24px;
+    }
+  }
+</style>

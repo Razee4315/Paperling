@@ -159,6 +159,41 @@ for (const document of docs.values()) {
   );
 }
 const home = docs.get("");
+// WEB-24: keep the flight note and its controls usable under the Pages base.
+for (const id of [
+  "demo",
+  "note",
+  "preview",
+  "reset",
+  "accept",
+  "reject",
+  "finished",
+  "compare",
+  "open-source",
+]) {
+  assert.ok(home.getElementById(id), `Missing story element: ${id}`);
+}
+// Linkedom keeps character references in textarea content. Compare the encoded markup.
+assert.equal(
+  home.querySelector("#note").textContent.trim(),
+  docs.get("guide/").querySelector("pre code").innerHTML.trim(),
+);
+assert.deepEqual(
+  [...home.querySelectorAll("[data-theme]")].map(
+    (button) => button.dataset.theme,
+  ),
+  [...home.querySelectorAll("[data-shot]")].map((shot) => shot.dataset.shot),
+);
+const illustrations = home.querySelectorAll('img[src*="/story/"]');
+assert.ok(illustrations.length >= 6);
+for (const img of illustrations) {
+  assert.ok(img.getAttribute("src").endsWith(".webp"));
+  assert.ok(img.getAttribute("alt").trim());
+  assert.ok(
+    Number(img.getAttribute("width")) > 0 &&
+      Number(img.getAttribute("height")) > 0,
+  );
+}
 if (!remote) {
   const card = await readFile(resolve(dist, "og.png"));
   assert.equal(card.readUInt32BE(16), 1200, "Social card width");
