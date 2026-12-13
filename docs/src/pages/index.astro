@@ -25,28 +25,54 @@ const schema = [
   <Hero />
   <Showcase />
 
-  <section class="section wrap faq-section" id="faq">
-    <div>
-      <h2>Before you start</h2>
-      <a class="text-link" href={url("faq/")}>
-        All questions and answers
-      </a>
+  <section class="wrap" id="faq">
+    <div class="faq-section">
+      <div>
+        <h2>Before you start</h2>
+        <a class="text-link" href={url("faq/")}>
+          All questions and answers
+        </a>
+      </div>
+      <Faq items={faqs.slice(0, 5)} />
     </div>
-    <Faq items={faqs.slice(0, 5)} />
+    <nav class="more" aria-label="Learn more">
+      <a href={url("features/")}>Explore all features ↗</a>
+      <a id="compare" href={url("compare/")}>
+        Compare editors ↗
+      </a>
+      <a id="open-source" href={url("open-source/")}>
+        The story behind Paperling ↗
+      </a>
+    </nav>
   </section>
-  <nav class="wrap more" aria-label="Learn more">
-    <a href={url("features/")}>Explore all features ↗</a>
-    <a id="compare" href={url("compare/")}>
-      Compare editors ↗
-    </a>
-    <a id="open-source" href={url("open-source/")}>
-      The story behind Paperling ↗
-    </a>
-  </nav>
   <CTA />
 </Base>
 <style>
+  /* WEB-27: keep the sticky header outside the story's available height.
+     A minimum lets expanded answers, zoomed text and short screens scroll. */
+  @media screen {
+    :global(html:has(#top.hero)) {
+      --header: calc(var(--nav-h) + 1px);
+      scroll-padding-top: var(--header);
+    }
+    :global(main > section) {
+      min-height: calc(100dvh - var(--header));
+      align-content: center;
+    }
+  }
+  @media screen and (prefers-reduced-motion: no-preference) {
+    :global(html:has(#top.hero)) {
+      scroll-snap-type: y proximity;
+    }
+    :global(main > section) {
+      scroll-snap-align: start;
+    }
+  }
+  #faq {
+    padding-block: 24px;
+  }
   .more {
+    margin-top: clamp(24px, 6vh, 72px);
     display: flex;
     flex-wrap: wrap;
     gap: 16px 32px;
@@ -56,5 +82,25 @@ const schema = [
   }
   .more a:hover {
     text-decoration: underline;
+  }
+  @media (max-width: 760px) and (max-height: 780px) {
+    #faq {
+      padding-block: 12px;
+    }
+    .faq-section {
+      gap: 14px;
+    }
+    .faq-section h2 {
+      margin-bottom: 10px;
+    }
+    #faq :global(.faq-list summary) {
+      font-size: 16px;
+      padding-block: 9px;
+    }
+    .more {
+      margin-top: 16px;
+      gap: 8px 24px;
+      padding-block: 12px;
+    }
   }
 </style>

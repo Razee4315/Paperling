@@ -159,6 +159,11 @@ for (const document of docs.values()) {
   );
 }
 const home = docs.get("");
+// WEB-27: each stop in the story gets the space below the sticky header.
+assert.deepEqual(
+  [...home.querySelectorAll("main > section")].map((section) => section.id),
+  ["top", "features", "ai", "themes", "editor", "faq", "download"],
+);
 // WEB-24: keep the flight note and its controls usable under the Pages base.
 for (const id of [
   "demo",
