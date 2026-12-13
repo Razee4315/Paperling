@@ -8,6 +8,50 @@ import {
   features,
 } from "../src/lib/site.ts";
 import { comparisons } from "../src/lib/comparisons.ts";
+import { parseHTML } from "linkedom";
+import { renderNote, sample } from "../src/lib/note.ts";
+
+function preview(source) {
+  const { document } = parseHTML("<html><body></body></html>");
+  document.body.append(renderNote(document, source));
+  return document.body;
+}
+
+test("WEB-23: Markdown renders inside the page's heading hierarchy", () => {
+  const note = preview(sample);
+  assert.equal(note.querySelector("h2").textContent, "Paper plane club");
+  assert.equal(note.querySelector("strong").textContent, "paper planes");
+  assert.equal(note.querySelector("li").textContent, "Fold the wings");
+  assert.deepEqual(
+    [...note.querySelectorAll("input")].map((box) => box.checked),
+    [true, false],
+  );
+  assert.ok(note.querySelector("blockquote"));
+  assert.equal(preview("").textContent, "");
+  assert.equal(preview("**a & b**").textContent, "a & b");
+});
+
+test("WEB-23: raw tags, URLs and embedded media stay inert", () => {
+  const note = preview(
+    [
+      '<img src=x onerror="alert(1)">',
+      '<svg onload="alert(1)"></svg>',
+      "<script>alert(1)</script>",
+      "[click](javascript:alert(1))",
+      "![remote](https://example.com/a.png)",
+      '<iframe srcdoc="x"></iframe>',
+      "| A | B |\\n|---|---|\\n| <style> | <video> |".replaceAll("\\n", "\n"),
+    ].join("\n\n"),
+  );
+  assert.equal(
+    note.querySelector(
+      "img,svg,a,script,style,video,iframe,[src],[href],[onerror],[onload]",
+    ),
+    null,
+  );
+  assert.ok(note.textContent.includes("<script>"));
+  assert.ok(note.querySelector("table"));
+});
 test("WEB-01: preserve the homepage and resolve deep links under the GitHub project", () => {
   assert.equal(absolute(), "https://razee4315.github.io/Paperling/");
   assert.equal(url("/compare/typora/"), "/Paperling/compare/typora/");
@@ -49,7 +93,8 @@ test("WEB-18: lastmod follows each page's own content, never site chrome", async
   const chrome =
     /layouts\/|Nav\.astro|Footer\.astro|Aside\.astro|global\.css|motion\.ts|projects\.ts/;
   for (const path of paths) {
-    for (const file of contentSources(path)) assert.ok(!chrome.test(file), file);
+    for (const file of contentSources(path))
+      assert.ok(!chrome.test(file), file);
     const date = await lastmod(path);
     assert.match(date, /^\d{4}-\d{2}-\d{2}$/);
     assert.ok(date <= today, path);
