@@ -40,7 +40,7 @@ test("WEB-23: raw tags, URLs and embedded media stay inert", () => {
       "[click](javascript:alert(1))",
       "![remote](https://example.com/a.png)",
       '<iframe srcdoc="x"></iframe>',
-      "| A | B |\\n|---|---|\\n| <style> | <video> |".replaceAll("\\n", "\n"),
+      "| A | B |\n|---|---|\n| <style> | <video> |",
     ].join("\n\n"),
   );
   assert.equal(

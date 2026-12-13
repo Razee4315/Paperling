@@ -2,7 +2,7 @@ import { marked, type Token } from "marked";
 
 export const sample = `# Paper plane club
 
-Today we're testing **paper planes**.
+Test our **paper planes**.
 
 - [x] Fold the wings
 - [ ] Take a test flight

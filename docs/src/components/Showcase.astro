@@ -2,341 +2,478 @@
 import { Image } from "astro:assets";
 import paper from "../assets/screenshots/reader-paper.png";
 import light from "../assets/screenshots/reader-light.png";
-import showcase from "../assets/screenshots/showcase-dark.png";
-
-// WEB-09: switching themes should feel like the app does it. A sliding
-// switch, a wipe across the page, and a frame that takes on each theme's
-// colour. Without JS the first view simply stays put.
+import dark from "../assets/screenshots/reader-dark.png";
+import Mascot from "./Mascot.astro";
+import Icon from "./Icon.astro";
+import { draft, suggestion } from "../lib/note";
+import { url } from "../lib/site";
 const views = [
-  {
-    name: "Paper",
-    image: paper,
-    frame: "#5b3f31",
-    caption: "A warm, quiet page for a longer read.",
-    alt: "Paperling Reader view in the warm Paper theme",
-  },
-  {
-    name: "Light",
-    image: light,
-    frame: "#c7cfbd",
-    caption: "A bright canvas for your next document.",
-    alt: "Paperling Reader view in the Light theme",
-  },
-  {
-    name: "Math & diagrams",
-    image: showcase,
-    frame: "#171a18",
-    caption: "Equations and diagrams, right in your document.",
-    alt: "Paperling displaying a mathematical equation and a Mermaid flowchart beside their Markdown source",
-  },
+  { name: "Paper", image: paper },
+  { name: "Light", image: light },
+  { name: "Dark", image: dark },
 ];
 ---
 
-<section class="section wrap showcase" id="editor">
-  <div class="section-heading" data-reveal>
-    <div>
-      <h2>
-        One file.
-        <br />
-        <em>Read it your way.</em>
-      </h2>
-    </div>
-    <p>A warm page, a bright one, or math and diagrams in place.</p>
+<section class="chapter wrap" id="features">
+  <div class="intro">
+    <Mascot pose="fold" />
+    <h2>How did it fly?</h2>
+    <p>
+      Add a little math to your flight notes. Paperling typesets equations with
+      KaTeX and draws diagrams from Mermaid code.
+    </p>
+    <a class="text-link" href={url("features/math-and-diagrams/")}>
+      Explore math and diagrams
+    </a>
   </div>
-  <div
-    id="themes"
-    data-showcase
-    data-reveal="zoom"
-    style={`--frame:${views[0].frame}`}
-  >
-    <div class="switch" role="tablist" aria-label="Explore Paperling views">
-      <span class="switch-thumb" aria-hidden="true">
-        <span class="progress"></span>
-      </span>
-      {views.map((v, i) => (
-        <button
-          role="tab"
-          id={"view-tab-" + i}
-          aria-controls={"view-panel-" + i}
-          aria-selected={i === 0 ? "true" : "false"}
-          tabindex={i === 0 ? 0 : -1}
-          data-view-tab={i}
-          data-frame={v.frame}
-          data-blurb={v.caption}
-        >
-          {v.name}
+  <div class="experiment">
+    <pre tabindex="0"><code>{'$$ v = \\frac{d}{t} $$\n\n```mermaid\nflowchart LR\n  Fold --> Launch --> Measure\n```'}</code></pre>
+    <div class="result">
+      <math
+        display="block"
+        aria-label="Speed equals distance divided by time"
+      ><mi>v</mi><mo>=</mo><mfrac><mi>d</mi><mi>t</mi></mfrac></math>
+      <div class="diagram">
+        <span>Fold</span>→<span>Launch</span>→<span>Measure</span>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="revision" id="ai">
+  <div class="chapter wrap">
+    <div class="intro">
+      <Mascot pose="edit" />
+      <h2>Tighten a sentence.</h2>
+      <p>
+        Ask Paperling’s optional AI for a shorter version. You decide which
+        edits make it onto the page.
+      </p>
+      <a class="text-link" href={url("features/ai-assistant/")}>
+        How to connect a provider
+      </a>
+    </div>
+    <div class="diff">
+      <h3>Sample AI suggestion</h3>
+      <div class="change">
+        <del>{draft}</del>
+        <ins>{suggestion}</ins>
+      </div>
+      <div class="actions">
+        <button class="button small" id="accept" aria-pressed="false">
+          <Icon name="check" />
+          Accept
+        </button>
+        <button class="button small" id="reject" aria-pressed="false">
+          <Icon name="close" />
+          Reject
+        </button>
+      </div>
+      <p class="fine" id="decision" role="status">
+        Try either choice. This example stays in your browser.
+      </p>
+    </div>
+  </div>
+</section>
+<section class="chapter wrap" id="themes">
+  <div class="intro">
+    <Mascot pose="swatches" />
+    <h2>Pick your paper.</h2>
+    <p>
+      Try three of Paperling’s seven themes. Choose one for your finished note
+      below.
+    </p>
+    <div class="choices" role="group" aria-label="Reading theme">
+      {views.map(({ name }, i) => (
+        <button aria-pressed={i === 0 ? "true" : "false"} data-theme={name}>
+          {name}
         </button>
       ))}
     </div>
-    <figure>
-      <div class="stage">
-        {views.map((v, i) => (
-          <div
-            id={"view-panel-" + i}
-            role="tabpanel"
-            aria-labelledby={"view-tab-" + i}
-            tabindex="0"
-            hidden={i !== 0}
-            data-view-panel={i}
-            class="panel"
-          >
-            <Image
-              src={v.image}
-              alt={v.alt}
-              widths={[640, 960, 1280, 1600]}
-              sizes="(max-width: 720px) 94vw, 90vw"
-              loading={i === 0 ? "lazy" : "eager"}
-              format="webp"
-            />
-          </div>
-        ))}
-      </div>
-      <figcaption class="shot-caption" data-caption>
-        {views[0].caption}
-      </figcaption>
-    </figure>
+  </div>
+  <div>
+    {views.map(({ name, image }, i) => (
+      <button
+        class="shot"
+        aria-haspopup="dialog"
+        hidden={i !== 0}
+        data-shot={name}
+      >
+        <Image
+          src={image}
+          widths={[480, 800, 1280, 1440]}
+          sizes="(max-width:760px) 90vw, 610px"
+          alt={
+            "Open a full-size screenshot of Paperling Reader in the " +
+            name +
+            " theme"
+          }
+          format="webp"
+        />
+      </button>
+    ))}
+    <dialog aria-label="Full-size Reader screenshot">
+      <form method="dialog">
+        <button aria-label="Close screenshot">
+          <Icon name="close" />
+        </button>
+      </form>
+      <div class="enlarged"></div>
+    </dialog>
   </div>
 </section>
+<section id="editor">
+  <div class="wrap chapter">
+    <div class="intro">
+      <Mascot pose="read" />
+      <h2>Read it back.</h2>
+      <p>
+        Here’s your note with the flight results added. In Paperling, switch to
+        Reader to see the finished page. Your file stays plain Markdown.
+      </p>
+      <a class="text-link" href="#note">
+        Keep writing
+      </a>
+    </div>
+    <article
+      tabindex="0"
+      class="page"
+      data-paper="Paper"
+      aria-label="Finished flight note"
+    >
+      <div class="rendered" id="finished"></div>
+      <h3>Flight results</h3>
+      <p id="sentence">{draft}</p>
+      <p>To find the average speed, divide the distance by the flight time.</p>
+      <div class="summary"></div>
+    </article>
+  </div>
+</section>
+<script>
+  import { renderNote, sample, draft, suggestion } from "../lib/note";
+  const note = document.querySelector<HTMLTextAreaElement>("#note")!;
+  const preview = document.querySelector("#preview")!;
+  const finished = document.querySelector("#finished")!;
+  const reset = document.querySelector<HTMLButtonElement>("#reset")!;
+  const resetLabel = reset.querySelector("span")!;
+  let previous: string | undefined;
 
+  // WEB-24: the sample suggestion only edits the appended flight report.
+  // The visitor's draft stays independent, even if they change it after accepting.
+  function update() {
+    preview.replaceChildren(renderNote(document, note.value));
+    finished.replaceChildren(
+      ...Array.from(preview.childNodes, (n) => n.cloneNode(true)),
+    );
+    resetLabel.textContent = previous === undefined ? "Reset" : "Undo reset";
+  }
+  note.addEventListener("input", () => {
+    previous = undefined;
+    update();
+  });
+  reset.addEventListener("click", () => {
+    if (previous !== undefined) {
+      note.value = previous;
+      previous = undefined;
+    } else if (note.value !== sample) {
+      previous = note.value;
+      note.value = sample;
+    }
+    update();
+    note.focus({ preventScroll: true });
+  });
+  update();
+  document
+    .querySelector(".summary")!
+    .append(document.querySelector(".result")!.cloneNode(true));
+  const accept = document.querySelector("#accept")!;
+  const reject = document.querySelector("#reject")!;
+  for (const choice of [accept, reject]) {
+    choice.addEventListener("click", () => {
+      const accepted = choice === accept;
+      accept.setAttribute("aria-pressed", String(accepted));
+      reject.setAttribute("aria-pressed", String(!accepted));
+      document.querySelector("#sentence")!.textContent = accepted
+        ? suggestion
+        : draft;
+      document.querySelector("#decision")!.textContent = accepted
+        ? "Accepted. The shorter sentence is in your note below."
+        : "Rejected. Your note keeps the original sentence.";
+    });
+  }
+  const dialog = document.querySelector<HTMLDialogElement>("#themes dialog")!;
+  for (const shot of document.querySelectorAll<HTMLButtonElement>(
+    "[data-shot]",
+  )) {
+    shot.addEventListener("click", () => {
+      const image = shot.querySelector("img")!.cloneNode() as HTMLImageElement;
+      image.sizes = "96vw";
+      image.alt = "Paperling Reader in the " + shot.dataset.shot + " theme";
+      dialog.querySelector(".enlarged")!.replaceChildren(image);
+      dialog.showModal();
+    });
+  }
+  const themes = document.querySelectorAll<HTMLButtonElement>("[data-theme]");
+  for (const button of themes) {
+    button.addEventListener("click", () => {
+      themes.forEach((el) =>
+        el.setAttribute("aria-pressed", String(el === button)),
+      );
+      document
+        .querySelectorAll<HTMLElement>("[data-shot]")
+        .forEach(
+          (el) => (el.hidden = el.dataset.shot !== button.dataset.theme),
+        );
+      document.querySelector<HTMLElement>(".page")!.dataset.paper =
+        button.dataset.theme;
+    });
+  }
+</script>
 <style>
-  .showcase {
-    padding-top: clamp(36px, 4.5vw, 56px);
-  }
-  .switch {
-    position: relative;
-    display: inline-flex;
-    padding: 5px;
-    margin-bottom: 20px;
-    border: 1px solid var(--line);
-    border-radius: 100px;
-    background: var(--surface);
-  }
-  .switch button {
-    position: relative;
-    z-index: 1;
-    border: 0;
-    background: none;
-    color: var(--ink);
-    border-radius: 100px;
-    padding: 8px 18px;
-    font-size: 13px;
-    font-weight: 550;
-    transition: color 0.35s;
-  }
-  .switch button[aria-selected="true"] {
-    color: #fffdf5;
-  }
-  /* Without JS the selected tab paints its own pill; with JS the thumb slides. */
-  .switch:not(.ready) button[aria-selected="true"] {
-    background: var(--green);
-  }
-  .switch-thumb {
-    position: absolute;
-    top: 5px;
-    bottom: 5px;
-    left: 0;
-    width: 0;
-    border-radius: 100px;
-    background: var(--green);
-    transform: translateX(var(--x, 0));
-    width: var(--w, 0);
-    transition:
-      transform 0.5s cubic-bezier(0.65, 0, 0.35, 1),
-      width 0.5s cubic-bezier(0.65, 0, 0.35, 1);
-  }
-  /* WEB-15: while nobody has touched the switch, it plays through the
-     themes on its own; the line inside the pill shows when the next one
-     comes. Hovering or focusing the section pauses it, and the first
-     click hands control to the visitor for good. */
-  .progress {
-    position: absolute;
-    left: 16px;
-    right: 16px;
-    bottom: 6px;
-    height: 2px;
-    border-radius: 2px;
-    background: #fffdf5a6;
-    transform: scaleX(0);
-    transform-origin: left;
-    opacity: 0;
-  }
-  .autoplay .progress {
-    opacity: 1;
-  }
-  .autoplay .progress.run {
-    animation: fill 5s linear forwards;
-  }
-  .autoplay.paused .progress.run {
-    animation-play-state: paused;
-  }
-  @keyframes fill {
-    to {
-      transform: scaleX(1);
-    }
-  }
-  .stage {
+  .chapter {
     display: grid;
-    padding: clamp(8px, 1.1vw, 12px);
+    grid-template-columns: 4fr 6fr;
+    align-items: center;
+    gap: 7%;
+    padding-block: clamp(48px, 5vw, 76px);
+  }
+  .chapter > * {
+    min-width: 0;
+  }
+  .intro :global(img) {
+    width: auto;
+    height: 138px;
+    margin-bottom: 17px;
+  }
+  .intro p {
+    margin: 14px 0 20px;
+    color: var(--muted);
+    max-width: 42ch;
+    font-size: 17px;
+  }
+  .experiment,
+  .diff,
+  .page {
+    background: white;
+    border: 1.5px solid;
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: 3px 4px var(--ink);
+  }
+  .experiment pre {
+    margin: 0;
+    background: var(--ink);
+    color: #fff;
+    padding: 24px 32px;
+    font: 15px/1.55 var(--mono);
+    overflow: auto;
+  }
+  .result {
+    display: flex;
+    align-items: center;
+    justify-content: space-around;
+    gap: 18px;
+    flex-wrap: wrap;
+    padding: 24px 16px;
+  }
+  math {
+    font-size: 28px;
+  }
+  .diagram {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 20px;
+    color: var(--ink);
+  }
+  .diagram span {
+    font: 700 14px var(--display);
+    padding: 8px 13px;
+    border: 1.5px solid;
+    border-radius: 7px;
+    background: #b5f4ff;
+  }
+  .diagram span:nth-child(2) {
+    background: #ffe1a8;
+  }
+  .revision {
+    background: #dcf7fa;
+    border-block: 1px solid #94ced4;
+  }
+  .revision .intro,
+  #editor .intro {
+    order: 1;
+  }
+  .revision .chapter,
+  #editor .chapter {
+    grid-template-columns: 6fr 4fr;
+  }
+  .diff,
+  .page {
+    padding: clamp(22px, 3vw, 40px);
+  }
+  .change {
+    margin: 20px 0 24px;
+    font-family: var(--mono);
+    font-size: 15px;
+  }
+  .change > * {
+    display: block;
+    padding: 10px 14px;
+  }
+  del {
+    background: #ffede9;
+    color: #802b23;
+  }
+  ins {
+    background: #dcf9e8;
+    color: #195335;
+    text-decoration: none;
+  }
+  del:before {
+    content: "− ";
+  }
+  ins:before {
+    content: "+ ";
+  }
+  .diff .actions {
+    gap: 12px;
+  }
+  .diff .button[aria-pressed="false"] {
+    background: white;
+    box-shadow: none;
+    color: var(--ink);
+  }
+  .diff .button[aria-pressed="true"] {
+    background: var(--orange);
+    color: var(--ink);
+  }
+  .diff p {
+    margin-top: 14px;
+  }
+  .choices {
+    display: flex;
+    gap: 10px;
+  }
+  .choices button {
+    padding: 9px 14px;
+    border: 1.5px solid;
+    border-radius: 9px;
+    font-weight: 650;
+  }
+  .choices [aria-pressed="true"] {
+    background: var(--ink);
+    color: white;
+    border-color: var(--ink);
+  }
+  .shot {
+    cursor: zoom-in;
+    vertical-align: middle;
+  }
+  dialog {
+    padding: 0;
+    border: 2px solid;
     border-radius: 12px;
-    background: var(--frame);
-    box-shadow: 0 30px 70px -44px #12331e99;
-    transition: background 0.7s ease;
+    max-width: min(96vw, 1440px);
+    background: var(--ink);
+    color: white;
   }
-  .panel {
-    grid-area: 1 / 1;
+  dialog::backdrop {
+    background: #101722c9;
   }
-  .panel img {
+  dialog form {
+    display: flex;
+    justify-content: flex-end;
+  }
+  dialog button {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    outline-offset: -4px;
+  }
+  .enlarged :global(img) {
+    max-height: calc(90vh - 48px);
+    object-fit: contain;
+    width: auto;
+  }
+  .shot img {
+    display: block;
     width: 100%;
-    border-radius: 4px;
+    border: 1.5px solid;
+    border-radius: 12px;
+    box-shadow: 3px 4px var(--ink);
   }
-  .panel:focus-visible {
-    outline-offset: 22px;
+  #editor {
+    background: #ffe6ba;
   }
-  /* The incoming theme sweeps across the old one like a fresh coat of paint. */
-  .panel.entering {
-    z-index: 1;
-    animation: wipe 0.75s cubic-bezier(0.65, 0, 0.35, 1) both;
+  .page {
+    max-height: 660px;
+    overflow: auto;
   }
-  @keyframes wipe {
-    from {
-      clip-path: inset(0 100% 0 0 round 4px);
+  .page[data-paper="Paper"] {
+    background: #faf3e5;
+    color: #503d2e;
+    font-family: Georgia, serif;
+  }
+  .page[data-paper="Dark"] {
+    background: #1c2027;
+    color: #fff;
+  }
+  .page h3 {
+    margin: 22px 0 10px;
+  }
+  .page p + p {
+    margin-top: 10px;
+  }
+  .page :global(.result) {
+    padding: 20px 0 0;
+  }
+  @media (max-width: 960px) {
+    .chapter {
+      gap: 5%;
     }
-    to {
-      clip-path: inset(0 0 0 0 round 4px);
+    .choices button {
+      padding: 9px 11px;
     }
   }
-  [data-caption] {
-    transition: opacity 0.3s;
-  }
-  [data-caption].swap {
-    opacity: 0;
-  }
-  @media (max-width: 720px) {
-    .switch button {
-      padding: 8px 13px;
+  @media (max-width: 760px) {
+    .chapter,
+    .revision .chapter,
+    #editor .chapter {
+      grid-template-columns: 100%;
+      gap: 28px;
+      padding-block: 38px;
+    }
+    .revision .intro,
+    #editor .intro {
+      order: 0;
+    }
+    .intro :global(img) {
+      height: 106px;
+    }
+    .intro p {
+      font-size: 16px;
+    }
+    .experiment pre {
+      padding: 20px;
+      font-size: 13px;
+    }
+    .diagram {
+      gap: 4px;
+    }
+    .diagram span {
       font-size: 12px;
+      padding: 6px 7px;
     }
-    .stage {
-      padding: 8px;
-      border-radius: 7px;
+    .change {
+      font-size: 14px;
     }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .panel.entering {
-      animation: none;
+    .result {
+      padding-inline: 5px;
     }
-    .switch-thumb,
-    .stage {
-      transition: none;
+    .page,
+    .diff {
+      padding: 20px 16px;
     }
   }
 </style>
-
-<script>
-  const root = document.querySelector<HTMLElement>("[data-showcase]");
-  if (root) {
-    const list = root.querySelector<HTMLElement>(".switch")!;
-    const thumb = root.querySelector<HTMLElement>(".switch-thumb")!;
-    const caption = root.querySelector<HTMLElement>("[data-caption]")!;
-    const tabs = [
-      ...root.querySelectorAll<HTMLButtonElement>("[data-view-tab]"),
-    ];
-    const panels = [...root.querySelectorAll<HTMLElement>("[data-view-panel]")];
-    let current = 0;
-    const place = () => {
-      const tab = tabs[current];
-      thumb.style.setProperty("--x", tab.offsetLeft + "px");
-      thumb.style.setProperty("--w", tab.offsetWidth + "px");
-    };
-    const progress = root.querySelector<HTMLElement>(".progress")!;
-    const restart = () => {
-      progress.classList.remove("run");
-      void progress.offsetWidth;
-      progress.classList.add("run");
-    };
-    const activate = (index: number) => {
-      if (index === current) return;
-      const prev = panels[current];
-      const next = panels[index];
-      tabs.forEach((t, i) => {
-        t.setAttribute("aria-selected", String(i === index));
-        t.tabIndex = i === index ? 0 : -1;
-      });
-      panels.forEach((p) => p.classList.remove("entering"));
-      panels.forEach((p) => {
-        if (p !== prev && p !== next) p.hidden = true;
-      });
-      next.hidden = false;
-      // Restart the wipe even when switching quickly.
-      void next.offsetWidth;
-      next.classList.add("entering");
-      const done = () => {
-        if (panels[current] === next) prev.hidden = true;
-        next.classList.remove("entering");
-      };
-      if (matchMedia("(prefers-reduced-motion: reduce)").matches) done();
-      else next.addEventListener("animationend", done, { once: true });
-      current = index;
-      root.style.setProperty("--frame", tabs[index].dataset.frame!);
-      caption.classList.add("swap");
-      window.setTimeout(() => {
-        caption.textContent = tabs[index].dataset.blurb!;
-        caption.classList.remove("swap");
-      }, 250);
-      place();
-      if (root.classList.contains("autoplay")) restart();
-    };
-    const takeOver = () => root.classList.remove("autoplay");
-    tabs.forEach((tab, i) => {
-      tab.addEventListener("click", () => {
-        takeOver();
-        activate(i);
-      });
-      tab.addEventListener("keydown", (e) => {
-        let next = i;
-        if (e.key === "ArrowRight") next = (i + 1) % tabs.length;
-        else if (e.key === "ArrowLeft")
-          next = (i + tabs.length - 1) % tabs.length;
-        else if (e.key === "Home") next = 0;
-        else if (e.key === "End") next = tabs.length - 1;
-        else return;
-        e.preventDefault();
-        takeOver();
-        activate(next);
-        tabs[next].focus();
-      });
-    });
-    place();
-    list.classList.add("ready");
-    new ResizeObserver(place).observe(list);
-
-    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      let visible = false;
-      let hovering = false;
-      let focused = false;
-      const sync = () =>
-        root.classList.toggle(
-          "paused",
-          !visible || hovering || focused || document.hidden,
-        );
-      root.classList.add("autoplay", "paused");
-      restart();
-      progress.addEventListener("animationend", () => {
-        if (root.classList.contains("autoplay"))
-          activate((current + 1) % tabs.length);
-      });
-      new IntersectionObserver(
-        ([e]) => {
-          visible = e.isIntersecting;
-          sync();
-        },
-        { threshold: 0.4 },
-      ).observe(root);
-      root.addEventListener("pointerenter", () => ((hovering = true), sync()));
-      root.addEventListener("pointerleave", () => ((hovering = false), sync()));
-      root.addEventListener("focusin", () => ((focused = true), sync()));
-      root.addEventListener("focusout", () => ((focused = false), sync()));
-      document.addEventListener("visibilitychange", sync);
-    }
-  }
-</script>

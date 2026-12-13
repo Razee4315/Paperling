@@ -6,24 +6,26 @@ import { stripTypeScriptTypes } from "node:module";
 // WEB-18: a sitemap <lastmod> is the date the page's own content last changed,
 // read from git. Search engines only trust lastmod that tracks real content
 // edits, so site-wide chrome (Base layout, Nav, Footer, the repeated Aside
-// card, global.css, motion.ts) is deliberately left out: a footer edit must
+// card, global.css) is deliberately left out: a footer edit must
 // not stamp every page with the same new date. Paths are relative to docs/.
 const fixed: Record<string, string[]> = {
   "": [
     "src/pages/index.astro",
     "src/components/Hero.astro",
     "src/components/Showcase.astro",
-    "src/components/Palette.astro",
-    "src/components/StoryNotes.astro",
-    "src/components/CompareCards.astro",
+    "src/lib/note.ts",
     "src/components/Faq.astro",
     "src/components/CTA.astro",
-    "src/lib/comparisons.ts",
-    "src/lib/art.ts",
+    "src/components/Mascot.astro",
   ],
-  "features/": ["src/pages/features/index.astro", "src/lib/art.ts"],
+  "features/": [
+    "src/pages/features/index.astro",
+    "src/lib/art.ts",
+    "src/components/Palette.astro",
+  ],
   "compare/": ["src/pages/compare/index.astro", "src/lib/comparisons.ts"],
-  "download/": ["src/pages/download.astro", "src/lib/art.ts"],
+  "guide/": ["src/pages/guide.astro", "src/lib/note.ts"],
+  "download/": ["src/pages/download.astro"],
   "faq/": ["src/pages/faq.astro", "src/components/Faq.astro"],
   // The shortcut table is generated from the app's own keybinding config.
   "shortcuts/": ["src/pages/shortcuts.astro", "../src/config/keybindings.ts"],
@@ -48,7 +50,7 @@ export function siteSlice(path: string) {
   if (path === "") return (d: SiteData) => d.faqs?.slice(0, 5);
   if (path === "features/")
     return (d: SiteData) =>
-      d.features?.map((f) => [f.slug, f.name, f.title, f.description]);
+      d.features?.map((f) => [f.slug, f.name, f.description]);
   if (path === "faq/") return (d: SiteData) => d.faqs;
   const slug = /^features\/([^/]+)\/$/.exec(path)?.[1];
   if (slug) return (d: SiteData) => d.features?.find((f) => f.slug === slug);

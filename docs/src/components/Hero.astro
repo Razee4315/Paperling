@@ -1,599 +1,310 @@
 ---
-import { Image } from "astro:assets";
 import { url } from "../lib/site";
-import split from "../assets/screenshots/split-dark.png";
-
-// WEB-08: the hero shows the product's one trick instead of describing it.
-// The headline arrives as raw Markdown and renders itself; the syntax cards
-// around it flip between source and result. Everything is decorative
-// (aria-hidden) and the page reads the same with JS or motion turned off.
-type Token = {
-  src: string;
-  out: string;
-  pos: string;
-  tilt: number;
-  depth: number;
-};
-const tokens: Token[] = [
-  {
-    src: "# Title",
-    out: '<b class="t-h">Title</b>',
-    pos: "top:9%;left:7%",
-    tilt: -5,
-    depth: 18,
-  },
-  {
-    src: "- [x] done",
-    out: '<span class="t-task"><i></i>done</span>',
-    pos: "top:35%;left:2.5%",
-    tilt: 3,
-    depth: 30,
-  },
-  {
-    src: "**bold**",
-    out: "<b>bold</b>",
-    pos: "top:59%;left:10%",
-    tilt: -2,
-    depth: 12,
-  },
-  {
-    src: "$e^{i\\pi}+1=0$",
-    out: '<span class="t-math">e<sup>iπ</sup> + 1 = 0</span>',
-    pos: "top:83%;left:3.5%",
-    tilt: 4,
-    depth: 24,
-  },
-  {
-    src: "`code`",
-    out: '<code class="t-code">code</code>',
-    pos: "top:7%;right:8%",
-    tilt: 4,
-    depth: 22,
-  },
-  {
-    src: "> a quote",
-    out: '<span class="t-quote">a quote</span>',
-    pos: "top:33%;right:2.5%",
-    tilt: -4,
-    depth: 14,
-  },
-  {
-    src: "| a | b |",
-    out: '<span class="t-table"><i>a</i><i>b</i><i></i><i></i></span>',
-    pos: "top:57%;right:10%",
-    tilt: 3,
-    depth: 28,
-  },
-  {
-    src: "A --> B",
-    out: '<span class="t-flow"><i>A</i><s></s><i>B</i></span>',
-    pos: "top:81%;right:3.5%",
-    tilt: -3,
-    depth: 16,
-  },
-];
+import { sample } from "../lib/note";
+import Mascot from "./Mascot.astro";
+import Icon from "./Icon.astro";
 ---
 
-<section class="hero" id="top" data-hero>
-  <div class="ruled" aria-hidden="true"></div>
-  <div class="tokens" aria-hidden="true">
-    {tokens.map((t, i) => (
+<section class="hero wrap" id="top">
+  <div class="opening">
+    <div class="pitch">
+      <h1>
+        Plain text.
+        <br />
+        Beautifully{" "}
+        <span>
+          read.
+          <svg
+            viewBox="0 0 184 18"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <path
+              fill="var(--orange)"
+              d="M2 11Q65 -3 179 5Q189 8 178 12Q73 9 7 17Q-3 17 2 11Z"
+            />
+          </svg>
+        </span>
+      </h1>
+      <p>
+        Paperling is a free, open-source Markdown editor with live preview. Open
+        a file and start writing, even offline.
+      </p>
+      <div class="actions">
+        <a class="button" href={url("download/")}>
+          <Icon name="download" />
+          Download Paperling
+        </a>
+        <a class="try" href="#note">
+          Try it here
+          <svg
+            width="66"
+            height="48"
+            viewBox="0 0 66 48"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 6C42 0 62 32 40 26S54 -2 58 44M48 35l10 9 6-12" />
+          </svg>
+        </a>
+      </div>
+    </div>
+    <Mascot pose="flight" class="plane" eager />
+  </div>
+  <div class="notebook" id="demo">
+    <div class="pane source">
+      <div class="tools">
+        <label for="note">
+          <Icon name="edit" />
+          Markdown
+        </label>
+        <button id="reset" type="button">
+          <Icon name="reset" />
+          <span>Reset</span>
+        </button>
+      </div>
+      <textarea
+        id="note"
+        spellcheck="false"
+        maxlength="5000"
+        autocomplete="off"
+        aria-describedby="local"
+        placeholder="Write some Markdown…"
+      >{sample}</textarea>
+    </div>
+    <div class="pane">
+      <div class="tools">
+        <span id="preview-label">
+          <Icon name="eye" />
+          Preview
+        </span>
+        <small>Live</small>
+      </div>
       <div
-        class="token"
-        style={`${t.pos};--tilt:${t.tilt}deg;--depth:${t.depth};--i:${i}`}
-        data-token
+        class="rendered"
+        id="preview"
+        role="region"
+        aria-labelledby="preview-label"
+        tabindex="0"
       >
-        <div class="token-float">
-          <div class="token-card">
-            <span class="face src">{t.src}</span>
-            <span class="face out" set:html={t.out} />
-          </div>
-        </div>
-      </div>
-    ))}
-  </div>
-  <div class="hero-copy wrap">
-    <p class="eyebrow">Markdown reader &amp; editor</p>
-    <h1 class="hero-title">
-      <span class="l1">Plain text.</span>
-      <span class="l2">
-        <em>Beautifully read.</em>
-      </span>
-    </h1>
-    <p class="lede">
-      Open any .md file and it reads like a page. Free, offline, no account.
-    </p>
-    <div class="hero-actions">
-      <a class="button" href={url("download/")}>
-        Download Paperling <span aria-hidden="true">↓</span>
-      </a>
-      <a class="text-link" href="#demo">
-        See it in action ↘
-      </a>
-    </div>
-  </div>
-  <figure class="demo wrap" id="demo">
-    <div class="demo-tilt">
-      <div class="screenshot-frame">
-        <Image
-          src={split}
-          alt="Paperling split view with Markdown source beside a rendered table, task list, and headings"
-          widths={[640, 960, 1280, 1600]}
-          sizes="(max-width: 720px) 94vw, 90vw"
-          loading="eager"
-          fetchpriority="high"
-          format="webp"
-        />
+        <noscript>Enable JavaScript to see your Markdown as you type.</noscript>
       </div>
     </div>
-    <figcaption class="shot-caption">
-      <span>What you type on the left. What you read on the right.</span>
-    </figcaption>
-  </figure>
+  </div>
+  <p class="fine" id="local">
+    Try up to 5,000 characters. Your edits stay in this tab until you reload.
+  </p>
 </section>
-
 <style>
-  .hero {
-    position: relative;
-    overflow: clip;
-    padding-top: clamp(36px, 6vh, 68px);
-    --px: 0;
-    --py: 0;
-  }
-  /* A sheet of ruled paper that fades out towards the edges. */
-  .ruled {
-    position: absolute;
-    inset: 0 0 auto;
-    height: 640px;
-    background: repeating-linear-gradient(
-      to bottom,
-      transparent 0 39px,
-      #cdd0bf66 39px 40px
-    );
-    mask-image: radial-gradient(
-      ellipse 60% 70% at 50% 40%,
-      #000 20%,
-      transparent 75%
-    );
-    pointer-events: none;
-  }
-
-  .hero-copy {
-    position: relative;
-    z-index: 2;
-    text-align: center;
+  .opening {
     display: grid;
-    justify-items: center;
+    grid-template-columns: 1.12fr 1fr;
+    align-items: center;
+    gap: 2%;
+    padding: clamp(42px, 4.3vw, 68px) 0 clamp(38px, 3.6vw, 54px);
   }
-  .eyebrow {
-    font: 12px/1 var(--mono);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--clay);
-    margin-bottom: 18px;
+  h1 {
+    font-size: clamp(42px, 5.15vw, 78px);
+    letter-spacing: -0.057em;
+    word-spacing: 0.03em;
+    line-height: 1.03;
   }
-  .hero-title {
-    /* WEB-19: was up to 7.4rem (118px); the headline now tops out at
-       76px so the screenshot is in view on a laptop's first screen. */
-    font-size: clamp(2.5rem, 5.4vw, 4.75rem);
-    line-height: 1;
-    letter-spacing: -0.055em;
-    font-weight: 740;
-  }
-  .hero-title span {
-    display: block;
+  h1 span {
+    position: relative;
     white-space: nowrap;
   }
-  .hero-title em {
-    color: var(--green);
-    transition: color 0.6s ease;
+  h1 svg {
+    position: absolute;
+    left: 0;
+    width: 101%;
+    height: 0.22em;
+    bottom: -0.03em;
+    z-index: -1;
   }
-  /* The Markdown markers, as pseudo-elements so they never enter the text
-     that search engines and screen readers see. They collapse away once the
-     heading has "rendered". */
-  .l1::before,
-  .l2::before,
-  .l2::after {
-    display: inline-block;
+  .pitch p {
+    margin: 24px 0 26px;
+    max-width: 45ch;
+    font-size: clamp(17px, 1.33vw, 20px);
+    line-height: 1.55;
+    color: #41434b;
+  }
+  .opening :global(.plane) {
+    width: 100%;
+  }
+  .try {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font: 700 27px var(--hand);
+    transform: rotate(-5deg);
+  }
+  .try:hover {
+    text-decoration: underline;
+    text-decoration-color: #cc6200;
+  }
+  .try svg {
+    position: relative;
+    top: 21px;
+    transform: rotate(6deg);
+  }
+  .notebook {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border: 2px solid;
+    border-radius: 18px;
     overflow: hidden;
-    vertical-align: baseline;
-    font: 400 0.62em/1 var(--mono);
-    letter-spacing: -0.04em;
-    color: var(--clay);
-    animation: md-collapse 0.7s cubic-bezier(0.65, 0, 0.35, 1) 1.2s forwards;
+    background: white;
+    box-shadow: 4px 5px 0 var(--ink);
   }
-  .l1::before {
-    content: "# ";
-    max-width: 2ch;
+  .source {
+    background: #fffdf8;
+    border-right: 1px solid #cac8c0;
   }
-  .l2::before,
-  .l2::after {
-    content: "**";
-    max-width: 2ch;
-  }
-  /* WEB-21: once the Markdown has rendered, a highlighter stroke is drawn
-     under the emphasis, matching the section headings further down. */
-  .l2 em {
-    background: linear-gradient(#f0cf8399, #f0cf8399) no-repeat 0 88% / 100%
-      0.24em;
-    animation:
-      md-emph 0.7s ease 1.35s both,
-      hl-draw 0.9s var(--ease-out) 1.9s both;
-  }
-  @keyframes hl-draw {
-    from {
-      background-size: 0 0.24em;
-    }
-  }
-  /* A caret that types, then steps out of the way. */
-  .l2::after {
-    border-right: 3px solid var(--ink);
-    padding-right: 4px;
-    animation:
-      caret 0.9s steps(1) 0s 2,
-      md-collapse 0.7s cubic-bezier(0.65, 0, 0.35, 1) 1.2s forwards;
-  }
-  @keyframes md-collapse {
-    to {
-      max-width: 0;
-      opacity: 0;
-      padding: 0;
-      border-color: transparent;
-    }
-  }
-  @keyframes md-emph {
-    from {
-      color: var(--ink);
-    }
-  }
-  @keyframes caret {
-    50% {
-      border-color: transparent;
-    }
-  }
-  .lede {
-    max-width: 440px;
-    margin-top: 20px;
-    text-wrap: balance;
-    font-size: 16.5px;
-    line-height: 1.7;
-  }
-  .hero-actions {
+  .tools,
+  .tools > * {
     display: flex;
-    gap: 22px;
     align-items: center;
-    flex-wrap: wrap;
-    justify-content: center;
-    margin-top: 28px;
-  }
-  .hero-copy > * {
-    animation: rise-in 0.9s cubic-bezier(0.16, 1, 0.3, 1) both;
-  }
-  .hero-copy > :nth-child(3) {
-    animation-delay: 1.5s;
-  }
-  .hero-copy > :nth-child(4) {
-    animation-delay: 1.6s;
-  }
-
-  /* Syntax cards: position + pointer parallax / idle float / flip. */
-  /* WEB-16: the cards sit above the copy and screenshot layers so hover
-     reaches them; the layers' empty edges used to swallow the pointer.
-     The cards are placed in the margins, so nothing readable is covered. */
-  .tokens {
-    position: absolute;
-    z-index: 3;
-    inset: 24px 0 auto;
-    height: min(500px, 62vh);
-    pointer-events: none;
-  }
-  .token {
-    position: absolute;
-    pointer-events: auto;
-    perspective: 700px;
-    transform: translate(
-        calc(var(--px) * var(--depth) * 1px),
-        calc(var(--py) * var(--depth) * 1px)
-      )
-      rotate(var(--tilt));
-    transition: transform 0.9s cubic-bezier(0.16, 1, 0.3, 1);
-    animation: token-in 0.8s cubic-bezier(0.34, 1.4, 0.64, 1) both;
-    animation-delay: calc(1.7s + var(--i) * 0.07s);
-  }
-  .token-float {
-    animation: bob 6s ease-in-out infinite;
-    animation-delay: calc(var(--i) * -0.8s);
-  }
-  .token-card {
-    display: grid;
-    transform-style: preserve-3d;
-    transition: transform 0.7s cubic-bezier(0.65, 0, 0.35, 1);
-  }
-  .token:hover .token-card,
-  .token.is-rendered .token-card {
-    transform: rotateY(180deg);
-  }
-  .face {
-    grid-area: 1 / 1;
-    display: grid;
-    place-items: center;
-    min-height: 44px;
-    padding: 9px 14px;
-    border-radius: 9px;
-    backface-visibility: hidden;
-    white-space: nowrap;
-  }
-  .src {
-    background: #203d2c;
-    color: #e8ecdf;
-    font: 12.5px var(--mono);
-    box-shadow:
-      0 1px 0 #ffffff14 inset,
-      0 18px 30px -18px #12331e99;
-  }
-  .out {
-    transform: rotateY(180deg);
-    background: var(--surface);
-    border: 1px solid var(--line);
-    color: var(--ink);
-    font: 14.5px var(--sans);
-    box-shadow: 0 18px 30px -20px #12331e66;
-  }
-  .out :global(.t-h) {
-    font: 750 20px/1 var(--display);
-    letter-spacing: -0.04em;
-  }
-  .out :global(.t-task) {
-    display: flex;
     gap: 9px;
-    align-items: center;
   }
-  .out :global(.t-task i) {
+  .tools {
+    height: 54px;
+    padding: 0 26px;
+    border-bottom: 1px solid var(--line);
+    justify-content: space-between;
+    font: 800 16px var(--display);
+  }
+  .tools label {
+    cursor: text;
+  }
+  .tools label :global(svg) {
+    fill: var(--orange);
+  }
+  .tools span :global(svg) {
+    fill: var(--blue);
+  }
+  .tools button {
+    padding: 9px 0;
+    font: 550 14px var(--sans);
+    color: var(--muted);
+    gap: 6px;
+  }
+  .tools button:hover {
+    text-decoration: underline;
+  }
+  .tools button :global(svg) {
     width: 16px;
-    height: 16px;
-    border-radius: 4px;
-    background: var(--green)
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 8.5l2.5 2.5L12 5.5' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
-      center / contain;
   }
-  .out :global(.t-math) {
-    font:
-      italic 18px Georgia,
-      "Times New Roman",
-      serif;
+  .tools small {
+    font: 600 13px var(--sans);
+    gap: 7px;
+    color: #18654e;
   }
-  .out :global(.t-math sup) {
-    font-size: 0.65em;
+  .tools small::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    background: #17956c;
+    border-radius: 50%;
   }
-  .out :global(.t-code) {
-    font: 13px var(--mono);
-    background: var(--sage);
-    color: var(--clay);
-    padding: 3px 8px;
-    border-radius: 5px;
+  textarea,
+  #preview {
+    display: block;
+    width: 100%;
+    height: 278px;
+    padding: 23px 28px;
+    overflow: auto;
+    outline-offset: -4px;
   }
-  .out :global(.t-quote) {
-    font-style: italic;
-    border-left: 3px solid var(--clay);
-    padding-left: 11px;
+  textarea {
+    font: 16px/1.66 var(--mono);
+    resize: none;
+    color: #233346;
+    background: transparent;
+    border: 0;
+  }
+  textarea::placeholder {
     color: var(--muted);
   }
-  .out :global(.t-table) {
-    display: grid;
-    grid-template-columns: 38px 38px;
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    overflow: hidden;
-    font-size: 12px;
+  #local {
+    text-align: center;
+    margin: 21px 0 0;
   }
-  .out :global(.t-table i) {
-    font-style: normal;
-    height: 17px;
-    padding-left: 6px;
-    border-bottom: 1px solid var(--line);
-  }
-  .out :global(.t-table i:nth-child(-n + 2)) {
-    background: var(--sage);
-    font-weight: 650;
-  }
-  .out :global(.t-table i:nth-child(odd)) {
-    border-right: 1px solid var(--line);
-  }
-  .out :global(.t-table i:nth-last-child(-n + 2)) {
-    border-bottom: 0;
-  }
-  .out :global(.t-flow) {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 13px;
-    font-weight: 600;
-  }
-  .out :global(.t-flow i) {
-    font-style: normal;
-    border: 1.5px solid var(--green);
-    border-radius: 5px;
-    padding: 2px 9px;
-  }
-  .out :global(.t-flow s) {
-    width: 22px;
-    height: 2px;
-    background: var(--green);
-    position: relative;
-  }
-  .out :global(.t-flow s::after) {
-    content: "";
-    position: absolute;
-    right: -1px;
-    top: -4px;
-    border: 5px solid transparent;
-    border-left: 7px solid var(--green);
-    border-right: 0;
-  }
-  @keyframes token-in {
-    from {
-      opacity: 0;
-      scale: 0.6;
+  @media (max-width: 960px) {
+    .opening {
+      grid-template-columns: 1.25fr 1fr;
+    }
+    h1 {
+      font-size: 5.9vw;
+    }
+    .try svg {
+      width: 42px;
+    }
+    .pitch p {
+      font-size: 16px;
+    }
+    .try {
+      font-size: 24px;
+    }
+    textarea,
+    #preview {
+      height: 300px;
+      padding: 18px;
     }
   }
-  @keyframes bob {
-    50% {
-      translate: 0 -9px;
+  @media (max-width: 760px) {
+    .opening {
+      display: flex;
+      flex-direction: column-reverse;
+      text-align: center;
+      padding: 18px 0 30px;
+      gap: 15px;
     }
-  }
-
-  /* The demo leans back like a page on a desk, then straightens as it
-     scrolls into view (scroll-driven; browsers without it just show it flat). */
-  .demo {
-    position: relative;
-    z-index: 2;
-    width: min(1040px, calc(100% - 2 * var(--gutter)));
-    margin-top: clamp(40px, 6vh, 64px);
-    padding-bottom: 40px;
-    perspective: 1600px;
-    animation: rise-in 1s cubic-bezier(0.16, 1, 0.3, 1) 1.8s both;
-  }
-  .demo-tilt {
-    transform-origin: 50% 100%;
-  }
-  /* A soft pool of light under the page, slowly breathing. */
-  .demo::before {
-    content: "";
-    position: absolute;
-    z-index: -1;
-    inset: 8% 6% 18%;
-    background: radial-gradient(
-      closest-side,
-      #f0cf8370,
-      #e1e7d860 55%,
-      transparent
-    );
-    filter: blur(30px);
-    animation: glow-breathe 7s ease-in-out infinite;
-    pointer-events: none;
-  }
-  @keyframes glow-breathe {
-    50% {
-      opacity: 0.55;
-      transform: scale(1.06);
+    .opening :global(.plane) {
+      width: min(64%, 260px);
     }
-  }
-  @supports (animation-timeline: view()) {
-    .demo-tilt {
-      animation: straighten linear both;
-      animation-timeline: view();
-      animation-range: entry 0% cover 45%;
+    h1 {
+      font-size: clamp(36px, 11vw, 60px);
     }
-  }
-  @keyframes straighten {
-    from {
-      transform: rotateX(22deg) scale(0.9);
+    .pitch p {
+      margin: 17px auto 18px;
+      font-size: 16px;
+      line-height: 1.47;
     }
-    to {
-      transform: none;
+    .actions {
+      justify-content: center;
     }
-  }
-
-  @media (max-width: 1100px) {
-    .tokens {
+    .try {
       display: none;
     }
-  }
-  @media (max-width: 720px) {
-    .hero {
-      padding-top: 40px;
+    .notebook {
+      grid-template-columns: 100%;
+      border-radius: 14px;
+      box-shadow: 3px 4px var(--ink);
     }
-    .eyebrow {
-      font-size: 11px;
-      margin-bottom: 16px;
+    .source {
+      border-right: 0;
+      border-bottom: 1px solid #b7b4ad;
     }
-    /* WEB-20: sized so "**Beautifully read.**" still fits on a 360px phone
-       while the Markdown markers are showing; it used to overflow by ~20px. */
-    .hero-title {
-      font-size: clamp(1.9rem, 8.6vw, 3.4rem);
-    }
-    .lede {
+    .tools {
+      height: 44px;
+      padding: 0 16px;
       font-size: 15px;
-      margin-top: 16px;
     }
-    .hero-actions {
-      gap: 18px;
-      margin-top: 24px;
+    textarea {
+      height: 206px;
+      padding: 12px 14px;
+      font: 16px/1.39 var(--mono);
     }
-    .demo {
-      margin-top: 40px;
-      padding-bottom: 28px;
+    #preview {
+      padding: 16px;
+      height: 260px;
     }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .l1::before,
-    .l2::before,
-    .l2::after {
-      display: none;
-    }
-    .hero-copy > *,
-    .l2 em,
-    .demo::before,
-    .token,
-    .token-float,
-    .demo,
-    .demo-tilt {
-      animation: none;
-    }
-    .token {
-      transition: none;
-    }
-    .token-card {
-      transition: transform 0.01s;
+    #local {
+      margin-top: 14px;
     }
   }
 </style>
-
-<script>
-  // Pointer parallax and a slow "live preview" cycle for the syntax cards.
-  // Skipped for reduced motion, touch-only devices, and when the cards are hidden.
-  const hero = document.querySelector<HTMLElement>("[data-hero]");
-  const cards = [...document.querySelectorAll<HTMLElement>("[data-token]")];
-  const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
-  if (hero && cards.length && !calm.matches && finePointer.matches) {
-    let frame = 0;
-    hero.addEventListener("pointermove", (e) => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const r = hero.getBoundingClientRect();
-        hero.style.setProperty(
-          "--px",
-          ((e.clientX - r.left) / r.width - 0.5).toFixed(3),
-        );
-        hero.style.setProperty(
-          "--py",
-          ((e.clientY - r.top) / r.height - 0.5).toFixed(3),
-        );
-      });
-    });
-    hero.addEventListener("pointerleave", () => {
-      hero.style.setProperty("--px", "0");
-      hero.style.setProperty("--py", "0");
-    });
-
-    let visible = true;
-    new IntersectionObserver(
-      ([entry]) => (visible = entry.isIntersecting),
-    ).observe(hero.querySelector(".tokens")!);
-    let last = -1;
-    const flipOne = () => {
-      if (!visible || document.hidden || cards[0].offsetParent === null) return;
-      let i = Math.floor(Math.random() * cards.length);
-      if (i === last) i = (i + 1) % cards.length;
-      last = i;
-      const card = cards[i];
-      card.classList.add("is-rendered");
-      window.setTimeout(() => card.classList.remove("is-rendered"), 2600);
-    };
-    window.setTimeout(() => {
-      flipOne();
-      window.setInterval(flipOne, 1500);
-    }, 2800);
-  }
-</script>

@@ -1,0 +1,44 @@
+---
+import { url } from "../lib/site";
+const art = {
+  landing: [
+    900,
+    458,
+    "Paperling celebrates as a paper plane lands on an open book.",
+  ],
+  flight: [
+    1216,
+    695,
+    "Paperling waves from the back of a paper plane with a cyan wing.",
+  ],
+  fold: [381, 512, "Paperling holds a freshly folded blue paper plane."],
+  edit: [
+    412,
+    434,
+    "Paperling puts on round glasses and marks a line with an orange pencil.",
+  ],
+  swatches: [
+    385,
+    516,
+    "Paperling fans out cyan, orange and charcoal color swatches.",
+  ],
+  read: [390, 484, "Paperling sits down to read a blue book."],
+} as const;
+interface Props {
+  pose: keyof typeof art;
+  eager?: boolean;
+  class?: string;
+}
+const { pose, eager = false, class: className } = Astro.props;
+const [width, height, alt] = art[pose];
+---
+
+<img
+  class={className}
+  src={url("story/" + pose + ".webp")}
+  width={width}
+  height={height}
+  alt={alt}
+  loading={eager ? "eager" : "lazy"}
+  fetchpriority={pose === "flight" && eager ? "high" : "auto"}
+/>

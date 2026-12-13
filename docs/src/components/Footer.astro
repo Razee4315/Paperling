@@ -1,9 +1,10 @@
 ---
+import Brand from "./Brand.astro";
 import { url, SITE } from "../lib/site";
 import { moreProjects } from "../lib/projects";
 const columns = [
   {
-    title: "THE APP",
+    title: "Paperling",
     links: [
       ["features/", "Explore features"],
       ["download/", "Download"],
@@ -12,7 +13,7 @@ const columns = [
     ],
   },
   {
-    title: "MAKE YOURSELF AT HOME",
+    title: "Help",
     links: [
       ["guide/", "Getting started"],
       ["shortcuts/", "Keyboard shortcuts"],
@@ -21,7 +22,7 @@ const columns = [
     ],
   },
   {
-    title: "FIND YOUR FIT",
+    title: "Compare",
     links: [
       ["compare/obsidian/", "Paperling vs Obsidian"],
       ["compare/typora/", "Paperling vs Typora"],
@@ -35,14 +36,11 @@ const columns = [
 <footer class="site-footer">
   <div class="wrap footer-top">
     <div class="footer-intro">
-      <a class="brand" href={url()}>
-        <img src={url("icon.svg")} alt="" width="30" height="30" />
-        Paperling
-      </a>
+      <Brand />
       <p>
-        A little space for your
+        Plain text.
         <br />
-        next big idea.
+        Beautifully read.
       </p>
       <a class="text-link" href={SITE.repo}>
         Made in the open ↗
@@ -65,14 +63,13 @@ const columns = [
   </div>
   <nav class="wrap footer-more" aria-label="More by Saqlain Razee">
     <span>More by Saqlain Razee</span>
-    {moreProjects.map(([href, label]) => <a href={href}>{label}</a>)}
+    {moreProjects.map(([href, label]) => (
+      <a href={href}>{label}</a>
+    ))}
   </nav>
   <div class="wrap footer-base">
     <span>© {new Date().getFullYear()} Paperling · Apache-2.0</span>
     <a href={SITE.repo + "/issues"}>Found a rough edge? Tell us ↗</a>
     <a href="#content">Back to top ↑</a>
-  </div>
-  <div class="footer-wordmark" aria-hidden="true">
-    paperling<span>✳</span>
   </div>
 </footer>

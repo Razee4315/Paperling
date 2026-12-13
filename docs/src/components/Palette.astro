@@ -8,7 +8,7 @@ import { SITE } from "../lib/site";
 // is simply listed.
 ---
 
-<div class="palette" data-palette data-reveal="zoom">
+<div class="palette" data-palette>
   <label class="bar">
     <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18">
       <circle
@@ -42,7 +42,7 @@ import { SITE } from "../lib/site";
       <li data-item data-search={(t.name + " " + t.text).toLowerCase()}>
         <Image src={t.icon} alt="" widths={[64, 128]} sizes="44px" />
         <div>
-          <h4 data-name>{t.name}</h4>
+          <h3 data-name>{t.name}</h3>
           <p>{t.text}</p>
         </div>
       </li>
@@ -69,9 +69,9 @@ import { SITE } from "../lib/site";
     max-width: 900px;
     margin-inline: auto;
     background: var(--surface);
-    border: 1px solid #bec8b6;
+    border: 1px solid var(--line);
     border-radius: 14px;
-    box-shadow: 0 40px 80px -50px #12331e80;
+    box-shadow: 0 40px 80px -50px #10172250;
     overflow: hidden;
   }
   .bar {
@@ -87,13 +87,13 @@ import { SITE } from "../lib/site";
     flex: 1;
     min-width: 0;
     border: 0;
-    outline: 0;
+    outline-offset: 3px;
     background: none;
     color: var(--ink);
     font: 500 16px var(--sans);
   }
   .bar input::placeholder {
-    color: #8a927f;
+    color: var(--muted);
   }
   .bar input::-webkit-search-cancel-button {
     display: none;
@@ -125,7 +125,7 @@ import { SITE } from "../lib/site";
     align-items: center;
     padding: 10px 12px;
     border-radius: 9px;
-    transition: background 0.2s;
+
     animation: pop 0.35s cubic-bezier(0.34, 1.4, 0.64, 1) both;
   }
   .list li:hover,
@@ -146,13 +146,13 @@ import { SITE } from "../lib/site";
   .list li.active img {
     transform: rotate(-8deg) scale(1.12);
   }
-  .list h4 {
+  .list h3 {
     margin: 0;
     font: 650 15px var(--display);
   }
   .list p {
     margin-top: 2px;
-    font-size: 12.5px;
+    font-size: 14px;
     line-height: 1.55;
   }
   .list :global(mark) {
@@ -298,50 +298,5 @@ import { SITE } from "../lib/site";
       e.preventDefault();
       input.focus();
     });
-
-    // Once, when it first scrolls into view, the palette types a query to
-    // show what it does. Any interaction cancels it.
-    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      let cancelled = false;
-      let typing = false;
-      const cancel = () => {
-        cancelled = true;
-        if (typing) {
-          typing = false;
-          input.value = "";
-          filter();
-        }
-      };
-      input.addEventListener("focus", cancel);
-      root.addEventListener("pointerdown", cancel);
-      const demo = async () => {
-        const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-        const word = "theme";
-        await wait(700);
-        if (cancelled) return;
-        typing = true;
-        for (let i = 1; i <= word.length && !cancelled; i++) {
-          input.value = word.slice(0, i);
-          filter();
-          await wait(110);
-        }
-        await wait(1600);
-        for (let i = word.length - 1; i >= 0 && !cancelled; i--) {
-          input.value = word.slice(0, i);
-          filter();
-          await wait(60);
-        }
-        typing = false;
-      };
-      const io = new IntersectionObserver(
-        ([e]) => {
-          if (!e.isIntersecting) return;
-          io.disconnect();
-          demo();
-        },
-        { threshold: 0.6 },
-      );
-      io.observe(root);
-    }
   }
 </script>

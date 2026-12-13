@@ -1,4 +1,6 @@
 ---
+import Brand from "./Brand.astro";
+import Icon from "./Icon.astro";
 import { url, SITE } from "../lib/site";
 const { path = "" } = Astro.props;
 const links = [
@@ -10,10 +12,7 @@ const links = [
 
 <header class="site-header">
   <div class="wrap nav-inner">
-    <a class="brand" href={url()} aria-label="Paperling home">
-      <img src={url("icon.svg")} alt="" width="26" height="26" />
-      Paperling<span class="brand-dot">✳</span>
-    </a>
+    <Brand />
     <nav class="desktop-nav" aria-label="Main navigation">
       {links.map(([p, l]) => (
         <a href={url(p)} aria-current={path.startsWith(p) ? "page" : undefined}>
@@ -23,7 +22,7 @@ const links = [
       <a href={SITE.repo}>GitHub ↗</a>
     </nav>
     <a class="button small" href={url("download/")}>
-      Get Paperling <span aria-hidden="true">↓</span>
+      <Icon name="download" /> Download
     </a>
     <details class="mobile-menu">
       <summary aria-label="Navigation menu">
@@ -38,30 +37,13 @@ const links = [
       </nav>
     </details>
   </div>
-  <span class="scroll-progress" aria-hidden="true"></span>
 </header>
 <script>
-  // WEB-21: the bar picks up a hairline and shadow once the page has moved.
-  const header = document.querySelector<HTMLElement>(".site-header");
-  if (header) {
-    let ticking = false;
-    const sync = () => {
-      header.classList.toggle("is-scrolled", window.scrollY > 8);
-      ticking = false;
-    };
-    window.addEventListener(
-      "scroll",
-      () => {
-        if (!ticking) {
-          ticking = true;
-          requestAnimationFrame(sync);
-        }
-      },
-      { passive: true },
-    );
-    sync();
-  }
   const menu = document.querySelector<HTMLDetailsElement>(".mobile-menu");
+  document.addEventListener("focusin", (e) => {
+    if (menu?.open && e.target instanceof Node && !menu.contains(e.target))
+      menu.open = false;
+  });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && menu?.open) {
       menu.open = false;
