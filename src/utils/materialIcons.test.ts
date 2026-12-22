@@ -130,6 +130,10 @@ describe("Material Symbols font subset", () => {
         expect(css).toContain('font-family: "Material Symbols Outlined"');
         expect(css).toContain('url("./material-symbols-outlined.woff2") format("woff2")');
 
+        // CHROME-07: unlayered, this rule overrides Tailwind's text-[14px] and
+        // every icon in the app renders at 24px whatever size it asks for.
+        expect(css).toMatch(/@layer base \{\s*\.material-symbols-outlined \{/);
+
         const fontsTs = readFileSync(FONTS_TS, "utf8");
         expect(fontsTs).toContain("./assets/fonts/material-symbols.css");
         expect(fontsTs).not.toContain('"material-symbols/outlined.css"');

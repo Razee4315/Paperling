@@ -1342,6 +1342,14 @@ function AppContent() {
   const closeBacklinks = useCallback(() => setShowBacklinks(false), []);
   const closeAIPanel = useCallback(() => setShowAIPanel(false), []);
   const closeFileExplorer = useCallback(() => setShowFileExplorer(false), []);
+  // MODE-04: on the phone Files and Outline are full-screen sheets. Tapping
+  // Edit while one was open switched the note underneath it, so the button
+  // looked dead. Asking to read or edit means "show me the note".
+  const setModeFromNav = useCallback((next: ViewMode) => {
+    setShowTOC(false);
+    setShowFileExplorer(false);
+    setMode(next);
+  }, []);
   const handleExplorerPathChanged = useCallback((oldPath: string, newPath: string | null) => {
     const affected = retargetPaths(oldPath, newPath);
     if (newPath === null && affected > 0) {
@@ -2435,6 +2443,8 @@ function AppContent() {
             onSave={handleSaveFile}
             onSaveAs={handleSaveAs}
             onPrint={handlePrintAction}
+            onFileHistory={openFileHistory}
+            onAllCommands={openPaletteQuick}
           />
         )
       )}
@@ -2446,7 +2456,7 @@ function AppContent() {
           items={[
             { id: "new", label: t("explorer.newNoteTitle"), icon: "note_add", onSelect: handleNewFile },
             { id: "browse", label: t("explorer.openNotes"), icon: "folder_open", onSelect: handleOpenFileAction },
-            { id: "open-device", label: t("explorer.openFromDevice"), icon: "drive_file_move", dividerBefore: true, onSelect: () => {
+            { id: "open-device", label: t("explorer.openFromDevice"), icon: "drive_file_move", onSelect: () => {
                 // SAF picker for any .md on the phone (Downloads, Drive…),
                 // not just the notes folder the in-app browser can see.
                 if (!openSystemFilePicker()) {
@@ -2455,10 +2465,10 @@ function AppContent() {
               } },
             ...(hasFile
               ? [
-                  { id: "save", label: t("common.save"), icon: "save", onSelect: handleSaveFile },
+                  { id: "save", label: t("common.save"), icon: "save", dividerBefore: true, onSelect: handleSaveFile },
                   { id: "saveas", label: t("moreMenu.saveAs"), icon: "save_as", onSelect: handleSaveAs },
                   { id: "export-html", label: t("exportMenu.exportHtml"), icon: "ios_share", onSelect: () => void handleExportHtml() },
-                  { id: "find", label: t("editMenu.find"), icon: "search", onSelect: openFind },
+                  { id: "find", label: t("editMenu.find"), icon: "search", dividerBefore: true, onSelect: openFind },
                   { id: "replace", label: t("editMenu.replace"), icon: "find_replace", onSelect: openReplace },
                   { id: "stats", label: t("stats.title"), icon: "analytics", onSelect: () => setShowStats(true) },
                   { id: "history", label: t("history.menuLabel"), icon: "history", onSelect: openFileHistory },
@@ -2644,7 +2654,10 @@ function AppContent() {
                 display: mode === "preview" || mode === "split" ? "flex" : "none",
                 flexBasis: mode === "split" ? `${(1 - splitRatio) * 100}%` : "100%",
                 flexGrow: mode === "split" ? 0 : 1,
-                flexShrink: 0,
+                // The two bases already add up to 100%, so this pane gives up the
+                // divider's 4px. With 0 it ran past the window edge and cut the
+                // scrollbar. RLL-11.
+                flexShrink: 1,
                 minWidth: 0,
               }}
             >
@@ -2766,7 +2779,7 @@ function AppContent() {
             <MobileBottomNav
               hasFile={hasFile}
               mode={mode}
-              onSetMode={setMode}
+              onSetMode={setModeFromNav}
               onOpenFiles={handleOpenFileAction}
               outlineOpen={showTOC}
               onToggleOutline={handleToggleTOC}

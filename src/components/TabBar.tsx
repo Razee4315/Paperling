@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { IS_TOUCH } from "../utils/platform";
+import { formatShortcut } from "../config/keybindings";
 import { useI18n } from "../i18n";
 
 export interface TabBarItem {
@@ -59,6 +60,7 @@ export function tabIndexAtX(rects: ReadonlyArray<{ left: number; right: number }
 
 function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, onContextMenu }: TabBarProps) {
     const { t } = useI18n();
+    const newTabShortcut = formatShortcut("newFile");
     const listRef = useRef<HTMLDivElement>(null);
     const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());
     const tabRefCallbacks = useRef<Map<string, (el: HTMLDivElement | null) => void>>(new Map());
@@ -323,7 +325,7 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
                             e.preventDefault();
                             onContextMenu(tab.id, e.clientX, e.clientY);
                         }}
-                        className={`group/tab relative flex items-center gap-2 pl-3 pr-2 shrink-0 min-w-[110px] max-w-[200px] ${isDragged ? "cursor-grabbing z-10 shadow-md bg-[var(--bg-primary)]" : "cursor-pointer"} border-r border-[var(--border)] outline-none ${
+                        className={`group/tab relative flex items-center gap-2 pl-3 pr-2 shrink-0 min-w-[110px] max-w-[200px] ${isDragged ? "cursor-grabbing z-10 shadow-md bg-[var(--bg-primary)]" : "cursor-pointer"} border-r border-[var(--border)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] ${
                             isActive
                                 ? "bg-[var(--bg-primary)] text-[var(--text-primary)]"
                                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -341,7 +343,7 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
                     >
                         {/* Active-tab top accent */}
                         {isActive && <span className="absolute left-0 top-0 h-[2px] w-full bg-[var(--accent)]" aria-hidden="true" />}
-                        <span className="material-symbols-outlined text-[14px] shrink-0 opacity-70">description</span>
+                        <span className="material-symbols-outlined text-[14px] shrink-0 opacity-70" aria-hidden="true">description</span>
                         {/* Leading bullet mirrors the window title's unsaved
                             marker (• filename), so every dirty tab — active or
                             background — is identifiable at a glance and stays
@@ -352,8 +354,8 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
                             back on save). TABS-23. */}
                         <span className={`-mr-1 w-1.5 shrink-0 text-xs leading-none ${tab.dirty ? "" : "invisible"}`} aria-hidden="true">•</span>
                         <span className="truncate text-xs">{tab.label}</span>
-                        {/* Trailing control. On hover it's always a close (×)
-                            button. When the tab has unsaved edits and isn't
+                        {/* Trailing control. On hover, and on the active tab, it's
+                            a close (×) button. When the tab has unsaved edits and isn't
                             hovered, it shows a small "unsaved" dot instead —
                             same colour as the status bar's unsaved indicator, so
                             the meaning is consistent across the app. On touch
@@ -382,7 +384,7 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
                                 className={`material-symbols-outlined text-[16px] leading-none ${
                                     tab.dirty
                                         ? IS_TOUCH ? "inline" : "hidden group-hover/tab:inline"
-                                        : IS_TOUCH ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100"
+                                        : IS_TOUCH || isActive ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100"
                                 }`}
                                 aria-hidden="true"
                             >close</span>
@@ -395,7 +397,7 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
             <button
                 onClick={onNewTab}
                 aria-label={t("tabBar.newTab")}
-                title={t("tabBar.newTabTitle")}
+                title={newTabShortcut ? t("tabBar.newTabTitle", { shortcut: newTabShortcut }) : t("tabBar.newTab")}
                 className={`shrink-0 flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors ${
                     IS_TOUCH ? "w-11" : "w-9"
                 }`}

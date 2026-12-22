@@ -85,17 +85,28 @@ const sections: Array<{ id: Section; labelKey: TKey; icon: string }> = [
 // either language keeps working from either UI language, and the search still
 // jumps to the first matching section ("vim" from Appearance finds the Editor
 // rows). Kept dictionary-driven across the upstream 1.2.0 merge.
-const sectionKeywords = (id: Section): string => t(`settings.keywords.${id}` as TKey);
+// The names printed on the rows are searchable too: "reading width", copied
+// straight off the screen, used to answer "No settings match". SET-07.
+const SECTION_LABELS: Record<Section, TKey[]> = {
+    appearance: ["settings.sectionAppearance", "settings.language", "settings.theme", "settings.themeSystem", "settings.themeLight", "settings.themePaper", "settings.themeGraphite", "settings.themeDark", "settings.themeNord", "settings.themeMidnight", "settings.themeDracula", "settings.accentColor", "settings.font", "settings.fontSize"],
+    editor: ["settings.sectionEditor", "settings.toolbar", "settings.livePreview", "settings.spellCheck", "settings.autoCloseBrackets", "settings.wordWrap", "settings.folding", "settings.typewriter", "settings.vim", "settings.autosave", "settings.openInReader", "settings.keepHistory", "settings.clearHistory", "settings.reopenSession", "settings.readingWidth", "settings.readableLength", "settings.readerEditing", "settings.remoteImages", "settings.textDirection", "settings.directionChord", "settings.zenMode", "settings.customCss"],
+    shortcuts: ["settings.sectionShortcuts"],
+    ai: ["settings.sectionAi", "settings.aiProvider", "settings.aiEndpoint", "settings.aiModel", "settings.aiApiKey", "settings.aiHistoryDepth"],
+    about: ["settings.sectionAbout"],
+};
+const sectionKeywords = (id: Section): string =>
+    `${t(`settings.keywords.${id}` as TKey)} ${SECTION_LABELS[id].map((key) => t(key)).join(" ")}`.toLowerCase();
 
 // Theme names are translated; the ones that are proper nouns (Nord, Dracula)
 // simply read the same in every language.
 const themes: Array<{ id: Theme; nameKey: TKey; colors: [string, string]; textColor: string; icon?: string }> = [
-    { id: "dark", nameKey: "settings.themeDark", colors: ["#0a0a0a", "#141414"], textColor: "#ffffff" },
-    { id: "graphite", nameKey: "settings.themeGraphite", colors: ["#1c1917", "#262220"], textColor: "#e7e5e4" },
-    { id: "nord", nameKey: "settings.themeNord", colors: ["#2e3440", "#3b4252"], textColor: "#eceff4" },
-    { id: "midnight", nameKey: "settings.themeMidnight", colors: ["#0f172a", "#1e293b"], textColor: "#e2e8f0" },
+    // Same order as the quick menu behind the gear.
     { id: "light", nameKey: "settings.themeLight", colors: ["#ffffff", "#f4f2ee"], textColor: "#171717" },
     { id: "paper", nameKey: "settings.themePaper", colors: ["#f5f0e6", "#ebe5d8"], textColor: "#3d3d3d" },
+    { id: "graphite", nameKey: "settings.themeGraphite", colors: ["#1c1917", "#262220"], textColor: "#e7e5e4" },
+    { id: "dark", nameKey: "settings.themeDark", colors: ["#0a0a0a", "#141414"], textColor: "#ffffff" },
+    { id: "nord", nameKey: "settings.themeNord", colors: ["#2e3440", "#3b4252"], textColor: "#eceff4" },
+    { id: "midnight", nameKey: "settings.themeMidnight", colors: ["#0f172a", "#1e293b"], textColor: "#e2e8f0" },
     { id: "dracula", nameKey: "settings.themeDracula", colors: ["#282a36", "#44475a"], textColor: "#f8f8f2",},
 ];
 
@@ -632,7 +643,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                 {/* Language first: it is the one setting someone
                                     who cannot read the current UI has to be
                                     able to find. I18N-01. */}
-                                {matches("language", t("settings.language")) && (
+                                {matches("language interface english chinese spanish español french français german deutsch japanese 日本語 korean 한국어 portuguese português", t("settings.language")) && (
                                     <section>
                                         <div className="rounded-[var(--radius-lg)] border border-[var(--border)] divide-y divide-[var(--border-subtle)] overflow-hidden">
                                             <LanguageRow
@@ -645,7 +656,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                         </div>
                                     </section>
                                 )}
-                                {matches("theme", t("settings.theme")) && (
+                                {matches("theme color colour system auto dark light paper dracula graphite nord midnight", t("settings.theme"), t("settings.themeSystem"), ...themes.map((th) => t(th.nameKey))) && (
                                     <section>
                                         <h3 className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-2">{t("settings.theme")}</h3>
                                         <div className="grid grid-cols-4 gap-2">
@@ -689,30 +700,41 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                 {matches("theme accent color colour", t("settings.accentColor")) && (
                                     <section>
                                         <h3 className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-2">{t("settings.accentColor")}</h3>
-                                        <div className="flex items-center gap-2 flex-wrap">
-                                            {ACCENT_CHOICES.map((a) => (
+                                        <div className="flex items-center gap-2.5 flex-wrap">
+                                            {/* THEME-06: "no custom colour" is a word, not a swatch.
+                                                It was a circle painted in the accent in use with a
+                                                faint X on it, so after picking blue there were two
+                                                blue circles and one looked broken. */}
+                                            <button
+                                                onClick={() => setAccent("default")}
+                                                aria-pressed={accent === "default"}
+                                                className={`h-8 px-3 rounded-full border border-[var(--border)] text-xs font-medium text-[var(--text-primary)] transition-all ${
+                                                    accent === "default"
+                                                        ? "bg-[var(--bg-hover)] ring-2 ring-[var(--text-primary)] ring-offset-2 ring-offset-[var(--bg-primary)]"
+                                                        : "hover:bg-[var(--bg-hover)]"
+                                                }`}
+                                            >
+                                                {t("settings.accentThemeDefault")}
+                                            </button>
+                                            {ACCENT_CHOICES.filter((a) => a.id !== "default").map((a) => (
                                                 <button
                                                     key={a.id}
                                                     onClick={() => setAccent(a.id)}
                                                     aria-pressed={accent === a.id}
                                                     title={a.name}
                                                     aria-label={t("settings.accentColorAria", { name: a.name })}
-                                                    className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${
+                                                    className={`w-8 h-8 rounded-full transition-all ${
                                                         accent === a.id
                                                             ? "ring-2 ring-[var(--text-primary)] ring-offset-2 ring-offset-[var(--bg-primary)]"
                                                             : "hover:scale-110"
                                                     }`}
-                                                    style={{ backgroundColor: a.color ?? "var(--accent)" }}
-                                                >
-                                                    {a.id === "default" && (
-                                                        <span className="material-symbols-outlined text-[16px]" style={{ color: "var(--text-secondary)" }}>close</span>
-                                                    )}
-                                                </button>
+                                                    style={{ backgroundColor: a.color ?? undefined }}
+                                                />
                                             ))}
                                         </div>
                                     </section>
                                 )}
-                                {matches("font", t("settings.font")) && (
+                                {matches("font typeface custom font inter merriweather lora source serif fira sans", t("settings.font")) && (
                                     <section>
                                         <h3 className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-2">{t("settings.font")}</h3>
                                         <div className="grid grid-cols-2 gap-2">
@@ -767,7 +789,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                         </div>
                                     </section>
                                 )}
-                                {matches("size", t("settings.fontSize")) && (
+                                {matches("font size text size large small", t("settings.fontSize")) && (
                                     <section>
                                         <h3 className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-2">{t("settings.fontSize")}</h3>
                                         <div className="grid grid-cols-4 gap-2">
@@ -822,7 +844,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                         <ToggleRow label={t("settings.wordWrap")} description={t("settings.wordWrapHint")} checked={wordWrap}
                                             onChange={(v) => { setWordWrapLocal(v); setWordWrap(v); fire("paperling:wordwrap-toggle", v); }} />
                                     )}
-                                    {matches("folding fold collapse arrows gutter") && !IS_MOBILE && (
+                                    {matches("folding fold collapse arrows gutter", t("settings.folding")) && !IS_MOBILE && (
                                         <ToggleRow label={t("settings.folding")} description={t("settings.foldingHint")} checked={codeFolding}
                                             onChange={(v) => { setCodeFoldingLocal(v); setCodeFolding(v); fire("paperling:folding-toggle", v); }} />
                                     )}
@@ -839,7 +861,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                     )}
                                 </SettingsGroup>
                                 <SettingsGroup title={t("settings.groupSaving")}>
-                                    {matches("autosave", t("settings.autosave")) && (
+                                    {matches("autosave auto save", t("settings.autosave")) && (
                                         <ToggleRow label={t("settings.autosave")} description={t("settings.autosaveHint")} checked={autoSave}
                                             onChange={(v) => { setAutoSaveLocal(v); setAutoSave(v); fire("paperling:autosave-toggle", v); }} />
                                     )}
@@ -920,7 +942,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                         <ToggleRow label={t("settings.zenMode")} description={t("settings.zenModeHint")} checked={zenMode}
                                             onChange={(v) => { setZenModeLocal(v); setZenMode(v); fire("paperling:zen-toggle", v); }} />
                                     )}
-                                    {matches("custom css style stylesheet theme") && (
+                                    {matches("custom css style stylesheet theme", t("settings.customCss")) && (
                                         <label className="block px-3.5 py-3">
                                             <span className="text-sm font-medium text-[var(--text-primary)]">{t("settings.customCss")}</span>
                                             <span className="block text-[11px] text-[var(--text-muted)] mt-0.5">{t("settings.customCssHint")}</span>
@@ -953,7 +975,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                             <ShortcutSettings filter={shortcutRowFilter} />
                         )}
 
-                        {section === "ai" && !IS_MOBILE && (
+                        {section === "ai" && !IS_MOBILE && !noResults && (
                             <>
                                 <div className="rounded-[var(--radius-lg)] border border-[var(--border)] divide-y divide-[var(--border-subtle)] overflow-hidden">
                                     <ToggleRow label={t("settings.aiEnable")} description={t("settings.aiEnableHint")} checked={aiEnabled}
@@ -975,8 +997,8 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                         className={`shrink-0 px-2 py-0.5 rounded-[var(--radius-pill)] text-[11px] font-medium border ${aiEndpointBad
                                             ? "text-[var(--danger)] border-[var(--danger)]"
                                             : aiConfigured
-                                                ? "text-[var(--status-saved)] border-[var(--status-saved)]"
-                                                : "text-[var(--status-unsaved)] border-[var(--status-unsaved)]"
+                                                ? "text-[color-mix(in_srgb,var(--status-saved)_45%,var(--text-primary))] border-[var(--status-saved)]"
+                                                : "text-[color-mix(in_srgb,var(--status-unsaved)_45%,var(--text-primary))] border-[var(--status-unsaved)]"
                                             }`}
                                     >
                                         {aiEndpointInvalid
@@ -1059,7 +1081,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                             <button
                                                 type="button"
                                                 onClick={() => setShowAiKey((v) => !v)}
-                                                aria-label={showAiKey ? "Hide API key" : "Show API key"}
+                                                aria-label={showAiKey ? t("settings.aiHideKey") : t("settings.aiShowKey")}
                                                 className="absolute right-2 p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                                             >
                                                 <span className="material-symbols-outlined text-[16px]">
@@ -1115,7 +1137,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                             </>
                         )}
 
-                        {section === "about" && (
+                        {section === "about" && !noResults && (
                             <div className="text-sm text-[var(--text-secondary)] space-y-2">
                                 <div className="flex items-center gap-3">
                                     <img src="/icon.svg" alt="Paperling" className="w-10 h-10" />

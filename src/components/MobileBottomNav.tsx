@@ -76,8 +76,8 @@ export const MobileBottomNav = memo(function MobileBottomNav({ hasFile, mode, on
                             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:bg-[var(--bg-hover)]"
                     }`}
                 >
-                    <span className="material-symbols-outlined text-[22px]">{b.icon}</span>
-                    <span className="text-[10px] leading-none">{b.label}</span>
+                    <span className="material-symbols-outlined text-[24px]" aria-hidden="true">{b.icon}</span>
+                    <span className="text-[11px] leading-none">{b.label}</span>
                 </button>
             ))}
         </nav>

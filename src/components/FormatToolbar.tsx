@@ -31,14 +31,14 @@ function ToolButton({ icon, title, onClick }: ToolButtonProps) {
             onClick={onClick}
             title={title}
             aria-label={title}
-            className="w-8 h-8 flex items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+            className="w-8 h-8 mx-px @max-[600px]:w-7 @max-[600px]:mx-0 shrink-0 flex items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
         >
-            <span className="material-symbols-outlined text-[18px]">{icon}</span>
+            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">{icon}</span>
         </button>
     );
 }
 
-const Sep = () => <div className="w-px h-5 bg-[var(--border)] mx-0.5" />;
+const Sep = () => <div className="w-px h-5 shrink-0 bg-[var(--border)] mx-1 @max-[600px]:mx-0.5" />;
 
 export const FormatToolbar = memo(function FormatToolbar({ getState, apply, insert, onAIAssist }: FormatToolbarProps) {
     const { t } = useI18n();
@@ -109,7 +109,10 @@ export const FormatToolbar = memo(function FormatToolbar({ getState, apply, inse
         // `.format-toolbar` becomes a horizontal scroll strip with ≥40px
         // buttons under html.mobile (15 buttons can't fit 360px; wrapping
         // would eat the editor).
-        <div className="format-toolbar flex items-center gap-0.5 px-2 h-9 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] no-select shrink-0">
+        // On desktop the buttons close ranks in a half-width split pane, and
+        // wrap in anything narrower: they used to be squeezed out of shape and
+        // the last ones (table, rule, AI) cut off. RLL-11.
+        <div className="format-toolbar @container flex flex-wrap items-center px-2 py-px min-h-9 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] no-select shrink-0">
             <ToolButton icon="format_h1" title={t("formatToolbar.heading1")} onClick={heading(1)} />
             <ToolButton icon="format_h2" title={t("formatToolbar.heading2")} onClick={heading(2)} />
             <ToolButton icon="format_h3" title={t("formatToolbar.heading3")} onClick={heading(3)} />

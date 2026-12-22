@@ -189,12 +189,13 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                 // With `justify-center` + `overflow-y-auto` the centered content
                 // can be taller than the viewport, which causes flexbox to push
                 // the top edge (the logo) above the scrollable area — invisible
-                // unless the user scrolls up.
-                className={`flex-1 flex flex-col items-center justify-start py-10 px-6 no-select overflow-y-auto transition-colors ${isDragging ? "bg-[var(--bg-hover)] outline outline-2 outline-dashed outline-[var(--accent)] -outline-offset-8" : ""}`}
+                // unless the user scrolls up. The inner column's `my-auto` centers
+                // it when there IS room, and collapses to 0 when there isn't.
+                className={`flex-1 flex flex-col items-center justify-start py-10 [@media(max-height:520px)]:py-4 px-6 no-select overflow-y-auto transition-colors ${isDragging ? "bg-[var(--bg-hover)] outline outline-2 outline-dashed outline-[var(--accent)] -outline-offset-8" : ""}`}
                 aria-dropeffect="copy"
             >
-                <div className="flex flex-col items-center gap-8 max-w-md w-full text-center animate-fade-in-up">
-                    <div className="flex items-center justify-center w-28 h-28">
+                <div className="my-auto flex flex-col items-center gap-8 [@media(max-height:520px)]:gap-4 max-w-md w-full text-center animate-fade-in-up">
+                    <div className="flex items-center justify-center w-28 h-28 [@media(max-height:520px)]:w-20 [@media(max-height:520px)]:h-20">
                         <MascotIdle className="w-full h-full" />
                     </div>
     
@@ -207,30 +208,44 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                         </p>
                     </div>
     
-                    <div className="flex gap-2 items-center">
+                    {/* CHROME-08: one height for the whole row. Border, padding
+                        and icon size used to add up to 44, 46, 42 and 40px. */}
+                    {/* The negative margin lets the longer German and
+                        Japanese labels stay on one line too. */}
+                    <div className="flex flex-wrap justify-center gap-2 items-center [@media(min-width:560px)]:-mx-12">
                         <button
                             onClick={onOpenFile}
-                            className="btn-press whitespace-nowrap flex items-center gap-2 bg-[var(--accent)] hover:opacity-90 text-[var(--accent-text)] font-medium text-sm px-5 py-2.5 rounded-[var(--radius-md)] transition-all duration-200"
+                            className="btn-press whitespace-nowrap flex items-center gap-2 bg-[var(--accent)] hover:opacity-90 text-[var(--accent-text)] border border-transparent font-medium text-sm h-11 px-5 rounded-[var(--radius-md)] transition-all duration-200"
                         >
-                            <span className="material-symbols-outlined text-[20px]">folder_open</span>
+                            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">folder_open</span>
                             <span>{IS_MOBILE ? t("welcome.openMobile") : t("welcome.openDesktop")}</span>
                         </button>
                         {onNewFile && (
                             <button
                                 onClick={onNewFile}
-                                className="btn-press whitespace-nowrap flex items-center gap-2 bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border)] font-medium text-sm px-5 py-2.5 rounded-[var(--radius-md)] transition-all duration-200"
+                                className="btn-press whitespace-nowrap flex items-center gap-2 bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border)] font-medium text-sm h-11 px-5 rounded-[var(--radius-md)] transition-all duration-200"
                             >
-                                <span className="material-symbols-outlined text-[20px]">edit_note</span>
+                                <span className="material-symbols-outlined text-[20px]" aria-hidden="true">edit_note</span>
                                 <span>{IS_MOBILE ? t("welcome.newMobile") : t("welcome.newDesktop")}</span>
                             </button>
                         )}
-                        {onOpenFolder && !IS_MOBILE && <button onClick={onOpenFolder} className="btn-press whitespace-nowrap px-3 py-2.5 rounded-[var(--radius-md)] bg-[var(--bg-secondary)] border border-[var(--border)] text-sm">{t("welcome.openFolder")}</button>}
-                        {onOpenSettings && (
+                        {onOpenFolder && !IS_MOBILE && (
+                            <button
+                                onClick={onOpenFolder}
+                                className="btn-press whitespace-nowrap flex items-center gap-2 bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border)] font-medium text-sm h-11 px-5 rounded-[var(--radius-md)] transition-all duration-200"
+                            >
+                                <span className="material-symbols-outlined text-[20px]" aria-hidden="true">folder</span>
+                                <span>{t("welcome.openFolder")}</span>
+                            </button>
+                        )}
+                        {/* Phone only: on desktop the title bar's gear sits a
+                            few hundred pixels away on this same screen. */}
+                        {onOpenSettings && IS_MOBILE && (
                             <button
                                 onClick={onOpenSettings}
                                 aria-label={t("welcome.settings")}
                                 title={t("welcome.settingsTitle", { shortcut: formatShortcut("settings") })}
-                                className="btn-press flex items-center justify-center w-10 h-10 rounded-[var(--radius-md)] bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border)] transition-all duration-200"
+                                className="btn-press flex items-center justify-center w-11 h-11 rounded-[var(--radius-md)] bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border)] transition-all duration-200"
                             >
                                 <span className="material-symbols-outlined text-[20px]">settings</span>
                             </button>
@@ -240,7 +255,11 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                     <p className="text-xs text-[var(--text-muted)]">
                         {IS_MOBILE ? (
                             <>
-                                {t("welcome.mobileHintBefore")}<strong>{t("welcome.mobileHintBold")}</strong>{t("welcome.mobileHintMid")}<span className="font-medium">{t("welcome.openMobile")}</span>{t("welcome.mobileHintAfter")}
+                                {t("welcome.mobileHintBefore")}<strong>{t("welcome.mobileHintBold")}</strong>
+                                {recents.length > 0
+                                    ? <>{t("welcome.mobileHintMid")}<span className="font-medium">{t("welcome.openMobile")}</span>{t("welcome.mobileHintAfter")}</>
+                                    // First launch: there is no "recent file below" to tap yet.
+                                    : t("welcome.mobileHintFirst", { name: t("welcome.newMobile") })}
                             </>
                         ) : (
                             <>

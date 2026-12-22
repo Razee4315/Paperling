@@ -216,10 +216,20 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
     // don't fire underneath the overlay while the tour is up.
     useEffect(() => {
         const handler = (e: KeyboardEvent) => {
+            // Plain Tab must reach the focus trap on the card. It was stopped
+            // here with everything else, so Tab walked out of the tour into
+            // the dimmed app and Skip couldn't be reached. TOUR-03.
+            if (e.key === "Tab" && !e.ctrlKey) return;
             e.stopPropagation();
             if (e.key === "Escape") {
                 e.preventDefault();
                 onClose();
+            } else if (e.key === "Enter" && document.activeElement instanceof HTMLButtonElement
+                && document.activeElement !== nextRef.current && cardRef.current?.contains(document.activeElement)) {
+                // TOUR-03: Enter on Skip or Back presses that button. It used
+                // to advance the tour whatever had the focus, so tabbing to
+                // "Skip tour" and pressing Enter went one step further in.
+                return;
             } else if (e.key === "Enter" || e.key === "ArrowRight") {
                 e.preventDefault();
                 advance();
@@ -271,16 +281,18 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
             >
                 <div
                     ref={cardRef}
-                    // 400px: wide enough that the last step's three buttons
-                    // ("Just start writing" / "Back" / "Open the guide") fit on
-                    // one row without their labels wrapping to two lines.
-                    className="w-[400px] max-w-[calc(100vw-2rem)] bg-[var(--bg-secondary)] border border-[var(--border)] rounded-2xl shadow-2xl p-6 flex flex-col items-center gap-4 text-center animate-fade-in"
+                    // 400px: wide enough that the buttons fit on one row without
+                    // their labels wrapping to two lines.
+                    // TOUR-03: compact below 520px of height. At the 400px minimum
+                    // the card covered the very switch it was describing, and
+                    // the last step ran off the top and bottom of the window.
+                    className="w-[400px] max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto bg-[var(--bg-secondary)] border border-[var(--border)] rounded-2xl shadow-2xl p-6 gap-4 [@media(max-height:520px)]:p-4 [@media(max-height:520px)]:gap-3 flex flex-col items-center text-center animate-fade-in"
                 >
                     <img
                         src={step.image}
                         alt={step.imageAlt}
                         draggable={false}
-                        className={`${step.imageClass} w-auto object-contain`}
+                        className={`${step.imageClass} w-auto object-contain shrink-0 ${step.target ? "[@media(max-height:520px)]:hidden" : "[@media(max-height:520px)]:h-20"}`}
                     />
                     <div className="flex flex-col gap-1.5">
                         <h2 className="text-lg font-bold tracking-tight text-[var(--text-primary)]">{step.title}</h2>
@@ -297,8 +309,8 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
                         ))}
                     </div>
 
-                    {/* flex-wrap: on a narrow viewport the three buttons of the
-                        final step cannot share one row; wrapping must beat
+                    {/* flex-wrap: with long labels or a narrow viewport the
+                        buttons may not share one row; wrapping must beat
                         clipping out of the screen. */}
                     <div className="w-full flex flex-wrap items-center justify-between gap-x-2 gap-y-2">
                         <button
@@ -308,7 +320,9 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
                             {isFirst || isLast ? t("tour.justStartWriting") : t("tour.skip")}
                         </button>
                         <div className="flex items-center gap-2">
-                            {!isFirst && (
+                            {/* Not on the last step: three buttons don't fit one
+                                row there. The left arrow key still goes back. */}
+                            {!isFirst && !isLast && (
                                 <button
                                     onClick={back}
                                     className="btn-press whitespace-nowrap text-sm font-medium px-4 py-2 rounded-[var(--radius-md)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border)] transition-all duration-200"
