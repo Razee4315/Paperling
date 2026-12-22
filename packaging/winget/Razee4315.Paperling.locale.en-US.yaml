@@ -1,36 +1,34 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
+
 PackageIdentifier: Razee4315.Paperling
-PackageVersion: 1.3.0
+PackageVersion: 1.4.0
 PackageLocale: en-US
 Publisher: Saqlain Abbas
 PublisherUrl: https://github.com/Razee4315
 PublisherSupportUrl: https://github.com/Razee4315/Paperling/issues
 Author: Saqlain Abbas
 PackageName: Paperling
-PackageUrl: https://github.com/Razee4315/Paperling
+PackageUrl: https://razee4315.github.io/Paperling/
 License: Apache-2.0
 LicenseUrl: https://github.com/Razee4315/Paperling/blob/main/LICENSE
 Copyright: Copyright (c) Saqlain Abbas
-ShortDescription: A minimal, distraction-free Markdown editor with live preview, math, diagrams, and an optional AI assistant.
+PrivacyUrl: https://razee4315.github.io/Paperling/privacy/
+ShortDescription: A no-setup Markdown reader and editor with live preview, math, diagrams and an optional AI assistant.
 Description: |-
-  Paperling is a fast, minimal, open-source Markdown reader and editor built with Tauri, Rust, and React.
-  It renders Markdown beautifully while keeping the raw text one keystroke away — with a
-  Reader / Code / Split view, syntax highlighting, KaTeX math, mhchem chemistry equations,
-  Mermaid diagrams, slash commands, wikilinks, a command palette, light and dark themes, and an
-  optional AI assistant (bring your own OpenAI-compatible model). No account, no telemetry —
-  files stay on your machine.
+  Paperling opens Markdown files and lets you read or edit them right away, with no vault or plugins to set up.
+  It has Reader, Code and Split views, math, chemistry and Mermaid diagrams, folder search, wikilinks, file history and seven themes.
+  Files stay on the device. There is no account and no telemetry. The AI assistant is optional and uses a model you choose.
 Moniker: paperling
 Tags:
-  - markdown
-  - markdown-editor
-  - editor
-  - notes
-  - note-taking
-  - tauri
-  - katex
-  - mermaid
-  - productivity
-  - writing
-ReleaseNotesUrl: https://github.com/Razee4315/Paperling/releases/tag/v1.3.0
+- editor
+- katex
+- markdown
+- markdown-editor
+- markdown-viewer
+- mermaid
+- note-taking
+- notes
+- writing
+ReleaseNotesUrl: https://github.com/Razee4315/Paperling/releases/tag/v1.4.0
 ManifestType: defaultLocale
-ManifestVersion: 1.6.0
+ManifestVersion: 1.12.0

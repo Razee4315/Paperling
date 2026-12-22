@@ -13,12 +13,23 @@ Thank you for your interest in contributing to Paperling. This document provides
 
 ## Development Setup
 
+You need [Bun](https://bun.sh/), [Rust](https://www.rust-lang.org/tools/install)
+and the [Tauri system packages](https://v2.tauri.app/start/prerequisites/) for
+your OS. Use Bun, not npm: npm refuses the `overrides` in `package.json`.
+
 ```bash
 # Install dependencies
 bun install
 
-# Run in development mode
+# Run the app in development mode
 bun run tauri dev
+
+# Work on the interface in a browser, without Rust
+bun run dev
+
+# Run the tests and the type check
+bun run test
+bun run tsc --noEmit
 
 # Build for production
 bun run tauri build
@@ -32,40 +43,40 @@ bun run tauri build
 
 ## Security: file-system access
 
-The Tauri `fs` plugin is granted **write-only** permissions (used by HTML/PDF
-export to a path the user explicitly chooses in a save dialog). All **reads** go
-through Rust commands so the boundary is enforced in Rust, not in the (untrusted)
-front-end:
+The Tauri `fs` plugin is granted **no permissions at all**. Every read and write
+goes through a Rust command, so the boundary is enforced in Rust, not in the
+(untrusted) front-end:
 
-- `read_file` / `get_file_info` — markdown content the user explicitly opens.
-- `read_image_file` — preview images, restricted to the open document's folder.
+- `read_file` / `get_file_info`: files the user explicitly opens.
+- `read_image_file`: preview images, restricted to the open document's folder.
+- `write_export_file`: exports, to a path the user chose in a save dialog.
 
 **When adding a new Tauri command that takes a path from the front-end or from
 document content, you MUST validate it**: reject `..` segments, absolute paths,
 and drive-letter prefixes, then `canonicalize()` and confirm the result is still
-inside the expected base directory before touching the file. Never widen the
-`fs:scope` to grant the webview broad read access — that scope exists only for
-the dialog-driven export-write flow. See `validate_rel_path` / `read_image_file`
+inside the expected base directory before touching the file. Never grant the
+webview `fs` permissions in `src-tauri/capabilities/`. See `validate_rel_path` / `read_image_file`
 in `src-tauri/src/commands.rs` for the pattern.
 
 ## Commit Messages
 
-Write clear, concise commit messages that describe what changed and why:
+Use [conventional commits](https://www.conventionalcommits.org/). The subject
+says what changed and the body says why it matters to someone using the app:
 
 ```
-Add font size selector to settings menu
+feat(settings): add a font size selector
 
-- Added Small, Medium, Large font size options
-- Persists selection to localStorage
-- Updates CSS variables dynamically
+Small text was hard to read on high-resolution screens. The choice is kept
+between launches.
 ```
 
 ## Pull Request Process
 
-1. Update the README.md if you add new features
-2. Ensure all tests pass and there are no warnings
-3. Update documentation as needed
-4. Request review from maintainers
+1. Branch from `main` and keep the pull request to one topic
+2. Add a test for what you changed when it can be tested
+3. Make sure `bun run test` and `bun run tsc --noEmit` pass
+4. Update the README if you add or change a feature
+5. Open the pull request. CI builds it on Windows, macOS and Linux
 
 ## Reporting Bugs
 

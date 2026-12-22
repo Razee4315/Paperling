@@ -4,21 +4,45 @@ name: Release
 # every push. Pushes to main only run CI. This lets us batch several fixes
 # into one release so users aren't hit with frequent update prompts. The
 # version-bump / changelog-roll logic below still runs on manual dispatch.
+#
+# A run only ever builds a DRAFT. Nobody sees it and the in-app updater does
+# not offer it until it is published by hand:
+#   1. Merge the version bump and changelog to main, then run this workflow.
+#   2. Wait for "Check the draft": every file is there and latest.json is right.
+#   3. Download and try those exact files:
+#        gh release download vX.Y.Z -R Razee4315/Paperling -D <folder>
+#   4. Publish, which also creates the tag on the commit that was built:
+#        gh release edit vX.Y.Z -R Razee4315/Paperling --draft=false --latest
+# To replace a bad draft, push the fix to main and run the workflow again: it
+# deletes the old draft first. A published release is never touched.
 on:
   workflow_dispatch:
 
 permissions:
   contents: write
 
+# Two runs at once would delete each other's draft.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  # ─── Job 1: Version check + bump ──────────────────────────
+  # ─── Job 1: Version check + bump + empty draft ────────────
   check-and-bump:
     runs-on: ubuntu-latest
     outputs:
       should_release: ${{ steps.bump.outputs.should_release }}
       version: ${{ steps.bump.outputs.version }}
       notes: ${{ steps.notes.outputs.notes }}
+      sha: ${{ steps.draft.outputs.sha }}
+      release_id: ${{ steps.draft.outputs.release_id }}
     steps:
+      - name: Refuse to release from any other branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Releases are built from main. Start the workflow with main selected."
+          exit 1
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -111,8 +135,15 @@ jobs:
             echo ""
             printf '%s\n' "$CHANGES"
             echo ""
+            # INST-01: name the exact Windows file. GitHub lists the arm64
+            # files first, so "the .exe" sent Intel/AMD users to the ARM64
+            # build ("This app can't run on your PC"). INST-02: recommend one
+            # installer. The .msi does not notice an existing setup.exe
+            # install, so mixing the two lists Paperling twice in Windows.
             echo "### Installation"
-            echo "- **Windows:** \`.msi\` (recommended) or \`.exe\` (NSIS installer)"
+            echo "- **Windows (almost every PC, Intel or AMD):** \`Paperling_${VERSION}_x64-setup.exe\`"
+            echo "- **Windows on ARM only (such as Snapdragon laptops):** \`Paperling_${VERSION}_arm64-setup.exe\`. Not sure? Settings → System → About → System type: \"x64-based\" means use x64."
+            echo "- **Windows, already installed from the \`.msi\`, or managed PCs:** \`Paperling_${VERSION}_x64_en-US.msi\`. Use one installer type, not both."
             echo "- **Linux:** \`.deb\` or \`.AppImage\`"
             echo "- **macOS:** \`.dmg\` (Apple Silicon + Intel, universal)"
             echo "- **Android:** \`Paperling_${VERSION}_aarch64.apk\` attached below (arm64-v8a; allow \"install unknown apps\" once)"
@@ -121,7 +152,46 @@ jobs:
             echo "__PAPERLING_NOTES__"
           } >> "$GITHUB_OUTPUT"
 
-  # ─── Job 2: Build + Release ────────────────────────────────
+      # REL-01: create the draft once, here, so the parallel build jobs below
+      # only add files to it and can never race to create a second one.
+      # target_commitish pins the tag, created on publishing, to the commit
+      # that was built instead of wherever main has moved to by then.
+      # An older draft of the same version is removed first: leftovers must
+      # not mix with new files, and tauri-action keeps the macOS signatures it
+      # finds in an existing latest.json even when it replaces the macOS file.
+      - name: Create an empty draft release
+        id: draft
+        if: steps.bump.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.bump.outputs.version }}
+          NOTES: ${{ steps.notes.outputs.notes }}
+        run: |
+          TAG="v$VERSION"
+          SHA="$(git rev-parse HEAD)"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | \"\(.id) \(.draft)\"" > existing.txt
+          while read -r ID IS_DRAFT; do
+            if [ "$IS_DRAFT" != "true" ]; then
+              echo "::error::$TAG is already published. Refusing to touch it."
+              exit 1
+            fi
+            echo "Removing the old draft $ID"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$ID"
+          done < existing.txt
+
+          RELEASE_ID="$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" --jq .id \
+            -f tag_name="$TAG" -f target_commitish="$SHA" -f name="Paperling $TAG" \
+            -f body="$NOTES" -F draft=true -F prerelease=false)"
+          if [ -z "$RELEASE_ID" ]; then
+            echo "::error::The draft release was not created"
+            exit 1
+          fi
+          echo "Draft $RELEASE_ID for $TAG at $SHA"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "release_id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
+
+  # ─── Job 2: Build + add to the draft ───────────────────────
   release:
     needs: check-and-bump
     if: needs.check-and-bump.outputs.should_release == 'true'
@@ -147,10 +217,10 @@ jobs:
     runs-on: ${{ matrix.platform }}
 
     steps:
-      - name: Checkout repository (with bumped version)
+      - name: Checkout the commit being released
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: main
+          ref: ${{ needs.check-and-bump.outputs.sha }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -181,7 +251,7 @@ jobs:
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build and Release
+      - name: Build and add to the draft
         uses: tauri-apps/tauri-action@fce9c6108b31ea247710505d3aaaa893ee6768d4 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -194,13 +264,24 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           tauriScript: bun run tauri
-          tagName: v__VERSION__
-          releaseName: 'Paperling v__VERSION__'
+          releaseId: ${{ needs.check-and-bump.outputs.release_id }}
+          # Must be the real tag, not v__VERSION__: with releaseId set the
+          # action does not fill in the placeholder, and it needs the tag to
+          # write /download/vX.Y.Z/ links in latest.json (a draft's own links
+          # contain a temporary "untagged-" name that stops working).
+          tagName: v${{ needs.check-and-bump.outputs.version }}
+          releaseName: 'Paperling v${{ needs.check-and-bump.outputs.version }}'
           releaseBody: ${{ needs.check-and-bump.outputs.notes }}
           args: ${{ matrix.args }}
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
+          # INST-02: installed copies get their own kind of update (the
+          # windows-x86_64-msi and -nsis entries). This only sets the plain
+          # windows-x86_64 entry, which the portable .exe falls back to. The
+          # setup.exe notices an installed .msi and replaces it; the .msi
+          # does not notice a setup.exe install and would sit next to it.
+          updaterJsonPreferNsis: true
 
       - name: Package portable zip (Scoop)
         # Portable zip of the unpacked app for Scoop and direct download
@@ -217,25 +298,25 @@ jobs:
           gh release upload "v${env:VERSION}" "dist/Paperling_${env:VERSION}_x64-portable.zip" --clobber
 
   # ─── Job 3: Android APK ─────────────────────────────────────
-  # Launch build for the Android port (arm64-v8a). Runs AFTER the desktop
-  # matrix so the GitHub release already exists for `gh release upload`.
+  # Launch build for the Android port (arm64-v8a). The draft already exists,
+  # so this runs alongside the desktop builds.
   # Same recipe as android-build.yml, with one difference: the APK is signed
   # with the release keystore from repo secrets (ANDROID_KEYSTORE_BASE64 /
   # ANDROID_KEYSTORE_PASSWORD) instead of the debug key, and its signature is
   # checked against the pinned certificate before upload, so every release
   # APK updates in place over the previous one. See ANDR-SIGN-01/02 below.
   android:
-    needs: [check-and-bump, release]
+    needs: check-and-bump
     if: needs.check-and-bump.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.check-and-bump.outputs.version }}
     steps:
-      - name: Checkout repository (with bumped version)
+      - name: Checkout the commit being released
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: main
+          ref: ${{ needs.check-and-bump.outputs.sha }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -250,7 +331,7 @@ jobs:
           key: aarch64-linux-android
 
       - name: Setup Java 17 (Android Gradle Plugin requirement)
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: 17
@@ -364,3 +445,37 @@ jobs:
           echo "APK signature verified: $DIGEST"
           cp "$APK" "dist-apk/Paperling_${VERSION}_aarch64.apk"
           gh release upload "v${VERSION}" "dist-apk/Paperling_${VERSION}_aarch64.apk" --clobber
+
+  # ─── Job 4: Check the draft ─────────────────────────────────
+  # REL-02: the four desktop jobs each download, extend and re-upload
+  # latest.json. Two finishing in the same few seconds can drop each other's
+  # entries, and those users would silently stop getting updates. This fails
+  # the run if a file, an updater entry, a link or a signature is wrong.
+  check-draft:
+    name: Check the draft
+    needs: [check-and-bump, release, android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the commit being released
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.check-and-bump.outputs.sha }}
+
+      - name: Check every file and the updater manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.check-and-bump.outputs.version }}
+        run: node scripts/check-release.mjs "$VERSION"
+
+      - name: Say what to do next
+        env:
+          VERSION: ${{ needs.check-and-bump.outputs.version }}
+        run: |
+          {
+            echo "## Draft v$VERSION is ready to test"
+            echo "It is not public yet. Download the files, try them, then publish:"
+            echo '```'
+            echo "gh release download v$VERSION -R $GITHUB_REPOSITORY -D paperling-$VERSION"
+            echo "gh release edit v$VERSION -R $GITHUB_REPOSITORY --draft=false --latest"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

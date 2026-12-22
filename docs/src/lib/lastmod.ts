@@ -58,13 +58,17 @@ export function siteSlice(path: string) {
 
 // Resolved from the repo root, so it works whether Astro runs from docs/ (CI)
 // or from the root with --root docs (the local preview config).
+// Dates are UTC (TZ below plus format-local). A commit's own time zone put a page
+// edited after midnight in Asia one day in the future for the sitemap.
 let top: string | undefined;
+const UTC_DAY = "--date=format-local:%Y-%m-%d";
 function git(...args: string[]): string {
   top ??= execFileSync("git", ["rev-parse", "--show-toplevel"], {
     encoding: "utf8",
   }).trim();
   return execFileSync("git", args, {
     cwd: top,
+    env: { ...process.env, TZ: "UTC" },
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   }).trim();
@@ -92,7 +96,7 @@ function loadSite(rev: string): Promise<SiteData | null> {
 }
 
 async function sliceDate(slice: (d: SiteData) => unknown): Promise<string> {
-  const log = git("log", "--format=%H %cs", "--", "docs/src/lib/site.ts");
+  const log = git("log", UTC_DAY, "--format=%H %cd", "--", "docs/src/lib/site.ts");
   for (const line of log.split("\n")) {
     const [sha, date] = line.split(" ");
     const [now, before] = await Promise.all([
@@ -127,7 +131,7 @@ async function compute(path: string): Promise<string> {
   for (const file of files)
     if (!existsSync(posix.join(top!, file)))
       throw new Error(`WEB-18: missing source ${file}`);
-  const dates = [git("log", "-1", "--format=%cs", "--", ...files)];
+  const dates = [git("log", "-1", UTC_DAY, "--format=%cd", "--", ...files)];
   const slice = siteSlice(path);
   if (slice) dates.push(await sliceDate(slice));
   for (const date of dates)
