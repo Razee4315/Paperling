@@ -1,10 +1,14 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { TextCommandId } from "../utils/textCommands";
+import { useI18n, type TKey } from "../i18n";
 
 export interface SlashCommand {
     id: string;
+    /** English name. Typing it works in every language. */
     label: string;
+    labelKey: TKey;
     description: string;
+    descriptionKey?: TKey;
     /** Markdown the command inserts when chosen. */
     snippet: string;
     /** Caret offset inside `snippet` after insertion (0 = beginning). */
@@ -15,23 +19,23 @@ export interface SlashCommand {
 }
 
 const commands: SlashCommand[] = [
-    { id: "h1", label: "Heading 1", description: "# Heading", snippet: "# ", caretOffset: 2, icon: "format_h1" },
-    { id: "h2", label: "Heading 2", description: "## Heading", snippet: "## ", caretOffset: 3, icon: "format_h2" },
-    { id: "h3", label: "Heading 3", description: "### Heading", snippet: "### ", caretOffset: 4, icon: "format_h3" },
-    { id: "ul", label: "Bullet list", description: "- item", snippet: "- ", caretOffset: 2, icon: "format_list_bulleted" },
-    { id: "ol", label: "Numbered list", description: "1. item", snippet: "1. ", caretOffset: 3, icon: "format_list_numbered" },
-    { id: "task", label: "Task list", description: "- [ ] todo", snippet: "- [ ] ", caretOffset: 6, icon: "check_box" },
-    { id: "quote", label: "Quote", description: "> blockquote", snippet: "> ", caretOffset: 2, icon: "format_quote" },
-    { id: "code", label: "Code block", description: "```\\ncode\\n```", snippet: "```\n\n```\n", caretOffset: 4, icon: "code" },
-    { id: "table", label: "Table", description: "| h | h |\\n| - | - |", snippet: "| Header 1 | Header 2 |\n| --- | --- |\n| Cell | Cell |\n", caretOffset: 10, icon: "table_chart" },
-    { id: "hr", label: "Divider", description: "Horizontal rule", snippet: "\n---\n\n", caretOffset: 6, icon: "horizontal_rule" },
-    { id: "math", label: "Math block", description: "$$ ... $$", snippet: "$$\n\n$$\n", caretOffset: 3, icon: "function" },
-    { id: "chem", label: "Chemistry equation", description: "$\\ce{...}$ (mhchem)", snippet: "$\\ce{}$", caretOffset: 5, icon: "science" },
-    { id: "mermaid", label: "Mermaid diagram", description: "```mermaid", snippet: "```mermaid\ngraph LR\n  A --> B\n```\n", caretOffset: 11, icon: "schema" },
-    { id: "callout", label: "Callout", description: "> [!NOTE]", snippet: "> [!NOTE]\n> ", caretOffset: 12, icon: "info" },
-    { id: "toc", label: "Table of contents", description: "Linked list of the headings", snippet: "", command: "toc", icon: "toc" },
-    { id: "date", label: "Today's date", description: "2026-10-31", snippet: "", command: "date", icon: "today" },
-    { id: "datetime", label: "Date and time", description: "2026-10-31 14:05", snippet: "", command: "datetime", icon: "schedule" },
+    { id: "h1", label: "Heading 1", labelKey: "formatToolbar.heading1", description: "# Heading", snippet: "# ", caretOffset: 2, icon: "format_h1" },
+    { id: "h2", label: "Heading 2", labelKey: "formatToolbar.heading2", description: "## Heading", snippet: "## ", caretOffset: 3, icon: "format_h2" },
+    { id: "h3", label: "Heading 3", labelKey: "formatToolbar.heading3", description: "### Heading", snippet: "### ", caretOffset: 4, icon: "format_h3" },
+    { id: "ul", label: "Bullet list", labelKey: "formatToolbar.bulletList", description: "- item", snippet: "- ", caretOffset: 2, icon: "format_list_bulleted" },
+    { id: "ol", label: "Numbered list", labelKey: "formatToolbar.numberedList", description: "1. item", snippet: "1. ", caretOffset: 3, icon: "format_list_numbered" },
+    { id: "task", label: "Task list", labelKey: "formatToolbar.taskList", description: "- [ ] todo", snippet: "- [ ] ", caretOffset: 6, icon: "check_box" },
+    { id: "quote", label: "Quote", labelKey: "slashMenu.quote", description: "> blockquote", snippet: "> ", caretOffset: 2, icon: "format_quote" },
+    { id: "code", label: "Code block", labelKey: "formatToolbar.codeBlock", description: "```", snippet: "```\n\n```\n", caretOffset: 4, icon: "code" },
+    { id: "table", label: "Table", labelKey: "slashMenu.table", description: "| a | b |", snippet: "| Header 1 | Header 2 |\n| --- | --- |\n| Cell | Cell |\n", caretOffset: 10, icon: "table_chart" },
+    { id: "hr", label: "Divider", labelKey: "slashMenu.divider", description: "---", snippet: "\n---\n\n", caretOffset: 6, icon: "horizontal_rule" },
+    { id: "math", label: "Math block", labelKey: "slashMenu.math", description: "$$ ... $$", snippet: "$$\n\n$$\n", caretOffset: 3, icon: "function" },
+    { id: "chem", label: "Chemistry equation", labelKey: "slashMenu.chem", description: "$\\ce{...}$ (mhchem)", snippet: "$\\ce{}$", caretOffset: 5, icon: "science" },
+    { id: "mermaid", label: "Mermaid diagram", labelKey: "slashMenu.mermaid", description: "```mermaid", snippet: "```mermaid\ngraph LR\n  A --> B\n```\n", caretOffset: 11, icon: "schema" },
+    { id: "callout", label: "Callout", labelKey: "slashMenu.callout", description: "> [!NOTE]", snippet: "> [!NOTE]\n> ", caretOffset: 12, icon: "info" },
+    { id: "toc", label: "Table of contents", labelKey: "slashMenu.toc", description: "", descriptionKey: "slashMenu.tocHint", snippet: "", command: "toc", icon: "toc" },
+    { id: "date", label: "Today's date", labelKey: "slashMenu.date", description: "YYYY-MM-DD", snippet: "", command: "date", icon: "today" },
+    { id: "datetime", label: "Date and time", labelKey: "slashMenu.datetime", description: "YYYY-MM-DD HH:MM", snippet: "", command: "datetime", icon: "schedule" },
 ];
 
 export interface SlashMenuPosition {
@@ -48,6 +52,7 @@ interface SlashMenuProps {
 }
 
 export const SlashMenu = memo(function SlashMenu({ isOpen, position, query, onSelect, onClose }: SlashMenuProps) {
+    const { t } = useI18n();
     const [activeIdx, setActiveIdx] = useState(0);
     const listRef = useRef<HTMLUListElement>(null);
     const menuRef = useRef<HTMLDivElement>(null);
@@ -58,12 +63,14 @@ export const SlashMenu = memo(function SlashMenu({ isOpen, position, query, onSe
         ? commands
               .map((c) => {
                   const q = query.toLowerCase();
-                  const label = c.label.toLowerCase();
-                  const rank = label.startsWith(q) || c.id.startsWith(q)
+                  // The name on screen and the English one both match, so a
+                  // guide that says "type /table" holds in any language.
+                  const names = [t(c.labelKey).toLowerCase(), c.label.toLowerCase(), c.id];
+                  const rank = names.some((name) => name.startsWith(q))
                       ? 0
-                      : label.split(/\s+/).some((w) => w.startsWith(q))
+                      : names.some((name) => name.split(/\s+/).some((w) => w.startsWith(q)))
                         ? 1
-                        : label.includes(q) || c.id.includes(q)
+                        : names.some((name) => name.includes(q))
                           ? 2
                           : -1;
                   return { c, rank };
@@ -119,17 +126,22 @@ export const SlashMenu = memo(function SlashMenu({ isOpen, position, query, onSe
     return (
         <div
             ref={menuRef}
-            role="listbox"
-            aria-label="Slash commands"
             className="fixed z-[80] w-72 max-h-72 overflow-y-auto bg-[var(--bg-secondary)] border border-[var(--border)] rounded-[var(--radius-md)] shadow-2xl animate-fade-in"
             style={{ left, top }}
         >
-            <ul ref={listRef} className="py-1">
+            {/* Focus stays in the text, so a screen reader is told about the
+                highlighted item here. A11Y-04. */}
+            <div role="status" className="sr-only">
+                {filtered[activeIdx] && t("slashMenu.option", { label: t(filtered[activeIdx].labelKey), current: activeIdx + 1, total: filtered.length })}
+            </div>
+            <ul ref={listRef} role="listbox" aria-label={t("slashMenu.ariaLabel")} className="py-1">
                 {filtered.map((cmd, i) => {
                     const active = i === activeIdx;
                     return (
-                        <li key={cmd.id}>
+                        <li key={cmd.id} role="none">
                             <button
+                                type="button"
+                                tabIndex={-1}
                                 data-slash-idx={i}
                                 role="option"
                                 aria-selected={active}
@@ -138,12 +150,12 @@ export const SlashMenu = memo(function SlashMenu({ isOpen, position, query, onSe
                                 onMouseEnter={() => setActiveIdx(i)}
                                 className={`w-full flex items-center gap-3 px-3 py-2 text-left transition-colors ${active ? "bg-[var(--bg-hover)]" : ""}`}
                             >
-                                <span className={`material-symbols-outlined text-[18px] shrink-0 ${active ? "text-[var(--accent)]" : "text-[var(--text-secondary)]"}`}>
+                                <span aria-hidden="true" className={`material-symbols-outlined text-[18px] shrink-0 ${active ? "text-[var(--accent)]" : "text-[var(--text-secondary)]"}`}>
                                     {cmd.icon}
                                 </span>
                                 <span className="flex-1 min-w-0">
-                                    <span className="text-sm text-[var(--text-primary)] block">{cmd.label}</span>
-                                    <span className="text-[11px] text-[var(--text-muted)] font-mono truncate block">{cmd.description}</span>
+                                    <span className="text-sm text-[var(--text-primary)] block">{t(cmd.labelKey)}</span>
+                                    <span className="text-[11px] text-[var(--text-muted)] font-mono truncate block">{cmd.descriptionKey ? t(cmd.descriptionKey) : cmd.description}</span>
                                 </span>
                             </button>
                         </li>

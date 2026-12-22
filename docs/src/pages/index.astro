@@ -4,16 +4,39 @@ import Faq from "../components/Faq.astro";
 import CTA from "../components/CTA.astro";
 import Hero from "../components/Hero.astro";
 import Showcase from "../components/Showcase.astro";
+import { getImage } from "astro:assets";
+import reader from "../assets/screenshots/reader-paper.png";
 import { url, absolute, SITE, faqs } from "../lib/site";
+const screenshot = await getImage({ src: reader, width: 1280, format: "webp" });
 const schema = [
   {
     "@type": "SoftwareApplication",
+    "@id": absolute() + "#app",
     name: "Paperling",
     applicationCategory: "DeveloperApplication",
     operatingSystem: "Windows, macOS, Linux, Android",
     url: absolute(),
+    image: absolute("og.png"),
+    screenshot: new URL(screenshot.src, SITE.origin).href,
     downloadUrl: SITE.releases,
+    installUrl: absolute("download/"),
+    softwareHelp: absolute("guide/"),
+    sameAs: SITE.repo,
+    author: { "@type": "Person", name: "Saqlain Abbas" },
     license: SITE.repo + "/blob/main/LICENSE",
+    isAccessibleForFree: true,
+    // The interface languages, as in src/i18n/locale.ts.
+    inLanguage: [
+      "en",
+      "zh-Hans",
+      "zh-Hant",
+      "es",
+      "fr",
+      "de",
+      "ja",
+      "ko",
+      "pt-BR",
+    ],
     offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
     description:
       "A free, open-source Markdown reader and editor with live preview, math, diagrams, and optional AI.",

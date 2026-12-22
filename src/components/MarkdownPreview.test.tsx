@@ -12,6 +12,7 @@ import { setRemoteImages } from "../utils/persistence";
 import config from "../../src-tauri/tauri.conf.json";
 import { MarkdownPreview, reconcileBlockKeys, sourceLineOf } from "./MarkdownPreview";
 import { useState } from "react";
+import { changeLocale, ensureAllLocalesLoaded } from "../i18n";
 
 vi.mock("@tauri-apps/api/core", () => ({
     invoke: vi.fn(async () => null),
@@ -248,11 +249,11 @@ describe("optional Reader editing (#213)", () => {
         block.innerHTML = "Updated <strong>text</strong>.";
         fireEvent.input(block);
         fireEvent.click(screen.getByRole("button", { name: "Done", exact: true }));
-        fireEvent.click(screen.getByRole("button", { name: "Reader undo" }));
+        fireEvent.click(screen.getByRole("button", { name: "Undo", exact: true }));
         expect(screen.getByLabelText("Source Markdown").textContent).toBe(original.replace("# Heading", "# Changed heading"));
-        fireEvent.click(screen.getByRole("button", { name: "Reader undo" }));
+        fireEvent.click(screen.getByRole("button", { name: "Undo", exact: true }));
         expect(screen.getByLabelText("Source Markdown").textContent).toBe(original);
-        fireEvent.click(screen.getByRole("button", { name: "Reader redo" }));
+        fireEvent.click(screen.getByRole("button", { name: "Redo", exact: true }));
         expect(screen.getByLabelText("Source Markdown").textContent).toBe(original.replace("# Heading", "# Changed heading"));
     });
     it("splits a heading with Enter without losing its text or the remainder", async () => {
@@ -858,5 +859,113 @@ describe("lazy Reader editing resolution (PERF-A3)", () => {
         expect(screen.getByLabelText("Source Markdown").textContent).toBe(
             "# First\n\nSecond paragraph with many extra characters added.\n\nThird updated.\n",
         );
+    });
+});
+
+describe("task boxes in every kind of list (TASK-02)", () => {
+    const content = "1. [ ] numbered\n\n> - [ ] quoted\n\n> [!NOTE]\n> - [ ] in a callout\n";
+    it.each([["numbered", 0], ["quoted", 1], ["in a callout", 2]])("saves a tick on a %s task", async (name, index) => {
+        const onContentChange = vi.fn();
+        const { container } = renderPreview(content, { onContentChange });
+        await waitFor(() => expect(container.querySelectorAll("input[type='checkbox']")).toHaveLength(3));
+        const box = container.querySelectorAll<HTMLInputElement>("input[type='checkbox']")[index];
+        fireEvent.click(box);
+        expect(onContentChange).toHaveBeenCalledWith(content.replace(`[ ] ${name}`, `[x] ${name}`));
+        expect(box.checked).toBe(true);
+    });
+
+    it("never shows a tick that was not written", async () => {
+        const { container } = renderPreview("- [ ] read only");
+        const box = await waitFor(() => container.querySelector<HTMLInputElement>("input[type='checkbox']")!);
+        fireEvent.click(box);
+        expect(box.checked).toBe(false);
+    });
+});
+
+describe("very long tables (PERF-D2)", () => {
+    it("come out as one complete table, still sanitized", async () => {
+        const rows = Array.from({ length: 220 }, (_, i) => `| ${i} | **b${i}** | [x][ref] | <img src=x onerror=alert(1)> |`);
+        const { container } = renderPreview(["intro", "", "| A | B | C | D |", "|---|---|---|---|", ...rows, "", "[ref]: https://example.com", "", "after"].join("\n"));
+        await screen.findByText("after");
+        expect(container.querySelectorAll("table")).toHaveLength(1);
+        expect(container.querySelectorAll("tbody")).toHaveLength(1);
+        const cells = Array.from(container.querySelectorAll("tbody tr"), (tr) => tr.children[0].textContent);
+        expect(cells).toEqual(rows.map((_, i) => String(i)));
+        expect(container.querySelectorAll('tbody a[href="https://example.com"]')).toHaveLength(220);
+        expect(container.innerHTML).not.toContain("onerror");
+        const table = container.querySelector("table")!;
+        expect([sourceLineOf(table), table.getAttribute("data-source-end-line")]).toEqual([3, "222"]);
+    }, 30_000);
+});
+
+describe("long notes render from the top down (PERF-D1)", { timeout: 30_000 }, () => {
+    const long = Array.from({ length: 100 }, (_, i) => `## Part ${i}\n\n${"words ".repeat(250)}\n`).join("\n");
+    const parts = (container: HTMLElement) => container.querySelectorAll("h2").length;
+
+    it("shows the first screens at once, reports only the finished note", async () => {
+        const onRendered = vi.fn();
+        const { container } = renderPreview(long, { onRendered });
+        expect(parts(container)).toBeGreaterThan(10);
+        expect(parts(container)).toBeLessThan(50);
+        expect(onRendered).not.toHaveBeenCalled();
+        await waitFor(() => expect(parts(container)).toBe(100), { timeout: 25_000 });
+        await waitFor(() => expect(onRendered).toHaveBeenCalledWith(long));
+    });
+
+    it.each(["paperling:preview-render-all", "beforeprint", "paperling:load-all-images", "paperling:reader-edit-start"])("%s completes it immediately", (event) => {
+        const { container } = renderPreview(long, { onContentChange: () => {} });
+        expect(parts(container)).toBeLessThan(50);
+        act(() => { window.dispatchEvent(new CustomEvent(event)); });
+        expect(parts(container)).toBe(100);
+    });
+
+    it("Ctrl+A selects the whole note, not the part shown so far", () => {
+        const { container } = renderPreview(long);
+        Object.defineProperty(container.querySelector("main")!, "clientHeight", { value: 600 });
+        act(() => { fireEvent.keyDown(document.body, { key: "a", ctrlKey: true }); });
+        expect(parts(container)).toBe(100);
+    });
+
+    it("renders down to a line someone jumps to", () => {
+        const { container } = renderPreview(long);
+        const main = container.querySelector("main")!;
+        main.scrollTo = vi.fn() as unknown as typeof main.scrollTo;
+        const line = long.split("\n").indexOf("## Part 35") + 1;
+        act(() => { window.dispatchEvent(new CustomEvent("paperling:goto-line", { detail: { line } })); });
+        expect(container.querySelector("#part-35")).not.toBeNull();
+        expect(parts(container)).toBeLessThan(100);
+        expect(main.scrollTo).toHaveBeenCalledTimes(1);
+    });
+
+    it("starts over for the next note", async () => {
+        const { container, rerender } = renderPreview("# Short", { docKey: "a" });
+        rerender(<MarkdownPreview content={long} docKey="b" />);
+        expect(parts(container)).toBeGreaterThan(10);
+        expect(parts(container)).toBeLessThan(50);
+        rerender(<MarkdownPreview content="# Short" docKey="a" />);
+        expect(container.querySelector("h1")?.id).toBe("short");
+        expect(parts(container)).toBe(0);
+    });
+});
+
+describe("names and languages (A11Y-04)", () => {
+    it("names each task box after its own task", async () => {
+        renderPreview("- [ ] Buy **milk**\n  - [ ] Two bottles\n", { onContentChange: () => {} });
+        await screen.findByRole("checkbox", { name: "Buy milk" });
+        expect(screen.getByRole("checkbox", { name: "Two bottles" })).toBeTruthy();
+    });
+
+    it("follows a language switch inside blocks that did not change", async () => {
+        await ensureAllLocalesLoaded();
+        renderPreview("---\ntags: [a]\n---\n\n## Title\n\n```\ncode\n```\n", { onContentChange: () => {} });
+        await screen.findByRole("button", { name: "Copy code" });
+        act(() => { changeLocale("es"); });
+        try {
+            expect(screen.getByRole("button", { name: "Copiar código" })).toBeTruthy();
+            expect(screen.getByRole("button", { name: 'Copiar enlace a "Title"' })).toBeTruthy();
+            expect(screen.getByRole("textbox", { name: "Añadir un valor a tags" })).toBeTruthy();
+        } finally {
+            act(() => { changeLocale("system"); });
+        }
     });
 });

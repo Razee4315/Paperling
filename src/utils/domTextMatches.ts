@@ -5,97 +5,29 @@
 // Extracted from previewFind so both use one implementation, and so the
 // text-node walking is testable on its own.
 //
-// Known limit, inherited and deliberate: a match that spans element boundaries
-// (`bold**text**`, or a review line split at a change boundary) is not found,
-// because each text node is scanned independently. That is the same trade-off
-// VS Code's webview find makes.
+// Known limit of the review side, inherited and deliberate: a match that spans
+// element boundaries (a review line split at a change boundary) is not found,
+// because each text node is scanned independently. Reader find joins the text
+// of a block first (collectStaticDomMatches, FIND-11).
 
 export const MAX_DOM_MATCHES = 5000;
 
-function walkDomMatches<T>(
-    root: HTMLElement,
-    query: string,
-    caseSensitive: boolean,
-    skip: readonly string[],
-    regex: boolean,
-    makeRange: (node: Text, start: number, end: number) => T,
-): T[] {
-    const ranges: T[] = [];
-    if (!query) return ranges;
-
-    let re: RegExp | null = null;
-    if (regex) {
-        try {
-            re = new RegExp(query, caseSensitive ? "gm" : "gim");
-        } catch {
-            return ranges;
-        }
-    }
-    const q = caseSensitive ? query : query.toLowerCase();
-
+/** Text nodes of `root` outside `skip`; null when root itself is skipped. */
+function createTextWalker(root: HTMLElement, skip: readonly string[]): TreeWalker | null {
     // PERF: precompute the combined skip selector once and prune entire
     // matching element subtrees with FILTER_REJECT instead of walking up to
     // <html> via closest() on every single text node.
     const skipSelector = skip.length ? skip.join(",") : "";
-    if (skipSelector && root.closest(skipSelector)) return ranges;
-
-    const walker = skipSelector
-        ? document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-              acceptNode: (node) => {
-                  if (node.nodeType === Node.ELEMENT_NODE) {
-                      return (node as Element).matches(skipSelector)
-                          ? NodeFilter.FILTER_REJECT
-                          : NodeFilter.FILTER_SKIP;
-                  }
-                  return NodeFilter.FILTER_ACCEPT;
-              },
-          })
-        : document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-
-    let node: Node | null;
-    while ((node = walker.nextNode())) {
-        const textNode = node as Text;
-        const data = textNode.data;
-        if (re) {
-            re.lastIndex = 0;
-            let m: RegExpExecArray | null;
-            while ((m = re.exec(data)) !== null) {
-                if (m[0].length > 0) {
-                    ranges.push(makeRange(textNode, m.index, m.index + m[0].length));
-                    if (ranges.length >= MAX_DOM_MATCHES) return ranges;
-                }
-                if (m.index === re.lastIndex) re.lastIndex++;
+    if (!skipSelector) return document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    if (root.closest(skipSelector)) return null;
+    return document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+        acceptNode: (node) => {
+            if (node.nodeType === Node.ELEMENT_NODE) {
+                return (node as Element).matches(skipSelector) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
             }
-            continue;
-        }
-        const text = caseSensitive ? data : data.toLowerCase();
-        let i = text.indexOf(q);
-        while (i !== -1) {
-            ranges.push(makeRange(textNode, i, i + q.length));
-            if (ranges.length >= MAX_DOM_MATCHES) return ranges;
-            i = text.indexOf(q, i + q.length);
-        }
-    }
-    return ranges;
-}
-
-function createLiveRange(node: Text, start: number, end: number): Range {
-    const r = new Range();
-    r.setStart(node, start);
-    r.setEnd(node, end);
-    return r;
-}
-
-function createStaticOrLiveRange(node: Text, start: number, end: number): AbstractRange {
-    if (typeof StaticRange === "function") {
-        return new StaticRange({
-            startContainer: node,
-            startOffset: start,
-            endContainer: node,
-            endOffset: end,
-        });
-    }
-    return createLiveRange(node, start, end);
+            return NodeFilter.FILTER_ACCEPT;
+        },
+    });
 }
 
 /**
@@ -110,20 +42,145 @@ export function collectDomMatches(
     skip: readonly string[] = [],
     regex = false,
 ): Range[] {
-    return walkDomMatches(root, query, caseSensitive, skip, regex, createLiveRange);
+    const ranges: Range[] = [];
+    if (!query) return ranges;
+
+    let re: RegExp | null = null;
+    if (regex) {
+        try {
+            re = new RegExp(query, caseSensitive ? "gm" : "gim");
+        } catch {
+            return ranges;
+        }
+    }
+    const q = caseSensitive ? query : query.toLowerCase();
+
+    const walker = createTextWalker(root, skip);
+    if (!walker) return ranges;
+
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+        const textNode = node as Text;
+        const data = textNode.data;
+        if (re) {
+            re.lastIndex = 0;
+            let m: RegExpExecArray | null;
+            while ((m = re.exec(data)) !== null) {
+                if (m[0].length > 0) {
+                    ranges.push(createLiveRange(textNode, m.index, textNode, m.index + m[0].length));
+                    if (ranges.length >= MAX_DOM_MATCHES) return ranges;
+                }
+                if (m.index === re.lastIndex) re.lastIndex++;
+            }
+            continue;
+        }
+        const text = caseSensitive ? data : data.toLowerCase();
+        let i = text.indexOf(q);
+        while (i !== -1) {
+            ranges.push(createLiveRange(textNode, i, textNode, i + q.length));
+            if (ranges.length >= MAX_DOM_MATCHES) return ranges;
+            i = text.indexOf(q, i + q.length);
+        }
+    }
+    return ranges;
+}
+
+function createLiveRange(startNode: Text, start: number, endNode: Text, end: number): Range {
+    const r = new Range();
+    r.setStart(startNode, start);
+    r.setEnd(endNode, end);
+    return r;
+}
+
+function createStaticOrLiveRange(startNode: Text, start: number, endNode: Text, end: number): AbstractRange {
+    if (typeof StaticRange === "function") {
+        return new StaticRange({
+            startContainer: startNode,
+            startOffset: start,
+            endContainer: endNode,
+            endOffset: end,
+        });
+    }
+    return createLiveRange(startNode, start, endNode, end);
+}
+
+/** Blocks a reader sees as separate pieces of text: a match never runs from
+ *  one into the next. */
+const TEXT_BLOCKS = "p,li,h1,h2,h3,h4,h5,h6,td,th,dt,dd,pre,summary,figcaption,blockquote,div,section,article,ul,ol,dl,table";
+
+/** Lower-case without moving any offset (a few letters grow, such as "İ"). */
+function foldCase(text: string): string {
+    const lower = text.toLowerCase();
+    if (lower.length === text.length) return lower;
+    let out = "";
+    for (let i = 0; i < text.length; i++) {
+        const c = text[i].toLowerCase();
+        out += c.length === 1 ? c : text[i];
+    }
+    return out;
 }
 
 /**
- * Lightweight variant using `StaticRange` when available (no browser live-range
- * mutation tracking overhead for CSS Custom Highlight API consumers such as
- * previewFind). Falls back to `Range` where `StaticRange` is unavailable.
+ * Reader find: matches in the text as it is READ. FIND-11.
+ *
+ * Formatting splits a sentence into several text nodes, and a line break in
+ * the source stays a newline inside one. Searching node by node therefore
+ * answered "No results" for words the reader could plainly see: "paper planes"
+ * with "planes" in bold or linked, or with the words on two source lines. The
+ * text of a block is joined and its white space evened out before searching.
+ *
+ * Returns `StaticRange` where available (no live-range tracking cost for the
+ * CSS Custom Highlight API), and `Range` elsewhere.
  */
 export function collectStaticDomMatches(
     root: HTMLElement,
     query: string,
     caseSensitive: boolean,
     skip: readonly string[] = [],
-    regex = false,
 ): AbstractRange[] {
-    return walkDomMatches(root, query, caseSensitive, skip, regex, createStaticOrLiveRange);
+    const found: AbstractRange[] = [];
+    const prepare = (text: string) => {
+        const spaced = text.replace(/[\s\u00a0]/g, " ");
+        return caseSensitive ? spaced : foldCase(spaced);
+    };
+    const needle = prepare(query);
+    if (!needle) return found;
+
+    let nodes: Text[] = [];
+    let starts: number[] = [];
+    let text = "";
+    let block: Element | null = null;
+    const flush = () => {
+        const haystack = prepare(text);
+        // Matches come in order, so the node positions only ever move forward.
+        let first = 0;
+        for (let at = haystack.indexOf(needle); at !== -1 && found.length < MAX_DOM_MATCHES; at = haystack.indexOf(needle, at + needle.length)) {
+            const end = at + needle.length;
+            while (first + 1 < nodes.length && starts[first + 1] <= at) first++;
+            let last = first;
+            while (last + 1 < nodes.length && starts[last + 1] < end) last++;
+            found.push(createStaticOrLiveRange(nodes[first], at - starts[first], nodes[last], end - starts[last]));
+        }
+        nodes = [];
+        starts = [];
+        text = "";
+    };
+
+    const walker = createTextWalker(root, skip);
+    if (!walker) return found;
+    let node: Node | null;
+    while ((node = walker.nextNode()) && found.length < MAX_DOM_MATCHES) {
+        const textNode = node as Text;
+        if (!textNode.data) continue;
+        const owner = textNode.parentElement?.closest(TEXT_BLOCKS) ?? null;
+        if (owner !== block) {
+            flush();
+            block = owner;
+        }
+        nodes.push(textNode);
+        starts.push(text.length);
+        text += textNode.data;
+    }
+    if (found.length < MAX_DOM_MATCHES) flush();
+    return found;
 }

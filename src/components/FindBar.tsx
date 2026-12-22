@@ -336,6 +336,7 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
                 onClick={() => setFindState((s) => ({ ...s, caseSensitive: !s.caseSensitive }))}
                 aria-pressed={caseSensitive}
                 title={t("findBar.matchCase")}
+                aria-label={t("findBar.matchCase")}
                 className={`w-6 h-6 rounded text-[12px] font-bold flex items-center justify-center ${caseSensitive ? "bg-[var(--accent)] text-[var(--accent-text)]" : "hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"}`}
             >
                 Aa
@@ -345,6 +346,7 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
                     onClick={() => setFindState((s) => ({ ...s, regex: !s.regex }))}
                     aria-pressed={regex}
                     title={t("findBar.regex")}
+                    aria-label={t("findBar.regex")}
                     className={`w-6 h-6 rounded text-[12px] font-mono flex items-center justify-center ${regex ? "bg-[var(--accent)] text-[var(--accent-text)]" : "hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"}`}
                 >
                     .*
@@ -384,7 +386,8 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
                     className="flex-1 min-w-0 px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                     aria-label={t("findBar.findTextAria")}
                 />
-                <span className={`text-[11px] tabular-nums whitespace-nowrap min-w-[80px] text-right ${invalid ? "text-[var(--danger)]" : "text-[var(--text-secondary)]"}`}>
+                {/* Read out as it changes: "3 of 12" was visible only. A11Y-04. */}
+                <span role="status" className={`text-[11px] tabular-nums whitespace-nowrap min-w-[80px] text-right ${invalid ? "text-[var(--danger)]" : "text-[var(--text-secondary)]"}`}>
                     {totalLabel}
                 </span>
                 {/* Keep close beside the input on mobile — navigation/toggles

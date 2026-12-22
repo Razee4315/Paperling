@@ -135,7 +135,7 @@ function TableOfContentsImpl({
             )}
 
             {/* Content */}
-            <nav className="flex-1 min-h-0 overflow-y-auto" aria-label="Document headings">
+            <nav className="flex-1 min-h-0 overflow-y-auto" aria-label={t("toc.title")}>
                 {headings.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-8 text-[var(--text-secondary)] text-sm gap-2 px-4 text-center">
                         <img src={mascotReading} alt="" aria-hidden="true" draggable={false} className="w-20 h-20 object-contain select-none opacity-90" />
@@ -155,14 +155,13 @@ function TableOfContentsImpl({
                             <li key={`${heading.id}-${index}`} data-toc-idx={index}>
                                 <button
                                     onClick={() => handleHeadingClick(heading.line)}
-                                    aria-label={`Go to heading: ${heading.text}`}
                                     aria-current={isActive ? "location" : undefined}
                                     className={`btn-press w-full px-4 py-1.5 text-left text-sm flex items-center gap-2 transition-colors ${getIndent(heading.level)} ${isActive
                                         ? "bg-[var(--bg-hover)] text-[var(--text-primary)] border-l-2 border-[var(--accent)] -ml-px"
                                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                         }`}
                                 >
-                                    <span className={`material-symbols-outlined text-[14px] ${heading.level === 1 ? "text-[var(--text-primary)]" : "opacity-60"}`}>
+                                    <span aria-hidden="true" className={`material-symbols-outlined text-[14px] ${heading.level === 1 ? "text-[var(--text-primary)]" : "opacity-60"}`}>
                                         {getIcon(heading.level)}
                                     </span>
                                     <span className={`truncate ${heading.level === 1 ? "font-semibold" : heading.level === 2 ? "font-medium" : ""}`}>

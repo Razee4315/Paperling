@@ -80,6 +80,16 @@ for (const path of [...paths, "404.html"]) {
       !script.textContent.includes("aggregateRating"),
       "No fabricated ratings",
     );
+    // WEB-28: an FAQ in the structured data must be on the page, word for word.
+    const spaced = (text) => text.replace(/\s+/g, " ").trim();
+    const body = spaced(document.querySelector("main").textContent);
+    for (const node of data["@graph"] ?? [])
+      for (const { name, acceptedAnswer } of node.mainEntity ?? [])
+        assert.ok(
+          body.includes(spaced(name)) &&
+            body.includes(spaced(acceptedAnswer.text)),
+          `Visible FAQ: ${path} → ${name}`,
+        );
   }
   const ids = [...document.querySelectorAll("[id]")].map((e) => e.id);
   assert.equal(new Set(ids).size, ids.length, `Unique IDs: ${path}`);
@@ -159,6 +169,20 @@ for (const document of docs.values()) {
   );
 }
 const home = docs.get("");
+// WEB-28: the languages named to search engines are the ones the app ships.
+const app = [...home.querySelectorAll('script[type="application/ld+json"]')]
+  .flatMap((script) => JSON.parse(script.textContent)["@graph"])
+  .find((node) => node["@type"] === "SoftwareApplication");
+const locales = /LOCALES[^=]*= \[([^\]]+)\]/
+  .exec(
+    await readFile(
+      new URL("../../src/i18n/locale.ts", import.meta.url),
+      "utf8",
+    ),
+  )[1]
+  .match(/[\w-]+/g)
+  .map((code) => ({ "zh-CN": "zh-Hans", "zh-TW": "zh-Hant" })[code] ?? code);
+assert.deepEqual(app.inLanguage, locales, "App languages");
 // WEB-27: each stop in the story gets the space below the sticky header.
 assert.deepEqual(
   [...home.querySelectorAll("main > section")].map((section) => section.id),

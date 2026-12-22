@@ -66,6 +66,10 @@ function git(...args: string[]): string {
   return execFileSync("git", args, {
     cwd: top,
     encoding: "utf8",
+    // Dates in UTC. In the committer's own zone, a commit made just after
+    // midnight east of Greenwich is dated tomorrow for the build server, and
+    // the check for future dates stops the deploy.
+    env: { ...process.env, TZ: "UTC" },
     stdio: ["ignore", "pipe", "ignore"],
   }).trim();
 }
@@ -92,7 +96,13 @@ function loadSite(rev: string): Promise<SiteData | null> {
 }
 
 async function sliceDate(slice: (d: SiteData) => unknown): Promise<string> {
-  const log = git("log", "--format=%H %cs", "--", "docs/src/lib/site.ts");
+  const log = git(
+    "log",
+    "--date=short-local",
+    "--format=%H %cd",
+    "--",
+    "docs/src/lib/site.ts",
+  );
   for (const line of log.split("\n")) {
     const [sha, date] = line.split(" ");
     const [now, before] = await Promise.all([
@@ -127,7 +137,9 @@ async function compute(path: string): Promise<string> {
   for (const file of files)
     if (!existsSync(posix.join(top!, file)))
       throw new Error(`WEB-18: missing source ${file}`);
-  const dates = [git("log", "-1", "--format=%cs", "--", ...files)];
+  const dates = [
+    git("log", "-1", "--date=short-local", "--format=%cd", "--", ...files),
+  ];
   const slice = siteSlice(path);
   if (slice) dates.push(await sliceDate(slice));
   for (const date of dates)

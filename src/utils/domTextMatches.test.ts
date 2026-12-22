@@ -90,3 +90,34 @@ describe("collectDomMatches", () => {
         }
     });
 });
+
+describe("collectStaticDomMatches across formatting (FIND-11)", () => {
+    const text = (r: AbstractRange) => {
+        const live = document.createRange();
+        live.setStart(r.startContainer, r.startOffset);
+        live.setEnd(r.endContainer, r.endOffset);
+        return live.toString();
+    };
+    const found = (html: string, query: string, exact = false) => collectStaticDomMatches(root(html), query, exact, ["button"]).map(text);
+
+    it("finds words split by bold, links and code", () => {
+        expect(found("<p>fold <strong>paper</strong> planes and <a>paper <code>planes</code></a></p>", "Paper planes")).toEqual(["paper planes", "paper planes"]);
+    });
+
+    it("treats a line break in the source as the space it is shown as", () => {
+        expect(found("<p>paper\nplanes, paper\u00a0planes</p>", "paper planes")).toHaveLength(2);
+    });
+
+    it("never joins two blocks, or text around skipped controls' labels", () => {
+        expect(found("<p>paper</p><p>planes</p><ul><li>paper<ul><li>planes</li></ul></li></ul>", "paperplanes")).toEqual([]);
+        expect(found("<h2><span>Title</span><button>link</button></h2>", "titlelink")).toEqual([]);
+    });
+
+    it("keeps offsets right after a letter that grows in lower case", () => {
+        expect(found("<p>İstanbul <b>pa</b>per</p>", "paper")).toEqual(["paper"]);
+    });
+
+    it("respects case when asked", () => {
+        expect(found("<p>Pa<b>per</b></p>", "paper", true)).toEqual([]);
+    });
+});
