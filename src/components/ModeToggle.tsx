@@ -1,5 +1,6 @@
 import { memo } from "react";
-import { useI18n } from "../i18n";
+import { formatShortcut, type BindingId } from "../config/keybindings";
+import { useI18n, type TKey } from "../i18n";
 
 export type ViewMode = "preview" | "code" | "split";
 
@@ -13,62 +14,53 @@ interface ModeToggleProps {
     rightPanelWidth?: string;
 }
 
-const buttonBase =
-    "btn-press flex items-center gap-2 px-3 py-2 rounded-full transition-all duration-200";
+const MODES: Array<{ id: ViewMode; icon: string; labelKey: TKey; ariaKey: TKey; titleKey: TKey; binding: BindingId }> = [
+    { id: "preview", icon: "visibility", labelKey: "modeToggle.reader", ariaKey: "modeToggle.readerAria", titleKey: "modeToggle.readerTitle", binding: "toggleMode" },
+    { id: "split", icon: "vertical_split", labelKey: "modeToggle.split", ariaKey: "modeToggle.splitAria", titleKey: "modeToggle.splitTitle", binding: "toggleSplit" },
+    { id: "code", icon: "edit", labelKey: "modeToggle.code", ariaKey: "modeToggle.codeAria", titleKey: "modeToggle.codeTitle", binding: "toggleMode" },
+];
 
+/**
+ * MODE-04: every view is named, and the editor is called Edit with a pencil,
+ * like the phone's bottom bar. Only the active view used to have a label, so
+ * someone reading their first note saw "Reader" next to two bare icons
+ * (`< >` for the editor) and nothing that said the text can be changed.
+ */
 export const ModeToggle = memo(function ModeToggle({ mode, onSetMode, aiPanelOpen, aiPanelWidth = 400, rightPanelWidth }: ModeToggleProps) {
     const { t } = useI18n();
     return (
         <div
-            className="fixed bottom-8 z-50"
-            style={{ right: rightPanelWidth ? `calc(${rightPanelWidth} + 2rem)` : aiPanelOpen ? `calc(min(${aiPanelWidth}px, 90vw) + 2rem)` : "2rem", transition: "right 0.15s ease" }}
+            // bottom-10: the 28px status bar plus a 12px gap.
+            className="fixed bottom-10 z-50"
+            style={{ right: rightPanelWidth ? `calc(${rightPanelWidth} + 1.5rem)` : aiPanelOpen ? `calc(min(${aiPanelWidth}px, 90vw) + 1.5rem)` : "1.5rem", transition: "right 0.15s ease" }}
             role="group"
             aria-label={t("modeToggle.group")}
             // The welcome tour points here (TOUR-02).
             data-tour="mode"
         >
-            <div className="bg-[var(--bg-secondary)] border border-[var(--border)] rounded-full p-1.5 flex items-center shadow-2xl backdrop-blur-sm transition-colors animate-fade-in">
-                <button
-                    onClick={() => onSetMode("preview")}
-                    aria-label={t("modeToggle.readerAria")}
-                    aria-pressed={mode === "preview"}
-                    title={t("modeToggle.readerTitle")}
-                    className={`${buttonBase} ${mode === "preview"
-                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)] ring-1 ring-[var(--accent)]"
-                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                        }`}
-                >
-                    <span className="material-symbols-outlined text-[20px]">visibility</span>
-                    {mode === "preview" && <span className="text-sm font-bold">{t("modeToggle.reader")}</span>}
-                </button>
-
-                <button
-                    onClick={() => onSetMode("split")}
-                    aria-label={t("modeToggle.splitAria")}
-                    aria-pressed={mode === "split"}
-                    title={t("modeToggle.splitTitle")}
-                    className={`${buttonBase} ${mode === "split"
-                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)] ring-1 ring-[var(--accent)]"
-                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                        }`}
-                >
-                    <span className="material-symbols-outlined text-[20px]">vertical_split</span>
-                    {mode === "split" && <span className="text-sm font-bold">{t("modeToggle.split")}</span>}
-                </button>
-
-                <button
-                    onClick={() => onSetMode("code")}
-                    aria-label={t("modeToggle.codeAria")}
-                    aria-pressed={mode === "code"}
-                    title={t("modeToggle.codeTitle")}
-                    className={`${buttonBase} ${mode === "code"
-                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)] ring-1 ring-[var(--accent)]"
-                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                        }`}
-                >
-                    {mode === "code" && <span className="text-sm font-bold">{t("modeToggle.code")}</span>}
-                    <span className="material-symbols-outlined text-[20px]">code</span>
-                </button>
+            <div className="bg-[var(--bg-secondary)] border border-[var(--border)] rounded-full p-1 flex items-center gap-0.5 shadow-xl transition-colors animate-fade-in">
+                {MODES.map((m) => {
+                    const active = mode === m.id;
+                    const shortcut = formatShortcut(m.binding);
+                    return (
+                        <button
+                            key={m.id}
+                            onClick={() => onSetMode(m.id)}
+                            aria-label={t(m.ariaKey)}
+                            aria-pressed={active}
+                            title={shortcut ? t(m.titleKey, { shortcut }) : t(m.ariaKey)}
+                            className={`btn-press flex items-center gap-1.5 h-9 px-3 rounded-full whitespace-nowrap text-[13px] ${active
+                                ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-semibold ring-1 ring-[var(--accent)]"
+                                : "text-[var(--text-secondary)] font-medium hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                }`}
+                        >
+                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{m.icon}</span>
+                            {/* In a very narrow window Split keeps only its icon,
+                                so the pill covers less of the note. */}
+                            <span className={m.id === "split" && !active ? "hidden sm:inline" : undefined}>{t(m.labelKey)}</span>
+                        </button>
+                    );
+                })}
             </div>
         </div>
     );

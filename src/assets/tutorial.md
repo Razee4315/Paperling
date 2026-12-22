@@ -10,11 +10,11 @@ This is a **real, editable document**. Nothing here is a screenshot: everything
 you see rendered on the right is produced from the markdown on the left. Poke at
 it, change things, and watch the preview update live.
 
-> Tip: press **Ctrl+E** to flip between Reader, Split and Code views. In Split
-> view you can edit and preview side by side, which is the best way to explore
-> this guide.
+> Tip: the switch at the bottom right changes between Reader, Split and Edit
+> (**Ctrl+E** flips between reading and editing). In Split you can edit and
+> preview side by side, which is the best way to explore this guide.
 
-Open the outline (the list icon in the bottom bar, **Ctrl+Shift+O**) to see every
+Open the outline (**Outline** in the bottom bar, **Ctrl+Shift+O**) to see every
 heading below turn into a clickable table of contents.
 
 ---

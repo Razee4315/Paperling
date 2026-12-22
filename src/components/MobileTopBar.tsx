@@ -43,7 +43,7 @@ export const MobileTopBar = memo(function MobileTopBar({ fileName, isDirty, onOp
                 aria-haspopup="menu"
                 className="flex items-center justify-center w-11 h-11 rounded-[var(--radius-md)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors shrink-0"
             >
-                <span className="material-symbols-outlined text-[22px]">menu</span>
+                <span className="material-symbols-outlined text-[24px]" aria-hidden="true">menu</span>
             </button>
 
             <div className="flex-1 min-w-0 flex items-center justify-center gap-2 px-1">
@@ -70,7 +70,7 @@ export const MobileTopBar = memo(function MobileTopBar({ fileName, isDirty, onOp
                 aria-label={t("mobileBar.paletteAria")}
                 className="flex items-center justify-center w-11 h-11 rounded-[var(--radius-md)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors shrink-0"
             >
-                <span className="material-symbols-outlined text-[22px]">search</span>
+                <span className="material-symbols-outlined text-[24px]" aria-hidden="true">search</span>
             </button>
         </header>
     );
@@ -111,7 +111,7 @@ export const MobileMenu = memo(function MobileMenu({ open, items, onClose }: { o
                 onClick={(e) => e.stopPropagation()}
             >
                 {items.map((item) => (
-                    <div key={item.id} className={item.dividerBefore ? "border-t border-[var(--border)] my-1" : ""}>
+                    <div key={item.id} className={item.dividerBefore ? "border-t border-[var(--border)] mt-1.5 pt-1.5" : ""}>
                         <button
                             role="menuitem"
                             onClick={() => {
@@ -121,7 +121,7 @@ export const MobileMenu = memo(function MobileMenu({ open, items, onClose }: { o
                             className="w-full flex items-center gap-3 px-4 text-sm text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover)] transition-colors"
                             style={{ minHeight: 44 }}
                         >
-                            <span className="material-symbols-outlined text-[20px] text-[var(--text-secondary)] shrink-0">{item.icon}</span>
+                            <span className="material-symbols-outlined text-[20px] text-[var(--text-secondary)] shrink-0" aria-hidden="true">{item.icon}</span>
                             <span className="truncate">{item.label}</span>
                         </button>
                     </div>

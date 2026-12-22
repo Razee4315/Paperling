@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { attachFocusTrap } from "../utils/focusTrap";
 import { IS_TOUCH } from "../utils/platform";
 import { useI18n } from "../i18n";
+import { localizeCommand } from "../utils/paletteLabels";
 
 export interface PaletteCommand {
     id: string;
@@ -194,8 +195,14 @@ function isShortcutHint(hint: string): boolean {
     return /^(Ctrl|Alt|Shift|⌘|Meta)\+|^(Ctrl|Alt|Shift|⌘|Meta)$|^F\d{1,2}$/.test(hint.trim());
 }
 
-export function CommandPalette({ isOpen, items, onClose, initialQuery, lineCount }: CommandPaletteProps) {
-    const { t } = useI18n();
+export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery, lineCount }: CommandPaletteProps) {
+    const { t, locale } = useI18n();
+    const items = useMemo(
+        () => (isOpen ? rawItems.map((it) => localizeCommand(it, t)) : rawItems),
+        // `t` never changes identity; `locale` is what makes this recompute.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [isOpen, rawItems, t, locale],
+    );
     const [query, setQuery] = useState("");
     const [activeIdx, setActiveIdx] = useState(0);
     const dialogRef = useRef<HTMLDivElement>(null);
@@ -336,16 +343,19 @@ export function CommandPalette({ isOpen, items, onClose, initialQuery, lineCount
     const activeOptionId = flatItems[activeIdx] ? `palette-option-${activeIdx}` : undefined;
 
     return (
-        <div className="fixed inset-0 z-[110] flex items-start justify-center pt-[12vh]" role="dialog" aria-modal="true" aria-label="Command palette">
+        <div className="fixed inset-0 z-[110] flex items-start justify-center pt-[min(12vh,5rem)]" role="dialog" aria-modal="true" aria-label={t("shortcuts.item.palette")}>
             <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} aria-hidden="true" />
 
             <div
                 ref={dialogRef}
-                className="relative z-10 w-[640px] max-w-[92vw] flex flex-col bg-[var(--bg-secondary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl overflow-hidden animate-fade-in"
+                // NAV-14: capped to the window, and the list is what gives way.
+                // At the 400px minimum height the end of the list and the
+                // footer were below the window edge.
+                className="relative z-10 w-[640px] max-w-[92vw] max-h-[calc(100dvh-min(12vh,5rem)-1rem)] flex flex-col bg-[var(--bg-secondary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl overflow-hidden animate-fade-in"
                 onKeyDown={onKeyDown}
             >
                 <div className="flex items-center gap-3 px-4 py-3 border-b border-[var(--border)]">
-                    <span className="material-symbols-outlined text-[var(--text-secondary)]">search</span>
+                    <span className="material-symbols-outlined text-[20px] text-[var(--text-secondary)]" aria-hidden="true">search</span>
                     <input
                         type="text"
                         role="combobox"
@@ -363,9 +373,9 @@ export function CommandPalette({ isOpen, items, onClose, initialQuery, lineCount
                     )}
                 </div>
 
-                <ul id="command-palette-listbox" ref={listRef} className="max-h-[420px] overflow-y-auto py-1" role="listbox">
+                <ul id="command-palette-listbox" ref={listRef} className="flex-1 min-h-0 max-h-[420px] overflow-y-auto py-1" role="listbox">
                     {flatItems.length === 0 ? (
-                        <li className="px-4 py-6 text-center text-sm text-[var(--text-secondary)]">No results</li>
+                        <li className="px-4 py-6 text-center text-sm text-[var(--text-secondary)]">{t("findBar.noResults")}</li>
                     ) : grouped.map((g) => (
                         <li key={g.section}>
                             <div className="px-4 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
@@ -397,14 +407,14 @@ export function CommandPalette({ isOpen, items, onClose, initialQuery, lineCount
                         navigate by tapping, so only the count stays. */}
                     {!IS_TOUCH && (
                         <span className="flex items-center gap-3">
-                            <span><kbd className="px-1 font-mono rounded border border-[var(--border)] bg-[var(--bg-input)]">↑↓</kbd> navigate</span>
-                            <span><kbd className="px-1 font-mono rounded border border-[var(--border)] bg-[var(--bg-input)]">↵</kbd> run</span>
+                            <span><kbd className="px-1 font-mono rounded border border-[var(--border)] bg-[var(--bg-input)]">↑↓</kbd> {t("palette.navigate")}</span>
+                            <span><kbd className="px-1 font-mono rounded border border-[var(--border)] bg-[var(--bg-input)]">↵</kbd> {t("palette.run")}</span>
                         </span>
                     )}
                     <span className="ml-auto">
                         {ranked.length > MAX_RENDERED_RESULTS
-                            ? `Showing ${MAX_RENDERED_RESULTS} of ${ranked.length} results`
-                            : `${ranked.length} ${ranked.length === 1 ? "result" : "results"}`}
+                            ? t("palette.resultsCapped", { shown: MAX_RENDERED_RESULTS, total: ranked.length })
+                            : t("palette.results", { count: ranked.length })}
                     </span>
                 </div>
             </div>

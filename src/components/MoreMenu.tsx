@@ -15,6 +15,10 @@ interface MoreMenuProps {
     onFindInFiles: () => void;
     onSaveAs?: () => void;
     onPrint?: () => void;
+    /** Earlier versions of this note. */
+    onFileHistory?: () => void;
+    /** The command palette, for mouse users. */
+    onAllCommands?: () => void;
 }
 
 interface MoreMenuItem {
@@ -43,6 +47,8 @@ export function MoreMenu({
     onFindInFiles,
     onSaveAs,
     onPrint,
+    onFileHistory,
+    onAllCommands,
 }: MoreMenuProps) {
     const { t } = useI18n();
     const [isOpen, setIsOpen] = useState(false);
@@ -246,6 +252,10 @@ export function MoreMenu({
               { label: t('moreMenu.findInFiles'), icon: 'manage_search', shortcut: formatShortcut('searchInFolder'), action: onFindInFiles },
               ...(onSaveAs ? [{ label: t('moreMenu.saveAs'), icon: 'save_as', shortcut: formatShortcut('saveAs'), action: onSaveAs, dividerBefore: true }] : []),
               ...(onPrint ? [{ label: t('moreMenu.print'), icon: 'print', action: onPrint, dividerBefore: !onSaveAs }] : []),
+              // CHROME-09: both could only be reached by knowing Ctrl+P, and
+              // File history is what someone looks for in a panic.
+              ...(onFileHistory ? [{ label: t('history.menuLabel'), icon: 'history', action: onFileHistory }] : []),
+              ...(onAllCommands ? [{ label: t('moreMenu.allCommands'), icon: 'bolt', shortcut: formatShortcut('palette'), action: onAllCommands, dividerBefore: true }] : []),
           ]
         : [];
 
@@ -275,7 +285,7 @@ export function MoreMenu({
                     onKeyDown={handleMenuKeyDown}
                     role="menu"
                     aria-label={t('moreMenu.options')}
-                    className="absolute right-0 top-full mt-1 w-60 p-1 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl shadow-xl z-[70] animate-fade-in-down"
+                    className="absolute right-0 top-full mt-1 min-w-60 w-max max-w-[calc(100vw-1rem)] p-1 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl shadow-xl z-[70] animate-fade-in-down"
                 >
                     {onOpenFolder && (
                         <button
@@ -312,7 +322,7 @@ export function MoreMenu({
                             }`}
                         >
                             <span className="material-symbols-outlined text-[18px] w-5 text-center text-[var(--text-secondary)]" aria-hidden="true">
-                                history
+                                schedule
                             </span>
                             <span className="flex-1">{t('moreMenu.recent')}</span>
                             <span className="material-symbols-outlined text-[16px] text-[var(--text-muted)]" aria-hidden="true">

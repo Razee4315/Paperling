@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { formatShortcut } from "../config/keybindings";
 import { useI18n } from "../i18n";
 
 interface StatusBarProps {
@@ -33,6 +34,26 @@ interface StatusBarProps {
 const formatReadingTime = (min: number, t: ReturnType<typeof useI18n>["t"]): string =>
     t("statusBar.readingTime", { min });
 
+/** One of the panel switches at the left end. The name never changes with the
+ *  state: aria-pressed already says whether the panel is open. */
+function PanelToggle({ icon, label, title, active, onClick }: { icon: string; label: string; title: string; active: boolean; onClick?: () => void }) {
+    return (
+        <button
+            onClick={onClick}
+            title={title}
+            aria-label={label}
+            aria-pressed={active}
+            className={`btn-press flex items-center justify-center gap-1.5 h-6 px-2 rounded transition-colors ${active
+                ? "bg-[var(--accent)] text-[var(--accent-text)]"
+                : "hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+        >
+            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">{icon}</span>
+            <span className="hidden md:inline whitespace-nowrap">{label}</span>
+        </button>
+    );
+}
+
 function StatusBarImpl({
     isSaved,
     lineNumber,
@@ -55,60 +76,23 @@ function StatusBarImpl({
 }: StatusBarProps) {
     const { t } = useI18n();
     const hasSelection = selectionLength > 0;
+    const filesShortcut = formatShortcut("toggleFileExplorer");
+    const tocShortcut = formatShortcut("toggleTOC");
     return (
         // Not a live region: role="status" made screen readers announce the
         // whole bar (Ln/Col, word count) on every keystroke. Only the save
         // state is announced, from its own polite region below. A11Y-05.
         <footer
             aria-label={t("statusBar.bar")}
-            className="h-7 shrink-0 bg-[var(--bg-titlebar)] border-t border-[var(--border)] px-4 flex items-center justify-between text-[11px] font-medium tracking-wide tabular-nums text-[var(--text-secondary)] no-select transition-colors"
+            className="h-7 shrink-0 bg-[var(--bg-titlebar)] border-t border-[var(--border)] pl-2 pr-4 flex items-center justify-between gap-3 whitespace-nowrap text-[11px] font-medium tracking-wide tabular-nums text-[var(--text-secondary)] no-select transition-colors"
         >
-            <div className="flex items-center gap-1">
-                {/* File Explorer Toggle */}
-                <button
-                    onClick={onToggleFileExplorer}
-                    title={t("statusBar.filesTitle")}
-                    aria-label={showFileExplorer ? t("statusBar.closeExplorer") : t("statusBar.openExplorer")}
-                    aria-pressed={showFileExplorer}
-                    className={`btn-press flex items-center justify-center w-8 h-6 rounded transition-colors ${showFileExplorer
-                        ? "bg-[var(--accent)] text-[var(--accent-text)]"
-                        : "hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        }`}
-                >
-                    <span className="material-symbols-outlined text-[14px]">
-                        folder_open
-                    </span>
-                </button>
-
-                {/* TOC Toggle */}
-                <button
-                    onClick={onToggleTOC}
-                    title={t("statusBar.tocTitle")}
-                    aria-label={showTOC ? t("statusBar.closeToc") : t("statusBar.openToc")}
-                    aria-pressed={showTOC}
-                    className={`btn-press flex items-center justify-center w-8 h-6 rounded transition-colors ${showTOC
-                        ? "bg-[var(--accent)] text-[var(--accent-text)]"
-                        : "hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        }`}
-                >
-                    <span className="material-symbols-outlined text-[14px]">
-                        format_list_bulleted
-                    </span>
-                </button>
-
-                {/* Backlinks Toggle */}
-                <button
-                    onClick={onToggleBacklinks}
-                    title={t("statusBar.backlinksTitle")}
-                    aria-label={showBacklinks ? t("statusBar.closeBacklinks") : t("statusBar.openBacklinks")}
-                    aria-pressed={showBacklinks}
-                    className={`btn-press flex items-center justify-center w-8 h-6 rounded transition-colors ${showBacklinks
-                        ? "bg-[var(--accent)] text-[var(--accent-text)]"
-                        : "hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        }`}
-                >
-                    <span className="material-symbols-outlined text-[14px]">link</span>
-                </button>
+            {/* CHROME-08: named, not bare icons. These are the only always-visible
+                way to the file list and the outline, and nobody guesses what an
+                unlabelled chain link opens. A narrow window drops the names. */}
+            <div className="flex items-center gap-1 shrink-0">
+                <PanelToggle icon="folder_open" label={t("mobileNav.files")} title={filesShortcut ? t("statusBar.filesTitle", { shortcut: filesShortcut }) : t("mobileNav.files")} active={showFileExplorer} onClick={onToggleFileExplorer} />
+                <PanelToggle icon="format_list_bulleted" label={t("toc.title")} title={tocShortcut ? t("statusBar.tocTitle", { shortcut: tocShortcut }) : t("toc.title")} active={showTOC} onClick={onToggleTOC} />
+                <PanelToggle icon="link" label={t("backlinks.title")} title={t("statusBar.backlinksTitle")} active={showBacklinks} onClick={onToggleBacklinks} />
             </div>
             <div className="flex items-center gap-4">
                 <button
@@ -168,7 +152,7 @@ function StatusBarImpl({
                                 : (charCount !== undefined ? t("statusBar.charsTitle", { count: charCount }) : undefined)
                         }
                     >
-                        <span className="material-symbols-outlined text-[14px] opacity-70">text_fields</span>
+                        <span className="material-symbols-outlined text-[14px] opacity-70" aria-hidden="true">text_fields</span>
                         {hasSelection
                             ? t("statusBar.selectedWords", { selected: selectionWordCount, total: wordCount })
                             : t("statusBar.wordCount", { count: wordCount })}
@@ -179,7 +163,7 @@ function StatusBarImpl({
                         className="flex items-center gap-1 hover:text-[var(--text-primary)] cursor-default transition-colors"
                         title={t("statusBar.readingTimeTitle")}
                     >
-                        <span className="material-symbols-outlined text-[14px] opacity-70">schedule</span>
+                        <span className="material-symbols-outlined text-[14px] opacity-70" aria-hidden="true">schedule</span>
                         {formatReadingTime(readingTimeMin, t)}
                     </div>
                 )}
