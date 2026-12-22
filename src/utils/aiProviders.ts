@@ -48,6 +48,15 @@ export const AI_PROVIDERS: AIProvider[] = [
         keyHint: "No key needed. Start the server in LM Studio's Developer tab; set Model to the loaded model's API identifier if requests are rejected.",
         keyOptional: true,
     },
+    {
+        id: "rapidmlx",
+        name: "Rapid-MLX (local)",
+        endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+        // "default" routes to whichever model the server was started with.
+        defaultModel: "default",
+        keyHint: "No key needed. On an Apple Silicon Mac, start the server with: rapid-mlx --no-telemetry serve qwen3.5-4b-4bit --port 8000",
+        keyOptional: true,
+    },
 ];
 
 const normalize = (url: string) => url.trim().replace(/\/+$/, "");
