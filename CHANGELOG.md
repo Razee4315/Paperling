@@ -11,6 +11,8 @@ dialog show, so keep it to a handful of lines and link to the full notes in
 
 ## [Unreleased]
 
+- **Traditional Chinese interface.** Paperling now speaks 繁體中文 (zh-TW) with Taiwan terminology, and zh-TW / zh-Hant systems are detected as Traditional Chinese instead of Simplified Chinese (#332).
+
 ## [1.4.0] - 2026-12-07
 
 Paperling 1.4 adds adjustable reading widths, Android "Open with" for local HTML files, and a deep performance overhaul that makes startup, file loading, and large-document editing noticeably faster and lighter.

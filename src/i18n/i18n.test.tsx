@@ -8,6 +8,7 @@ import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import en from "./en";
 import zhCN from "./zh-CN";
+import zhTW from "./zh-TW";
 import {
     DICTS,
     LOCALES,
@@ -167,6 +168,13 @@ describe("system locale detection", () => {
     it("maps each supported language tag and respects navigator.languages priority", () => {
         withLanguage("zh-CN", ["zh-CN", "en-US"], () => expect(detectSystemLocale()).toBe("zh-CN"));
         withLanguage("zh-Hans", ["zh-Hans"], () => expect(detectSystemLocale()).toBe("zh-CN"));
+        withLanguage("zh", ["zh"], () => expect(detectSystemLocale()).toBe("zh-CN"));
+        withLanguage("zh-SG", ["zh-SG"], () => expect(detectSystemLocale()).toBe("zh-CN"));
+        withLanguage("zh-TW", ["zh-TW", "en-US"], () => expect(detectSystemLocale()).toBe("zh-TW"));
+        withLanguage("zh-Hant", ["zh-Hant"], () => expect(detectSystemLocale()).toBe("zh-TW"));
+        withLanguage("zh-Hant-TW", ["zh-Hant-TW"], () => expect(detectSystemLocale()).toBe("zh-TW"));
+        withLanguage("zh-HK", ["zh-HK"], () => expect(detectSystemLocale()).toBe("zh-TW"));
+        withLanguage("zh-MO", ["zh-MO"], () => expect(detectSystemLocale()).toBe("zh-TW"));
         withLanguage("es-MX", ["es-MX", "en-US"], () => expect(detectSystemLocale()).toBe("es"));
         withLanguage("fr-CA", ["fr-CA"], () => expect(detectSystemLocale()).toBe("fr"));
         withLanguage("de-DE", ["de-DE"], () => expect(detectSystemLocale()).toBe("de"));
@@ -242,6 +250,7 @@ describe("persistence and side effects", () => {
     it("resolves ensureLocaleLoaded for both English and lazy non-English locales", async () => {
         await expect(ensureLocaleLoaded("en")).resolves.toBe(en);
         await expect(ensureLocaleLoaded("zh-CN")).resolves.toBe(zhCN);
+        await expect(ensureLocaleLoaded("zh-TW")).resolves.toBe(zhTW);
     });
 });
 

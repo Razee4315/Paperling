@@ -117,7 +117,7 @@ Dark, Graphite, Nord, Midnight, Light, Paper, and Dracula — all tuned for WCAG
 - **AI side panel** — open it from the **AI** button next to Export (or `Alt+J` / `⌘J`). A VS Code-style chat docked on the right; content reflows beside it.
 - **Ask mode** — chat about the current document: summarize it, find something, ask questions. Answers stream in live.
 - **Agent mode** — describe a change in plain language and the AI proposes edits. They appear as an **inline diff in the editor** (green added / red removed) which you **review and accept or reject** — per change, or all at once. Nothing is written until you approve.
-- **Selection assist** — select text and press `Alt+J` / `⌘J` to rewrite, explain, shorten, expand, continue, or translate it into any of 8 languages in place.
+- **Selection assist** — select text and press `Alt+J` / `⌘J` to rewrite, explain, shorten, expand, continue, or translate it into any of 9 languages in place.
 - **Bring your own model** — works with any OpenAI-compatible endpoint: OpenAI, Google Gemini (OpenAI-compat), Ollama, llama.cpp, and more. Configure it in **Settings → AI**; your API key is stored in the OS keychain.
 
 ### <img src="images/art/icon-folder.png" width="26" alt=""> Files & workflow
@@ -143,7 +143,7 @@ Dark, Graphite, Nord, Midnight, Light, Paper, and Dracula — all tuned for WCAG
 ### <img src="images/art/icon-theme-swatches.png" width="26" alt=""> Customization
 
 - **Seven themes** — Dark, Graphite, Nord, Midnight, Light, Paper, Dracula — with an adjustable accent color and WCAG AA contrast
-- **Eight languages** — English, 简体中文, Español, Français, Deutsch, 日本語, 한국어, and Português — following your OS language automatically or switchable live in Settings
+- **Nine languages** — English, 简体中文, 繁體中文, Español, Français, Deutsch, 日本語, 한국어, and Português — following your OS language automatically or switchable live in Settings
 - **Five bundled fonts plus custom system fonts** — Inter, Merriweather, Lora, Source Serif, Fira Sans, or a locally installed family
 - **Four font sizes** and **adjustable reading width** — Default (800 px), Full width, or a custom width (480–1600 px)
 - **Custom CSS** — add your own styles in Settings

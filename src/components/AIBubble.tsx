@@ -27,6 +27,7 @@ const ACTIONS: Array<{ id: AIAction; labelKey: TKey; icon: string; needsSelectio
 const TRANSLATE_LANGUAGES = [
     "English",
     "简体中文",
+    "繁體中文",
     "Español",
     "Français",
     "Deutsch",

@@ -251,7 +251,7 @@ describe("auto-close brackets (#313, EDIT-04)", () => {
 describe("locale preference (I18N-02)", () => {
     it("defaults to system, round-trips every supported locale, and rejects unknown values", () => {
         expect(getLocalePreference()).toBe("system");
-        for (const loc of ["en", "zh-CN", "es", "fr", "de", "ja", "ko", "pt-BR", "system"] as const) {
+        for (const loc of ["en", "zh-CN", "zh-TW", "es", "fr", "de", "ja", "ko", "pt-BR", "system"] as const) {
             setLocalePreference(loc);
             expect(getLocalePreference()).toBe(loc);
         }

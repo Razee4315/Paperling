@@ -32,19 +32,19 @@ function openSettings() {
     );
 }
 
-const languageRow = () => screen.getByRole("radiogroup", { name: /language|语言/i });
+const languageRow = () => screen.getByRole("radiogroup", { name: /language|语言|語言/i });
 
 describe("Settings → Appearance → Language", () => {
-    it("offers follow-system plus all 8 languages in their own script", () => {
+    it("offers follow-system plus all 9 languages in their own script", () => {
         openSettings();
         const row = languageRow();
         const buttons = Array.from(row.querySelectorAll("button")).map((b) => b.textContent);
 
         expect(buttons[0]).toMatch(/^Follow system \(/);   // system locale is en-US in jsdom
-        for (const endonym of ["English", "简体中文", "Español", "Français", "Deutsch", "日本語", "한국어", "Português"]) {
+        for (const endonym of ["English", "简体中文", "繁體中文", "Español", "Français", "Deutsch", "日本語", "한국어", "Português"]) {
             expect(buttons).toContain(endonym);
         }
-        expect(buttons).toHaveLength(9);
+        expect(buttons).toHaveLength(10);
         expect(row.querySelector('[aria-checked="true"]')!.textContent).toBe(buttons[0]);
     });
 
@@ -97,6 +97,18 @@ describe("Settings → Appearance → Language", () => {
         expect(screen.getByRole("radio", { name: "English" })).toBeInTheDocument();
         expect(getLocalePreference()).toBe("zh-CN");
         expect(getLocale()).toBe("zh-CN");
+    });
+
+    it("switches the whole panel to Traditional Chinese and persists the choice", async () => {
+        openSettings();
+        fireEvent.click(screen.getByRole("radio", { name: "繁體中文" }));
+
+        await waitFor(() => expect(screen.getByRole("dialog", { name: "設定" })).toBeInTheDocument());
+        expect(screen.getByRole("button", { name: /外觀/ })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /編輯器/ })).toBeInTheDocument();
+        expect(screen.getByText("主題")).toBeInTheDocument();
+        expect(getLocalePreference()).toBe("zh-TW");
+        expect(getLocale()).toBe("zh-TW");
     });
 
     it("switches back to English", async () => {
