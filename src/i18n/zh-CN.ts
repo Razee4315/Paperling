@@ -67,6 +67,12 @@ const zhCN: Dict = {
         errorBody: "Paperling 遇到了意外错误。你的文件数据应该是安全的。",
         tryAgain: "重试",
         welcomeTour: "新手引导",
+        updateRestart: "Paperling 将重新启动以完成更新",
+        saveThemUpdate: "这些文件有未保存的修改。要在更新前保存吗？",
+        updatePortable: "这是便携版，无法自行更新。请下载新版本并替换当前文件。你的笔记和设置会保留。",
+        updateScoop: "如果是通过 Scoop 安装的，请改为运行：",
+        openDownloadPage: "打开下载页面",
+        updateFailedNext: "Paperling 仍可照常使用。请重试，或自行下载新版本。",
     },
 
     tableToolbar: {
@@ -148,6 +154,11 @@ const zhCN: Dict = {
         versionRestored: "已恢复版本。保存以保留，或撤销以退回",
         imageImported: "已将图片添加到 ./images/",
         imageDropSaveFirst: "请先保存此笔记，再拖入图片",
+        autosaveRetry: "{message}你的文字还在这里，Paperling 会继续尝试保存。",
+        tabUnreachable: "无法重新打开“{name}”。它可能已被移动或删除，或者所在的驱动器未连接。",
+        tabsUnreachable: "无法重新打开 {count} 篇笔记：{names}。它们可能已被移动或删除，或者所在的驱动器未连接。",
+        exportBlocked: "无法写入 {format} 文件。如果它正在其他程序中打开，请先关闭再重新导出，或换一个名称或文件夹。",
+        exportDiskFull: "无法导出 {format}：磁盘已满。请腾出一些空间后重试。",
     },
 
     explorer: {
@@ -178,6 +189,14 @@ const zhCN: Dict = {
         revealInFolder: "在文件夹中显示",
         openNotes: "打开笔记",
         openFromDevice: "从设备打开…",
+        trashTitle: "移到回收站",
+        trashAskFile: "将“{name}”移到 .trash 文件夹？你可以在文件面板中撤销。",
+        trashAskFolder: "将文件夹“{name}”及其中的所有内容移到 .trash 文件夹？你可以在文件面板中撤销。",
+        trashed: "已删除“{name}”",
+        undoTrash: "撤销",
+        undoTrashDismiss: "关闭提示",
+        untrashed: "已恢复“{name}”",
+        nameTaken: "这里已经有名为“{name}”的项目。请换一个名称。",
     },
 
     toc: {
@@ -789,6 +808,7 @@ const zhCN: Dict = {
         saveCopy: "另存为副本…",
         loadFromDisk: "从磁盘加载",
         keepMine: "保留我的版本",
+        bothKept: "不会丢失任何内容：未选择的版本会保留在文件历史中。",
     },
 
     moreMenu: {
@@ -911,6 +931,44 @@ const zhCN: Dict = {
         fullscreenDialogAria: "图表全屏视图",
         closeFullscreenAria: "关闭全屏图表",
         viewportAria: "图表 — 按 + 或 - 缩放，按 0 重置",
+    },
+
+    // Why a file could not be opened or saved, and what to do next. ERR-01.
+    fileError: {
+        openMissing: "找不到“{name}”。它可能已被移动、重命名或删除，或者所在的驱动器未连接。",
+        openDenied: "你没有打开“{name}”的权限。请将它复制到你自己的文件夹，再打开副本。",
+        openInUse: "其他程序正在使用“{name}”。请在那里关闭它，然后重试。",
+        openUnreachable: "目前无法访问“{name}”。请检查其驱动器或网络文件夹是否已连接。",
+        openTooLarge: "“{name}”太大，无法打开。Paperling 支持最大 50 MB 的文件。",
+        openNotText: "“{name}”不是文本文件，Paperling 无法显示。请用创建它的程序打开。",
+        openFailed: "无法打开“{name}”：{message}",
+        saveMissing: "无法保存“{name}”：它所在的文件夹已被移动或删除，或者驱动器未连接。请使用“另存为”将文字保存到其他位置。",
+        saveDenied: "无法保存“{name}”：它受保护，或正在其他程序中打开。请在那里关闭它，或使用“另存为”在其他位置保存副本。",
+        saveReadOnly: "“{name}”是只读文件，未能保存。请使用“另存为”将修改保存到副本。",
+        saveDiskFull: "无法保存“{name}”：磁盘已满。请腾出一些空间后再保存。",
+        saveTooLarge: "“{name}”超过 50 MB 上限，未能保存。请将它拆分成较小的笔记。",
+        saveFailed: "无法保存“{name}”：{message}",
+    },
+
+    // Why an AI request failed, and what to do next. AI-16.
+    aiError: {
+        notSetUp: "尚未设置 AI。请打开设置 → AI 并选择一个服务。",
+        badAddress: "AI 地址不是有效链接。它应以 https:// 或 http:// 开头。请在设置 → AI 中检查。",
+        noModel: "尚未选择 AI 模型。请在设置 → AI 中添加。",
+        key: "AI 服务不接受你的 API 密钥。请在设置 → AI 中重新粘贴。",
+        modelMissing: "AI 服务没有名为“{model}”的模型。请在设置 → AI 中检查模型名称。",
+        modelNotPulled: "Ollama 还没有“{model}”模型。请在终端运行“ollama pull {model}”，或在设置 → AI 中选择其他模型。",
+        notFound: "此地址没有 AI 服务 (404)。请在设置 → AI 中检查地址。",
+        limit: "你已达到 AI 服务的使用上限。请稍等一分钟后重试，或在该服务中查看你的套餐。",
+        down: "AI 服务出现问题 ({status})。请过几分钟再试。",
+        refused: "AI 服务无法处理该请求 ({status})。请在设置 → AI 中检查模型和地址。",
+        offline: "你已离线。请连接互联网后重试。",
+        unreachable: "无法连接到 {host}。请先检查网络连接，再检查设置 → AI 中的地址。",
+        localDown: "{name} 没有响应。请在这台电脑上启动它，然后重试。",
+        timeout: "AI 服务在 {seconds} 秒内没有响应。请重试，或在设置 → AI 中选择更快的模型。",
+        dropped: "回复完成前连接中断了。请重试。",
+        empty: "AI 返回了空回复。请重试，或在设置 → AI 中选择其他模型。",
+        openSettings: "打开设置",
     },
 };
 

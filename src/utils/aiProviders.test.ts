@@ -1,5 +1,19 @@
 import { describe, it, expect } from "vitest";
-import { AI_PROVIDERS, matchProvider } from "./aiProviders";
+import { AI_PROVIDERS, matchProvider, visibleProviders } from "./aiProviders";
+
+describe("visibleProviders (AI-17)", () => {
+    const ids = (endpoint: string, ua: string) => visibleProviders(endpoint, ua).map((p) => p.id);
+    const windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+    const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
+    const rapid = AI_PROVIDERS.find((p) => p.id === "rapidmlx")!.endpoint;
+
+    it("offers Rapid-MLX on a Mac, or where it is already set up", () => {
+        expect(ids("", mac)).toContain("rapidmlx");
+        expect(ids("", windows)).not.toContain("rapidmlx");
+        expect(ids(rapid, windows)).toContain("rapidmlx");
+        expect(ids("", windows)).toHaveLength(AI_PROVIDERS.length - 1);
+    });
+});
 
 describe("matchProvider", () => {
     it("matches every preset by its own endpoint", () => {

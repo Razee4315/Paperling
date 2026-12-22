@@ -29,9 +29,11 @@ export interface BufferBackup {
 const KEY = "paperling.buffer-backup.v1";
 /** Cap on stored buffers — enough for heavy tab users, small on disk. */
 const MAX_BUFFERS = 20;
-/** Per-buffer cap (~1MB of text). Larger buffers are skipped, not truncated:
- *  half a document restored as if whole is worse than not restored. */
-const MAX_BUFFER_CHARS = 1_000_000;
+/** Per-buffer cap. Larger buffers are skipped, not truncated: half a document
+ *  restored as if whole is worse than not restored. It equals the total budget
+ *  below, which already gives smaller notes priority: at 1M, a single long
+ *  manuscript was never backed up at all although there was room. HOT-09. */
+const MAX_BUFFER_CHARS = 3_000_000;
 /** Global budget across all backed-up tabs so multiple large drafts don't fill localStorage quota. */
 const MAX_TOTAL_BACKUP_CHARS = 3_000_000;
 

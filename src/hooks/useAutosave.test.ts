@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest";
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useAutosave, type UseAutosaveOptions } from "./useAutosave";
@@ -36,7 +36,7 @@ describe("useAutosave", () => {
 
     expect(ask).not.toHaveBeenCalled();
     expect(onSaved).not.toHaveBeenCalled();
-    expect(onError).toHaveBeenCalledWith(expect.stringMatching(/^Not saved: "doc\.md".*Save it yourself/));
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/^Not saved: "doc\.md".*Save it yourself/) }), "C:/doc.md");
   });
 
   it("does not save when disabled", async () => {
@@ -121,12 +121,51 @@ describe("useAutosave", () => {
     });
     await vi.advanceTimersByTimeAsync(1600);
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledWith("Disk full");
+    expect(onError).toHaveBeenCalledWith("Disk full", "C:/doc.md");
 
     // A second failure shortly after stays silent (30s throttle window).
     rerender(base({ content: "b", onError }));
     await vi.advanceTimersByTimeAsync(1600);
     expect(onError).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("useAutosave after a failed write (SAVE-10)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    (invoke as Mock).mockReset();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("tries again by itself until the file can be written, and says so once", async () => {
+    (invoke as Mock).mockRejectedValueOnce("busy").mockRejectedValueOnce("busy").mockResolvedValue(42);
+    const onSaved = vi.fn();
+    const onError = vi.fn();
+    renderHook((p: UseAutosaveOptions) => useAutosave(p), { initialProps: base({ onSaved, onError }) });
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onSaved).not.toHaveBeenCalled();
+    for (let i = 0; i < 30; i++) await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(onSaved).toHaveBeenCalledWith(42, "new", "C:/doc.md");
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports another file's failure right away", async () => {
+    (invoke as Mock).mockRejectedValue("busy");
+    const onError = vi.fn();
+    const { rerender } = renderHook((p: UseAutosaveOptions) => useAutosave(p), { initialProps: base({ onError }) });
+    await vi.advanceTimersByTimeAsync(1600);
+    rerender(base({ onError, filePath: "C:/other.md" }));
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(onError.mock.calls.map((call) => call[1])).toEqual(["C:/doc.md", "C:/other.md"]);
+  });
+
+  it("does not repeat what only the user can settle", async () => {
+    (invoke as Mock).mockRejectedValue("needs an answer");
+    renderHook((p: UseAutosaveOptions) => useAutosave(p), { initialProps: base({ canRetry: () => false }) });
+    for (let i = 0; i < 30; i++) await act(() => vi.advanceTimersByTimeAsync(4000));
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 });
 

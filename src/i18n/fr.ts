@@ -52,6 +52,12 @@ const fr: Dict = {
         errorBody: "Paperling a rencontré une erreur inattendue. Vos données de fichier devraient être préservées.",
         tryAgain: "Réessayer",
         welcomeTour: "Visite guidée",
+        updateRestart: "Paperling redémarre pour terminer la mise à jour",
+        saveThemUpdate: "Ces fichiers contiennent des modifications non enregistrées. Voulez-vous les enregistrer avant la mise à jour ?",
+        updatePortable: "Cette copie portable ne peut pas se mettre à jour toute seule. Téléchargez la nouvelle version et remplacez celle-ci. Vos notes et vos réglages sont conservés.",
+        updateScoop: "Installé avec Scoop ? Exécutez plutôt :",
+        openDownloadPage: "Ouvrir la page de téléchargement",
+        updateFailedNext: "Paperling fonctionne toujours comme avant. Réessayez ou téléchargez vous-même la nouvelle version.",
     },
 
     tableToolbar: {
@@ -136,6 +142,11 @@ const fr: Dict = {
         versionRestored: "Version restaurée. Enregistrez pour la conserver ou annulez pour revenir",
         imageImported: "Image ajoutée dans ./images/",
         imageDropSaveFirst: "Enregistrez d’abord cette note avant d’y déposer des images",
+        autosaveRetry: "{message} Votre texte est toujours là et Paperling continue d’essayer.",
+        tabUnreachable: "Impossible de rouvrir « {name} ». Le fichier a peut-être été déplacé ou supprimé, ou son disque n’est pas connecté.",
+        tabsUnreachable: "Impossible de rouvrir {count} notes : {names}. Elles ont peut-être été déplacées ou supprimées, ou leur disque n’est pas connecté.",
+        exportBlocked: "Impossible d’écrire le fichier {format}. S’il est ouvert dans un autre programme, fermez-le puis exportez à nouveau, ou choisissez un autre nom ou dossier.",
+        exportDiskFull: "Échec de l’export {format} : le disque est plein. Libérez de l’espace, puis réessayez.",
     },
 
     explorer: {
@@ -166,6 +177,14 @@ const fr: Dict = {
         revealInFolder: "Afficher dans le dossier",
         openNotes: "Ouvrir les notes",
         openFromDevice: "Ouvrir depuis l’appareil…",
+        trashTitle: "Mettre à la corbeille",
+        trashAskFile: "Déplacer « {name} » dans le dossier .trash ? Vous pourrez annuler dans le panneau des fichiers.",
+        trashAskFolder: "Déplacer le dossier « {name} » et tout son contenu dans le dossier .trash ? Vous pourrez annuler dans le panneau des fichiers.",
+        trashed: "« {name} » supprimé",
+        undoTrash: "Annuler",
+        undoTrashDismiss: "Masquer",
+        untrashed: "« {name} » restauré",
+        nameTaken: "Il y a déjà un élément nommé « {name} » ici. Essayez un autre nom.",
     },
 
     toc: {
@@ -782,6 +801,7 @@ const fr: Dict = {
         saveCopy: "Enregistrer une copie…",
         loadFromDisk: "Charger depuis le disque",
         keepMine: "Garder ma version",
+        bothKept: "Rien n’est perdu : la version que vous n’avez pas choisie reste dans l’historique du fichier.",
     },
 
     moreMenu: {
@@ -904,6 +924,44 @@ const fr: Dict = {
         fullscreenDialogAria: "Vue plein écran du diagramme",
         closeFullscreenAria: "Fermer le plein écran",
         viewportAria: "Diagramme — appuyez sur + ou - pour zoomer, 0 pour réinitialiser",
+    },
+
+    // Why a file could not be opened or saved, and what to do next. ERR-01.
+    fileError: {
+        openMissing: "« {name} » est introuvable. Le fichier a peut-être été déplacé, renommé ou supprimé, ou son disque n’est pas connecté.",
+        openDenied: "Vous n’avez pas l’autorisation d’ouvrir « {name} ». Copiez-le dans un de vos dossiers, puis ouvrez la copie.",
+        openInUse: "Un autre programme utilise « {name} ». Fermez-le dans ce programme, puis réessayez.",
+        openUnreachable: "« {name} » est inaccessible pour le moment. Vérifiez que son disque ou son dossier réseau est connecté.",
+        openTooLarge: "« {name} » est trop volumineux. Paperling ouvre des fichiers jusqu’à 50 Mo.",
+        openNotText: "« {name} » n’est pas un fichier texte, Paperling ne peut donc pas l’afficher. Ouvrez-le avec le programme qui l’a créé.",
+        openFailed: "Impossible d’ouvrir « {name} » : {message}",
+        saveMissing: "Impossible d’enregistrer « {name} » : son dossier a été déplacé ou supprimé, ou le disque n’est pas connecté. Utilisez Enregistrer sous pour garder votre texte ailleurs.",
+        saveDenied: "Impossible d’enregistrer « {name} » : il est protégé ou ouvert dans un autre programme. Fermez-le, ou utilisez Enregistrer sous pour en garder une copie ailleurs.",
+        saveReadOnly: "« {name} » est en lecture seule et n’a pas été enregistré. Utilisez Enregistrer sous pour garder vos modifications dans une copie.",
+        saveDiskFull: "Impossible d’enregistrer « {name} » : le disque est plein. Libérez de l’espace, puis enregistrez à nouveau.",
+        saveTooLarge: "« {name} » dépasse la limite de 50 Mo et n’a pas été enregistré. Divisez-le en notes plus petites.",
+        saveFailed: "Impossible d’enregistrer « {name} » : {message}",
+    },
+
+    // Why an AI request failed, and what to do next. AI-16.
+    aiError: {
+        notSetUp: "L’IA n’est pas encore configurée. Ouvrez Paramètres → IA et choisissez un service.",
+        badAddress: "L’adresse de l’IA n’est pas un lien valide. Elle doit commencer par https:// ou http://. Vérifiez-la dans Paramètres → IA.",
+        noModel: "Aucun modèle d’IA n’est choisi. Ajoutez-en un dans Paramètres → IA.",
+        key: "Le service d’IA n’a pas accepté votre clé API. Collez-la à nouveau dans Paramètres → IA.",
+        modelMissing: "Le service d’IA ne propose pas le modèle « {model} ». Vérifiez le nom du modèle dans Paramètres → IA.",
+        modelNotPulled: "Ollama n’a pas encore le modèle « {model} ». Exécutez « ollama pull {model} » dans un terminal, ou choisissez un autre modèle dans Paramètres → IA.",
+        notFound: "Aucun service d’IA à cette adresse (404). Vérifiez l’adresse dans Paramètres → IA.",
+        limit: "Vous avez atteint une limite du service d’IA. Patientez une minute puis réessayez, ou vérifiez votre forfait sur son site.",
+        down: "Le service d’IA rencontre un problème ({status}). Réessayez dans quelques minutes.",
+        refused: "Le service d’IA n’a pas pu traiter la demande ({status}). Vérifiez le modèle et l’adresse dans Paramètres → IA.",
+        offline: "Vous êtes hors ligne. Connectez-vous à Internet, puis réessayez.",
+        unreachable: "Impossible de joindre {host}. Vérifiez votre connexion Internet, puis l’adresse dans Paramètres → IA.",
+        localDown: "{name} ne répond pas. Démarrez-le sur cet ordinateur, puis réessayez.",
+        timeout: "Le service d’IA n’a pas répondu en {seconds} secondes. Réessayez ou choisissez un modèle plus rapide dans Paramètres → IA.",
+        dropped: "La connexion a été coupée avant la fin de la réponse. Réessayez.",
+        empty: "L’IA a renvoyé une réponse vide. Réessayez ou choisissez un autre modèle dans Paramètres → IA.",
+        openSettings: "Ouvrir les paramètres",
     },
 };
 

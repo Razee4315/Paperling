@@ -34,7 +34,7 @@ import { IS_MOBILE, isTauri } from "./utils/platform";
 import { isDocumentPath, isHtmlPath, isUnsafeRelativePath } from "./utils/documentPaths";
 import { EDITOR_COMMAND_EVENT, type FoldCommandId, type TextCommandId } from "./utils/textCommands";
 import { writeRichClipboard } from "./utils/richClipboard";
-import { fileHistory } from "./utils/fileHistory";
+import { fileHistory, MAX_SNAPSHOT_CHARS } from "./utils/fileHistory";
 import { useCustomCss } from "./hooks/useCustomCss";
 import { getWorkspaceDirectory, setWorkspaceDirectory } from "./utils/persistence";
 import { isTextDirection, type TextDirection } from "./utils/textDirection";
@@ -108,6 +108,7 @@ const UpdateDialog = lazy(() =>
 import { getRecentFiles } from "./utils/persistence";
 import {
   getAIConfig,
+  getFileHistory,
   getAIEnabled,
   getAIPanelWidth,
   initAIKey,
@@ -159,6 +160,7 @@ import { resolveRelativePath } from "./utils/resolveRelativePath";
 import { dirOf, joinPath, lastUsedDirectory, suggestFileName } from "./utils/saveName";
 import { extractHeadings } from "./utils/outline";
 import { errMessage } from "./utils/errors";
+import { describeFileError } from "./utils/fileErrors";
 import { revealMainWindow, desktopWindow } from "./utils/appWindow";
 import { TabBar, type TabBarItem } from "./components/TabBar";
 import { TabContextMenu } from "./components/TabContextMenu";
@@ -271,7 +273,7 @@ function AppContent() {
   }, [mode, hasMountedCode, hasMountedPreview]);
   // Deferred update check (PERF-BOOT): only download UpdateDialog + react-markdown
   // if a signed update is actually available after the 4s startup delay.
-  const [pendingUpdate, setPendingUpdate] = useState<Update | null>(null);
+  const [pendingUpdate, setPendingUpdate] = useState<{ update: Update; portable: boolean } | null>(null);
   const dismissPendingUpdate = useCallback(() => setPendingUpdate(null), []);
   useEffect(() => {
     if (IS_MOBILE) return;
@@ -284,7 +286,12 @@ function AppContent() {
           const upd = await check();
           if (cancelled || !upd) return;
           if (getSkippedUpdateVersion() === upd.version) return;
-          setPendingUpdate(upd);
+          // Installers stamp their kind into the program; the portable zip and
+          // Scoop copies have none. Their "update" was the normal installer,
+          // which left the old copy as it was and added a second one. UPD-04.
+          const { getBundleType } = await import("@tauri-apps/api/app");
+          const portable = (await getBundleType().catch(() => undefined)) === null;
+          if (!cancelled) setPendingUpdate({ update: upd, portable });
         } catch {
           /* offline / dev build without updater config — stay silent */
         }
@@ -506,6 +513,7 @@ function AppContent() {
     handleConflictKeepMine,
     handleConflictLoadFromDisk,
     collectDirtyTabs,
+    backUpUnsaved,
     checkTabDiskChanged,
     markTabSaved,
     isAutosaveParked,
@@ -919,12 +927,13 @@ function AppContent() {
     desktopWindow()?.destroy().catch(() => {/* browser dev mode */});
   }, []);
 
-  // Save EVERY dirty tab, then close. An untitled tab prompts for a location;
-  // cancelling that (or any failed save) aborts the close so nothing is lost. TABS-04.
+  // Save EVERY dirty tab; resolves false when some text is still unsaved, so the
+  // caller must not close. An untitled tab prompts for a location; cancelling
+  // that (or any failed save) stops here so nothing is lost. TABS-04.
   // A tab parked by the external-change guard is refused outright: its file
   // changed on disk under unsaved edits, so auto-saving it would overwrite the
   // external version and closing would silently discard the buffer. EXT-03.
-  const handleSaveAndCloseWindow = useCallback(async () => {
+  const saveAllDirtyTabs = useCallback(async (): Promise<boolean> => {
     const dirtyTabs = collectDirtyTabs();
     // The active tab's own conflict dialog counts too: saving it would
     // overwrite the external version the dialog is asking about. CLOSE-02.
@@ -936,12 +945,12 @@ function AppContent() {
         t("toast.conflictBeforeClose", { name: parked.fileName }),
         "error",
       );
-      return;
+      return false;
     }
     for (const dirty of dirtyTabs) {
       if (dirty.filePath && (await checkTabDiskChanged(dirty.id)) !== null) {
         showToast(t("toast.conflictBeforeClose", { name: dirty.fileName }), "error");
-        return;
+        return false;
       }
     }
     setShowUnsavedBeforeClose(false);
@@ -954,12 +963,12 @@ function AppContent() {
       if (path) {
         if (promptedSaveAs && (await checkTabDiskChanged(dirty.id)) !== null) {
           showToast(t("toast.conflictBeforeClose", { name: dirty.fileName }), "error");
-          return;
+          return false;
         }
       } else {
         promptedSaveAs = true;
         const selected = await promptForSavePath(suggestFileName(dirty.content, dirty.fileName), lastUsedDirectory(getRecentFiles()));
-        if (!selected) return; // cancelled a save-as → keep the app open
+        if (!selected) return false; // cancelled a save-as → keep the app open
         path = selected;
       }
       const dlName = parseDownloadsSentinel(path);
@@ -973,7 +982,7 @@ function AppContent() {
         );
         if (!cachePath.ok || !cachePath.path) {
           showToast(cachePath.error || t("toast.couldNotSaveNameToDownloads", { name: chosenName }), "error");
-          return;
+          return false;
         }
         path = cachePath.path;
         viaDownloads = true;
@@ -982,11 +991,15 @@ function AppContent() {
         const mtime = await saveTextFile(path, dirty.content, { skipExternalSync: viaDownloads });
         markTabSaved(dirty.id, path, dirty.content, mtime);
       } catch (err) {
-        const msg = errMessage(err);
-        showToast(msg || t("toast.failedToSaveName", { name: dirty.fileName }), "error");
-        return; // don't close on a failed save — the user would lose the buffer
+        showToast(describeFileError(err, path, "save"), "error");
+        return false; // don't close on a failed save — the user would lose the buffer
       }
     }
+    return true;
+  }, [checkTabDiskChanged, collectDirtyTabs, conflictPrompt, filePath, isAutosaveParked, markTabSaved, promptForSavePath, showToast]);
+
+  const handleSaveAndCloseWindow = useCallback(async () => {
+    if (!(await saveAllDirtyTabs())) return;
     // The dialog is gone while the files are written, so a slow disk or a
     // Save As prompt leaves time to type. Closing now would drop that text and
     // its crash backup with it; ask again instead. CLOSE-03.
@@ -995,7 +1008,31 @@ function AppContent() {
       return;
     }
     forceCloseWindow();
-  }, [checkTabDiskChanged, collectDirtyTabs, conflictPrompt, filePath, forceCloseWindow, isAutosaveParked, markTabSaved, promptForSavePath, showToast]);
+  }, [collectDirtyTabs, forceCloseWindow, saveAllDirtyTabs]);
+
+  // Installing an update ends the app without a close request (on Windows the
+  // updater calls process::exit), so the dialog above never appeared and the
+  // unsaved text went with it. The update dialog asks here first, and once more
+  // when the download is done. Discarded text is remembered by what it was:
+  // anything typed since then is asked about again. UPD-05.
+  const [updatePrompt, setUpdatePrompt] = useState<{ answer: (choice: "save" | "discard" | "cancel") => void } | null>(null);
+  const discardedForUpdateRef = useRef("");
+  const readyForUpdate = useCallback(async (): Promise<boolean> => {
+    const fingerprint = () => JSON.stringify(collectDirtyTabs().map((tab) => [tab.id, tab.content]));
+    while (collectDirtyTabs().length > 0 && fingerprint() !== discardedForUpdateRef.current) {
+      const choice = await new Promise<"save" | "discard" | "cancel">((answer) => setUpdatePrompt({ answer }));
+      setUpdatePrompt(null);
+      if (choice === "discard") discardedForUpdateRef.current = fingerprint();
+      else if (choice === "cancel" || !(await saveAllDirtyTabs())) return false;
+    }
+    return true;
+  }, [collectDirtyTabs, saveAllDirtyTabs]);
+  // Same rule as closing: what the user threw away must not come back after the
+  // restart. When the update then fails, the app lives on and so do the backups.
+  const handleUpdateInstalling = useCallback((installing: boolean) => {
+    if (installing) clearBufferBackups();
+    else backUpUnsaved();
+  }, [backUpUnsaved]);
 
   // "Save a copy" from the disk-conflict dialog: write the current buffer to a
   // NEW file the user picks, leaving the conflicted file and the pending choice
@@ -1019,7 +1056,7 @@ function AppContent() {
       await saveTextFile(selected, text);
       showToast(t("toast.copySavedConflict"), "success");
     } catch (err) {
-      showToast(errMessage(err) || t("toast.couldNotSaveCopy"), "error");
+      showToast(describeFileError(err, selected, "save"), "error");
     }
   }, [fileName, filePath, promptForSavePath, showToast]);
 
@@ -1075,7 +1112,10 @@ function AppContent() {
         showToast(t("toast.imageImported"), "success");
       }
       else showToast(t("toast.dropHintOpenable"), "info");
-    } catch (error) { showToast(errMessage(error) || t("toast.dropFailed"), "error"); }
+    } catch (error) {
+      // An image has its own limits and messages.
+      showToast(IMAGE_DROP_RE.test(path) ? errMessage(error) || t("toast.dropFailed") : describeFileError(error, path, "open"), "error");
+    }
   }, [filePath, loadFile, openWorkspace, setContent, showToast]);
 
   const handleDroppedPathRef = useRef(handleDroppedPath);
@@ -1118,8 +1158,7 @@ function AppContent() {
       await saveTextFile(path, "");
       await loadFile(path);
     } catch (err) {
-      const msg = errMessage(err);
-      showToast(msg || t("toast.couldNotCreateNote"), "error");
+      showToast(describeFileError(err, path, "save"), "error");
     }
   }, [loadFile, showToast]);
 
@@ -1296,9 +1335,9 @@ function AppContent() {
     // Wait for the file to actually load before jumping, instead of racing a
     // fixed timeout that a large document could lose (landing at the top). SEARCH-01.
     recordNav();
-    if (path !== filePath) {
-      await loadFile(path);
-    }
+    // A file that is gone or locked leaves the current note on screen; going to
+    // the line then moved the caret in that note. SEARCH-02.
+    if (!samePath(path, filePath) && !(await loadFile(path))) return;
     requestAnimationFrame(() =>
       window.dispatchEvent(new CustomEvent("paperling:goto-line", { detail: { line } }))
     );
@@ -1317,8 +1356,7 @@ function AppContent() {
       return;
     }
     const wasOpen = getOpenBuffer(entry.path) != null;
-    await loadFile(entry.path);
-    if (!wasOpen) gotoLine();
+    if ((await loadFile(entry.path)) && !wasOpen) gotoLine();
   }, [getOpenBuffer, loadFile]);
   const handleNavBack = useCallback(() => {
     const step = navigateBack(navHistoryRef.current!, navPositionRef.current);
@@ -1351,8 +1389,9 @@ function AppContent() {
     setMode(next);
   }, []);
   const handleExplorerPathChanged = useCallback((oldPath: string, newPath: string | null) => {
-    const affected = retargetPaths(oldPath, newPath);
-    if (newPath === null && affected > 0) {
+    // Only when there is such text: a clean tab just closes, and the message
+    // about unsaved text sent people looking for something that wasn't there.
+    if (retargetPaths(oldPath, newPath) > 0) {
       showToast(t("toast.openTabDeleted"), "info");
     }
   }, [retargetPaths, showToast, t]);
@@ -1408,22 +1447,26 @@ function AppContent() {
     return () => window.removeEventListener("paperling:replay-tour", h);
   }, [hasFile, handleNewFile]);
 
-  // Runtime file-open forwards. Cold-start CLI files are handled by the pull
-  // in the boot effect above; this event now arrives only from the
-  // single-instance plugin, when the user double-clicks another .md while
-  // Paperling is already running and the second launch hands us its path.
+  // Files the OS opens after the first one: a double-click while Paperling runs,
+  // or the rest of several files opened together. The backend queues the paths
+  // and the event only says "look again", so a file that arrives before this
+  // listener exists waits in the queue. Selecting three notes and pressing Enter
+  // with the app closed used to open one of them. BOOT-07.
   useEffect(() => {
     let mounted = true;
     let unlisten: (() => void) | undefined;
 
-    listen<string>("file-open-from-cli", async (event) => {
-      const filePath = event.payload;
-      if (filePath) {
-        await loadFile(filePath);
+    const openWaiting = async () => {
+      for (;;) {
+        const path = await invoke<string | null>("get_cli_file").catch(() => null);
+        if (!path) return;
+        await loadFile(path);
       }
-    }).then((fn) => {
+    };
+    listen("file-open-from-cli", () => void openWaiting()).then((fn) => {
       if (mounted) {
         unlisten = fn;
+        void openWaiting();
       } else {
         fn();
       }
@@ -1662,7 +1705,7 @@ function AppContent() {
     [showToast]
   );
   const handleExportError = useCallback(
-    (fmt: string) => showToast(t("toast.exportFailed", { format: fmt }), "error"),
+    (message: string) => showToast(message, "error"),
     [showToast]
   );
 
@@ -2523,7 +2566,14 @@ function AppContent() {
           if the lightweight 4s startup check above finds a real update (PERF-BOOT). */}
       {!IS_MOBILE && pendingUpdate && (
         <Suspense fallback={null}>
-          <UpdateDialog initialUpdate={pendingUpdate} onDismiss={dismissPendingUpdate} />
+          <UpdateDialog
+            initialUpdate={pendingUpdate.update}
+            portable={pendingUpdate.portable}
+            hidden={updatePrompt !== null}
+            onDismiss={dismissPendingUpdate}
+            readyToInstall={readyForUpdate}
+            onInstalling={handleUpdateInstalling}
+          />
         </Suspense>
       )}
 
@@ -2847,6 +2897,18 @@ function AppContent() {
           />
         </Suspense>
       )}
+      {updatePrompt && (
+        <Suspense fallback={null}>
+          <UnsavedChangesDialog
+            isOpen
+            beforeUpdate
+            onClose={() => updatePrompt.answer("cancel")}
+            onDiscard={() => updatePrompt.answer("discard")}
+            onSave={() => updatePrompt.answer("save")}
+            dirtyNames={tabBarItems.filter((t) => t.dirty).map((t) => t.name)}
+          />
+        </Suspense>
+      )}
 
       {/* Save/Discard/Cancel when closing a single dirty tab (Ctrl+W, the tab's
           × or middle-click). TABS-05. */}
@@ -2872,6 +2934,7 @@ function AppContent() {
           <ConflictDialog
             isOpen={!!conflictPrompt}
             fileName={conflictPrompt.fileName}
+            otherVersionKept={getFileHistory() && content.length <= MAX_SNAPSHOT_CHARS}
             onKeepMine={handleConflictKeepMine}
             onLoadFromDisk={handleConflictLoadFromDisk}
             onSaveCopy={handleConflictSaveCopy}

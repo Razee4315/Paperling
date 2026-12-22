@@ -63,7 +63,8 @@ function BacklinksPanelImpl({
         } catch (err) {
             if (id !== requestRef.current) return;
             setResults([]);
-            setError(String(err));
+            console.error("Failed to find backlinks:", err);
+            setError(t("explorer.loadFailed"));
         } finally {
             if (id === requestRef.current) setIsLoading(false);
         }

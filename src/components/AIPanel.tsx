@@ -21,6 +21,8 @@ import {
     type ChatSession,
 } from "../utils/chatSessions";
 import { PanelResizeHandle } from "./PanelResizeHandle";
+import { AISetupError } from "../utils/aiErrors";
+import { t } from "../i18n";
 import { IS_MOBILE } from "../utils/platform";
 import mascotWizard from "../assets/mascot/mascot-wizard.png";
 
@@ -196,6 +198,9 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
     const [mode, setMode] = useState<"ask" | "agent">("ask");
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // The last error that is fixed in Settings → AI; while it is the one shown,
+    // it comes with a button that goes there. AI-16.
+    const [setupError, setSetupError] = useState<string | null>(null);
     const abortRef = useRef<AbortController | null>(null);
     const replacementTranscriptRef = useRef<UIMessage[] | null>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -277,7 +282,7 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
     const send = useCallback(async (retry?: { text: string; history: UIMessage[] }) => {
         const text = (retry?.text ?? input).trim();
         if (!text || busy || abortRef.current) return;
-        if (!configured) { setError("Configure an AI endpoint in Settings → AI first."); return; }
+        if (!configured) { setError(t("aiError.notSetUp")); return; }
         setError(null);
         // The textarea is uncontrolled (see below) — clear the DOM value directly
         // and keep the state mirror in sync for the send button / auto-grow.
@@ -390,7 +395,7 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                 return;
             }
             flushPendingTokens();
-            if (!full.trim()) throw new Error("AI returned an empty response. Try again or check the endpoint.");
+            if (!full.trim()) throw new AISetupError(t("aiError.empty"));
             // Agent mode: if the reply was edit blocks, apply them and hand the
             // proposed document to the editor for review (replacing the raw blocks
             // that briefly streamed into the bubble with a clean summary).
@@ -425,7 +430,10 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                 pendingDelta = "";
                 return;
             }
-            if ((e as Error).name !== "AbortError") setError((e as Error).message);
+            if ((e as Error).name !== "AbortError") {
+                setError((e as Error).message);
+                if (e instanceof AISetupError) setSetupError(e.message);
+            }
             if (replacingTranscript) {
                 pendingDelta = "";
                 restoreTranscript();
@@ -764,7 +772,17 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                     ))
                 )}
                 {error && (
-                    <div className="px-3 py-2 text-xs text-[var(--danger)] bg-[var(--danger)]/10 rounded-[var(--radius-sm)] whitespace-pre-wrap">{error}</div>
+                    <div className="px-3 py-2 text-xs text-[var(--danger)] bg-[var(--danger)]/10 rounded-[var(--radius-sm)] whitespace-pre-wrap">
+                        {error}
+                        {error === setupError && (
+                            <button
+                                onClick={() => window.dispatchEvent(new CustomEvent("paperling:open-settings"))}
+                                className="block mt-1.5 underline text-[var(--text-primary)]"
+                            >
+                                {t("aiError.openSettings")}
+                            </button>
+                        )}
+                    </div>
                 )}
                 {replyReview && <button className="text-xs underline text-[var(--text-primary)]" onClick={() => {
                     if (readNote() !== replyReview.note || contextRef.current.docKey !== replyReview.docKey) {

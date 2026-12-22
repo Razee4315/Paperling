@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { runAIAction, type AIAction, type AIConfig } from "../utils/aiAssist";
 import { attachFocusTrap } from "../utils/focusTrap";
+import { AISetupError } from "../utils/aiErrors";
 import { useI18n, type TKey } from "../i18n";
 
 interface AIBubbleProps {
@@ -40,7 +41,7 @@ export function AIBubble({ anchor, selectedText, config, onReplace, onInsert, on
     const { t } = useI18n();
     const [busy, setBusy] = useState<AIAction | null>(null);
     const [result, setResult] = useState<string | null>(null);
-    const [error, setError] = useState<string | null>(null);
+    const [error, setError] = useState<{ message: string; setup: boolean } | null>(null);
     const [targetLang, setTargetLang] = useState<string>("English");
     const abortRef = useRef<AbortController | null>(null);
     const bubbleRef = useRef<HTMLDivElement>(null);
@@ -149,7 +150,7 @@ export function AIBubble({ anchor, selectedText, config, onReplace, onInsert, on
             if (!ctrl.signal.aborted) setResult(out);
         } catch (e) {
             if ((e as Error).name === "AbortError") return;
-            setError((e as Error).message);
+            setError({ message: (e as Error).message, setup: e instanceof AISetupError });
         } finally {
             if (abortRef.current === ctrl) { setBusy(null); abortRef.current = null; }
         }
@@ -215,8 +216,16 @@ export function AIBubble({ anchor, selectedText, config, onReplace, onInsert, on
 
             {busy && <button onClick={() => abortRef.current?.abort()} aria-label={t("aiBubble.stop")} className="px-3 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">{t("aiBubble.stop")}</button>}
             {error && (
-                <div className="px-3 py-2 text-xs text-[var(--danger)] bg-[var(--danger)]/10">
-                    {error}
+                <div className="px-3 py-2 max-w-[440px] text-xs text-[var(--danger)] bg-[var(--danger)]/10 whitespace-pre-wrap">
+                    {error.message}
+                    {error.setup && (
+                        <button
+                            onClick={() => window.dispatchEvent(new CustomEvent("paperling:open-settings"))}
+                            className="block mt-1.5 underline text-[var(--text-primary)]"
+                        >
+                            {t("aiError.openSettings")}
+                        </button>
+                    )}
                 </div>
             )}
 

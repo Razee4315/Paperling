@@ -5,6 +5,7 @@ import { useSidePanel } from "../hooks/useSidePanel";
 import { IS_MOBILE } from "../utils/platform";
 import { openSystemFilePicker } from "../utils/nativePicker";
 import { errMessage } from "../utils/errors";
+import { describeFileError } from "../utils/fileErrors";
 import { readTextFile, saveTextFile } from "../utils/fileIO";
 import { TabContextMenu } from "./TabContextMenu";
 import { samePath } from "../utils/tabsModel";
@@ -77,6 +78,11 @@ function FileExplorerImpl({
     // A filter belongs to the folder it was typed in.
     useEffect(() => setFilter(""), [currentViewDir]);
     useEffect(() => setExpandedDirs({}), [currentViewDir, isOpen]);
+    // The last thing deleted here, offered back until the next delete or a
+    // dismissal. A toast would be gone before the mistake is seen, and .trash is
+    // a hidden folder most people never find. It outlives a folder change:
+    // deleting the open note can move this list to the next note's folder. FILES-13.
+    const [trashed, setTrashed] = useState<{ name: string; from: string; to: string } | null>(null);
     const visibleFiles = useMemo(() => filterEntries(files, filter), [files, filter]);
     const filesRef = useRef(files);
     filesRef.current = files;
@@ -251,7 +257,7 @@ function FileExplorerImpl({
             await refreshViewAndExpanded(currentViewDir);
             onNotify?.(t("explorer.duplicated", { name: candidateName }), "success");
         } catch (err) {
-            onNotify?.(errMessage(err) || t("explorer.actionFailed"), "error");
+            onNotify?.(describeFileError(err, entry.path, "open"), "error");
         }
     };
 
@@ -316,27 +322,48 @@ function FileExplorerImpl({
             onPathChanged?.(entry.path, newPath);
             await refreshViewAndExpanded(currentViewDir);
         } catch (err) {
-            onNotify?.(errMessage(err) || t("explorer.actionFailed"), "error");
+            // The one refusal people meet all the time gets its own words; the
+            // others name a rule the typed name broke.
+            const taken = /"(.+)" already exists/.exec(errMessage(err));
+            onNotify?.(
+                taken ? t("explorer.nameTaken", { name: taken[1] })
+                    : errMessage(err).replace(/^Failed to write file: /, "").replace(/\s*\(os error \d+\)$/, "") || t("explorer.actionFailed"),
+                "error",
+            );
         }
     };
 
     const trashEntry = async (entry: FileEntry) => {
         if (!currentViewDir) return;
-        const what = entry.is_dir ? `the folder "${entry.name}" and everything in it` : `"${entry.name}"`;
+        const question = t(entry.is_dir ? "explorer.trashAskFolder" : "explorer.trashAskFile", { name: entry.name });
         const { ask } = await import("@tauri-apps/plugin-dialog");
-        const ok = await ask(`Move ${what} to the .trash folder? You can restore it from there.`, {
-            title: "Delete",
-            kind: "warning",
-        }).catch(() => window.confirm(`Move ${what} to the .trash folder?`));
+        const ok = await ask(question, { title: t("explorer.trashTitle"), kind: "warning" }).catch(() => window.confirm(question));
         if (!ok) return;
         try {
-            await invoke<string>("trash_path", { path: entry.path });
+            const to = await invoke<string>("trash_path", { path: entry.path });
             onPathChanged?.(entry.path, null);
-            onNotify?.(`Moved "${entry.name}" to .trash`, "success");
+            setTrashed({ name: entry.name, from: entry.path, to });
             await refreshViewAndExpanded(currentViewDir);
         } catch (err) {
-            onNotify?.(errMessage(err) || t("explorer.deleteFailed"), "error");
+            console.error("Failed to move to the trash:", err);
+            onNotify?.(t("explorer.deleteFailed"), "error");
         }
+    };
+
+    const undoTrash = async () => {
+        if (!trashed || !currentViewDir) return;
+        setTrashed(null);
+        try {
+            await invoke("restore_path", { trashed: trashed.to, original: trashed.from });
+            onNotify?.(t("explorer.untrashed", { name: trashed.name }), "success");
+        } catch (err) {
+            // Nothing is overwritten: a new file under the old name stays, and
+            // the deleted one is still in the trash.
+            const taken = /already exists/.test(errMessage(err));
+            onNotify?.(taken ? t("explorer.nameTaken", { name: trashed.name }) : t("explorer.actionFailed"), "error");
+            setTrashed(trashed);
+        }
+        await refreshViewAndExpanded(currentViewDir);
     };
 
     const handleEntryClick = (entry: FileEntry) => {
@@ -614,6 +641,24 @@ function FileExplorerImpl({
                     </ul>
                 )}
             </div>
+            {trashed && (
+                <div className="shrink-0 flex items-center gap-2 px-3 py-2 border-t border-[var(--border)] bg-[var(--bg-titlebar)] text-sm text-[var(--text-primary)]">
+                    <span role="status" className="flex-1 min-w-0 truncate" title={trashed.name}>{t("explorer.trashed", { name: trashed.name })}</span>
+                    <button
+                        onClick={() => void undoTrash()}
+                        className="btn-press shrink-0 px-2 py-1 rounded-[var(--radius-sm)] font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                    >
+                        {t("explorer.undoTrash")}
+                    </button>
+                    <button
+                        onClick={() => setTrashed(null)}
+                        aria-label={t("explorer.undoTrashDismiss")}
+                        className="btn-press shrink-0 w-6 h-6 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
+                    >
+                        <span className="material-symbols-outlined text-[16px]">close</span>
+                    </button>
+                </div>
+            )}
             {menu && (
                 <TabContextMenu
                     x={menu.x}

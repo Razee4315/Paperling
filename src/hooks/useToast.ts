@@ -18,6 +18,11 @@ const DURATION: Record<ToastType, number> = {
     error: 5000,
 };
 
+/** An error that says what to do next runs to two sentences, which nobody reads
+ *  in five seconds: about 60 ms a character, twelve seconds at most. ERR-01. */
+export const toastDuration = (message: string, type: ToastType): number =>
+    type === "error" ? Math.min(Math.max(DURATION.error, message.length * 60), 12_000) : DURATION[type];
+
 // Cap the stack so a burst of failures can't bury the UI; the oldest drops off.
 const MAX_TOASTS = 3;
 
@@ -30,7 +35,7 @@ export function useToast() {
     const showToast = useCallback((message: string, type: ToastType = "success") => {
         const id = nextId.current++;
         setToasts((prev) => {
-            const next = [...prev, { id, message, type, duration: DURATION[type] }];
+            const next = [...prev, { id, message, type, duration: toastDuration(message, type) }];
             return next.length > MAX_TOASTS ? next.slice(next.length - MAX_TOASTS) : next;
         });
     }, []);

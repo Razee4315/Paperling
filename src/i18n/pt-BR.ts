@@ -52,6 +52,12 @@ const ptBR: Dict = {
         errorBody: "O Paperling encontrou um erro inesperado. Seus dados de arquivo devem estar seguros.",
         tryAgain: "Tentar novamente",
         welcomeTour: "Tour de boas-vindas",
+        updateRestart: "O Paperling reinicia para concluir a atualização",
+        saveThemUpdate: "Estes arquivos têm alterações não salvas. Quer salvá-los antes de atualizar?",
+        updatePortable: "Esta é uma cópia portátil e não consegue se atualizar sozinha. Baixe a nova versão e coloque-a no lugar desta. Suas notas e configurações continuam.",
+        updateScoop: "Instalou pelo Scoop? Execute isto:",
+        openDownloadPage: "Abrir página de download",
+        updateFailedNext: "O Paperling continua funcionando como antes. Tente de novo ou baixe a nova versão você mesmo.",
     },
 
     tableToolbar: {
@@ -136,6 +142,11 @@ const ptBR: Dict = {
         versionRestored: "Versão restaurada. Salve para manter ou desfaça para voltar",
         imageImported: "Imagem adicionada em ./images/",
         imageDropSaveFirst: "Salve esta nota antes de soltar imagens nela",
+        autosaveRetry: "{message} Seu texto continua aqui e o Paperling vai tentar de novo.",
+        tabUnreachable: "Não foi possível reabrir \"{name}\". O arquivo pode ter sido movido ou excluído, ou a unidade não está conectada.",
+        tabsUnreachable: "Não foi possível reabrir {count} notas: {names}. Elas podem ter sido movidas ou excluídas, ou a unidade não está conectada.",
+        exportBlocked: "Não foi possível gravar o arquivo {format}. Se ele estiver aberto em outro programa, feche-o e exporte de novo, ou escolha outro nome ou pasta.",
+        exportDiskFull: "Não foi possível exportar {format}: o disco está cheio. Libere espaço e tente de novo.",
     },
 
     explorer: {
@@ -166,6 +177,14 @@ const ptBR: Dict = {
         revealInFolder: "Mostrar na pasta",
         openNotes: "Abrir notas",
         openFromDevice: "Abrir do dispositivo…",
+        trashTitle: "Mover para a lixeira",
+        trashAskFile: "Mover \"{name}\" para a pasta .trash? Você pode desfazer no painel de arquivos.",
+        trashAskFolder: "Mover a pasta \"{name}\" e tudo o que há nela para a pasta .trash? Você pode desfazer no painel de arquivos.",
+        trashed: "\"{name}\" excluído",
+        undoTrash: "Desfazer",
+        undoTrashDismiss: "Dispensar",
+        untrashed: "\"{name}\" restaurado",
+        nameTaken: "Já existe algo chamado \"{name}\" aqui. Tente outro nome.",
     },
 
     toc: {
@@ -782,6 +801,7 @@ const ptBR: Dict = {
         saveCopy: "Salvar uma cópia…",
         loadFromDisk: "Carregar do disco",
         keepMine: "Manter minha versão",
+        bothKept: "Nada se perde: a versão que você não escolher fica no histórico do arquivo.",
     },
 
     moreMenu: {
@@ -904,6 +924,44 @@ const ptBR: Dict = {
         fullscreenDialogAria: "Visualização em tela cheia do diagrama",
         closeFullscreenAria: "Fechar tela cheia",
         viewportAria: "Diagrama — pressione + ou - para zoom, 0 para redefinir",
+    },
+
+    // Why a file could not be opened or saved, and what to do next. ERR-01.
+    fileError: {
+        openMissing: "Não foi possível encontrar \"{name}\". O arquivo pode ter sido movido, renomeado ou excluído, ou a unidade não está conectada.",
+        openDenied: "Você não tem permissão para abrir \"{name}\". Copie o arquivo para uma pasta sua e abra a cópia.",
+        openInUse: "Outro programa está usando \"{name}\". Feche o arquivo nele e tente de novo.",
+        openUnreachable: "Não foi possível acessar \"{name}\" agora. Verifique se a unidade ou a pasta de rede está conectada.",
+        openTooLarge: "\"{name}\" é grande demais. O Paperling abre arquivos de até 50 MB.",
+        openNotText: "\"{name}\" não é um arquivo de texto, então o Paperling não consegue mostrá-lo. Abra com o programa que o criou.",
+        openFailed: "Não foi possível abrir \"{name}\": {message}",
+        saveMissing: "Não foi possível salvar \"{name}\": a pasta foi movida ou excluída, ou a unidade não está conectada. Use Salvar como para guardar seu texto em outro lugar.",
+        saveDenied: "Não foi possível salvar \"{name}\": ele está protegido ou aberto em outro programa. Feche-o lá ou use Salvar como para guardar uma cópia em outro lugar.",
+        saveReadOnly: "\"{name}\" é somente leitura e não foi salvo. Use Salvar como para guardar suas alterações em uma cópia.",
+        saveDiskFull: "Não foi possível salvar \"{name}\": o disco está cheio. Libere espaço e salve de novo.",
+        saveTooLarge: "\"{name}\" passa do limite de 50 MB e não foi salvo. Divida o texto em notas menores.",
+        saveFailed: "Não foi possível salvar \"{name}\": {message}",
+    },
+
+    // Why an AI request failed, and what to do next. AI-16.
+    aiError: {
+        notSetUp: "A IA ainda não está configurada. Abra Configurações → IA e escolha um serviço.",
+        badAddress: "O endereço da IA não é um link válido. Ele deve começar com https:// ou http://. Confira em Configurações → IA.",
+        noModel: "Nenhum modelo de IA foi escolhido. Adicione um em Configurações → IA.",
+        key: "O serviço de IA não aceitou sua chave de API. Cole-a de novo em Configurações → IA.",
+        modelMissing: "O serviço de IA não tem o modelo \"{model}\". Confira o nome do modelo em Configurações → IA.",
+        modelNotPulled: "O Ollama ainda não tem o modelo \"{model}\". Execute \"ollama pull {model}\" em um terminal ou escolha outro modelo em Configurações → IA.",
+        notFound: "Não há nenhum serviço de IA neste endereço (404). Confira o endereço em Configurações → IA.",
+        limit: "Você atingiu um limite no serviço de IA. Espere um minuto e tente de novo, ou confira seu plano lá.",
+        down: "O serviço de IA está com problemas ({status}). Tente de novo em alguns minutos.",
+        refused: "O serviço de IA não conseguiu atender ao pedido ({status}). Confira o modelo e o endereço em Configurações → IA.",
+        offline: "Você está offline. Conecte-se à internet e tente de novo.",
+        unreachable: "Não foi possível acessar {host}. Confira sua conexão com a internet e depois o endereço em Configurações → IA.",
+        localDown: "{name} não está respondendo. Inicie-o neste computador e tente de novo.",
+        timeout: "O serviço de IA não respondeu em {seconds} segundos. Tente de novo ou escolha um modelo mais rápido em Configurações → IA.",
+        dropped: "A conexão caiu antes de a resposta terminar. Tente de novo.",
+        empty: "A IA enviou uma resposta vazia. Tente de novo ou escolha outro modelo em Configurações → IA.",
+        openSettings: "Abrir configurações",
     },
 };
 

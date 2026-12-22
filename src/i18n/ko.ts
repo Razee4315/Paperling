@@ -52,6 +52,12 @@ const ko: Dict = {
         errorBody: "Paperling에서 예기치 않은 오류가 발생했습니다. 파일 데이터는 안전할 것입니다.",
         tryAgain: "다시 시도",
         welcomeTour: "환영 둘러보기",
+        updateRestart: "업데이트를 마치기 위해 Paperling이 다시 시작됩니다",
+        saveThemUpdate: "이 파일들에 저장되지 않은 변경 사항이 있습니다. 업데이트하기 전에 저장할까요?",
+        updatePortable: "휴대용 버전이라 스스로 업데이트할 수 없습니다. 새 버전을 다운로드해 이 파일과 바꿔 주세요. 노트와 설정은 그대로 유지됩니다.",
+        updateScoop: "Scoop으로 설치했다면 다음을 실행하세요:",
+        openDownloadPage: "다운로드 페이지 열기",
+        updateFailedNext: "Paperling은 이전처럼 계속 사용할 수 있습니다. 다시 시도하거나 새 버전을 직접 다운로드하세요.",
     },
 
     tableToolbar: {
@@ -133,6 +139,11 @@ const ko: Dict = {
         versionRestored: "버전이 복원되었습니다. 유지하려면 저장하고 되돌리려면 실행 취소하세요",
         imageImported: "이미지를 ./images/에 추가했습니다",
         imageDropSaveFirst: "이미지를 드롭하기 전에 이 노트를 먼저 저장하세요",
+        autosaveRetry: "{message} 텍스트는 그대로 있으며 Paperling이 계속 다시 시도합니다.",
+        tabUnreachable: "\"{name}\"을(를) 다시 열 수 없습니다. 이동되거나 삭제되었거나 드라이브가 연결되지 않았을 수 있습니다.",
+        tabsUnreachable: "노트 {count}개를 다시 열 수 없습니다: {names}. 이동되거나 삭제되었거나 드라이브가 연결되지 않았을 수 있습니다.",
+        exportBlocked: "{format} 파일을 쓸 수 없습니다. 다른 프로그램에서 열려 있다면 닫은 뒤 다시 내보내거나, 다른 이름이나 폴더를 선택하세요.",
+        exportDiskFull: "{format}(으)로 내보낼 수 없습니다. 디스크가 가득 찼습니다. 공간을 확보한 뒤 다시 시도하세요.",
     },
 
     explorer: {
@@ -163,6 +174,14 @@ const ko: Dict = {
         revealInFolder: "폴더에서 보기",
         openNotes: "노트 열기",
         openFromDevice: "기기에서 열기…",
+        trashTitle: "휴지통으로 이동",
+        trashAskFile: "\"{name}\"을(를) .trash 폴더로 이동할까요? 파일 패널에서 되돌릴 수 있습니다.",
+        trashAskFolder: "\"{name}\" 폴더와 그 안의 모든 항목을 .trash 폴더로 이동할까요? 파일 패널에서 되돌릴 수 있습니다.",
+        trashed: "\"{name}\" 삭제됨",
+        undoTrash: "실행 취소",
+        undoTrashDismiss: "닫기",
+        untrashed: "\"{name}\" 복원됨",
+        nameTaken: "여기에 \"{name}\" 이름의 항목이 이미 있습니다. 다른 이름을 사용해 보세요.",
     },
 
     toc: {
@@ -769,6 +788,7 @@ const ko: Dict = {
         saveCopy: "복사본 저장…",
         loadFromDisk: "디스크에서 불러오기",
         keepMine: "내 버전 유지",
+        bothKept: "아무것도 사라지지 않습니다. 선택하지 않은 버전은 파일 기록에 남습니다.",
     },
 
     moreMenu: {
@@ -891,6 +911,44 @@ const ko: Dict = {
         fullscreenDialogAria: "다이어그램 전체 화면 보기",
         closeFullscreenAria: "전체 화면 닫기",
         viewportAria: "다이어그램 — + 또는 -로 확대/축소, 0으로 재설정",
+    },
+
+    // Why a file could not be opened or saved, and what to do next. ERR-01.
+    fileError: {
+        openMissing: "\"{name}\"을(를) 찾을 수 없습니다. 이동, 이름 변경 또는 삭제되었거나 드라이브가 연결되지 않았을 수 있습니다.",
+        openDenied: "\"{name}\"을(를) 열 권한이 없습니다. 내 폴더로 복사한 뒤 복사본을 여세요.",
+        openInUse: "다른 프로그램이 \"{name}\"을(를) 사용하고 있습니다. 그 프로그램에서 닫은 뒤 다시 시도하세요.",
+        openUnreachable: "지금 \"{name}\"에 접근할 수 없습니다. 드라이브나 네트워크 폴더가 연결되어 있는지 확인하세요.",
+        openTooLarge: "\"{name}\"은(는) 너무 커서 열 수 없습니다. Paperling은 50MB 이하의 파일을 엽니다.",
+        openNotText: "\"{name}\"은(는) 텍스트 파일이 아니어서 Paperling에서 표시할 수 없습니다. 파일을 만든 프로그램으로 여세요.",
+        openFailed: "\"{name}\"을(를) 열 수 없습니다: {message}",
+        saveMissing: "\"{name}\"을(를) 저장할 수 없습니다. 폴더가 이동되거나 삭제되었거나 드라이브가 연결되지 않았습니다. 다른 이름으로 저장을 사용해 다른 곳에 보관하세요.",
+        saveDenied: "\"{name}\"을(를) 저장할 수 없습니다. 보호되어 있거나 다른 프로그램에서 열려 있습니다. 그 프로그램에서 닫거나, 다른 이름으로 저장을 사용해 다른 곳에 복사본을 저장하세요.",
+        saveReadOnly: "\"{name}\"은(는) 읽기 전용이라 저장되지 않았습니다. 다른 이름으로 저장을 사용해 변경 내용을 복사본에 보관하세요.",
+        saveDiskFull: "\"{name}\"을(를) 저장할 수 없습니다. 디스크가 가득 찼습니다. 공간을 확보한 뒤 다시 저장하세요.",
+        saveTooLarge: "\"{name}\"은(는) 50MB 제한을 넘어 저장되지 않았습니다. 더 작은 노트로 나눠 주세요.",
+        saveFailed: "\"{name}\"을(를) 저장할 수 없습니다: {message}",
+    },
+
+    // Why an AI request failed, and what to do next. AI-16.
+    aiError: {
+        notSetUp: "AI가 아직 설정되지 않았습니다. 설정 → AI에서 서비스를 선택하세요.",
+        badAddress: "AI 주소가 올바른 링크가 아닙니다. https:// 또는 http://로 시작해야 합니다. 설정 → AI에서 확인하세요.",
+        noModel: "선택한 AI 모델이 없습니다. 설정 → AI에서 추가하세요.",
+        key: "AI 서비스가 API 키를 받아들이지 않았습니다. 설정 → AI에서 다시 붙여 넣으세요.",
+        modelMissing: "AI 서비스에 \"{model}\" 모델이 없습니다. 설정 → AI에서 모델 이름을 확인하세요.",
+        modelNotPulled: "Ollama에 \"{model}\" 모델이 아직 없습니다. 터미널에서 \"ollama pull {model}\"을 실행하거나 설정 → AI에서 다른 모델을 선택하세요.",
+        notFound: "이 주소에는 AI 서비스가 없습니다 (404). 설정 → AI에서 주소를 확인하세요.",
+        limit: "AI 서비스의 사용 한도에 도달했습니다. 1분 뒤 다시 시도하거나 서비스에서 요금제를 확인하세요.",
+        down: "AI 서비스에 문제가 있습니다 ({status}). 몇 분 뒤 다시 시도하세요.",
+        refused: "AI 서비스가 요청을 처리하지 못했습니다 ({status}). 설정 → AI에서 모델과 주소를 확인하세요.",
+        offline: "오프라인 상태입니다. 인터넷에 연결한 뒤 다시 시도하세요.",
+        unreachable: "{host}에 연결할 수 없습니다. 인터넷 연결을 확인한 뒤 설정 → AI의 주소를 확인하세요.",
+        localDown: "{name}이(가) 응답하지 않습니다. 이 컴퓨터에서 실행한 뒤 다시 시도하세요.",
+        timeout: "AI 서비스가 {seconds}초 안에 응답하지 않았습니다. 다시 시도하거나 설정 → AI에서 더 빠른 모델을 선택하세요.",
+        dropped: "답변이 끝나기 전에 연결이 끊어졌습니다. 다시 시도하세요.",
+        empty: "AI가 빈 답변을 보냈습니다. 다시 시도하거나 설정 → AI에서 다른 모델을 선택하세요.",
+        openSettings: "설정 열기",
     },
 };
 

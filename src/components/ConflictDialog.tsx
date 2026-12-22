@@ -7,6 +7,8 @@ interface ConflictDialogProps {
     isOpen: boolean;
     /** Name of the file that changed on disk (title/body text). */
     fileName: string;
+    /** File history will hold the version that isn't chosen. EXT-20. */
+    otherVersionKept?: boolean;
     /** Dismiss the dialog, keep editing; the next save overwrites the disk version. */
     onKeepMine: () => void;
     /** Discard the unsaved edits and reload the file from disk. */
@@ -26,6 +28,7 @@ interface ConflictDialogProps {
 export function ConflictDialog({
     isOpen,
     fileName,
+    otherVersionKept = false,
     onKeepMine,
     onLoadFromDisk,
     onSaveCopy,
@@ -70,6 +73,9 @@ export function ConflictDialog({
                 <p id="conflict-dialog-desc" className="text-sm text-[var(--text-secondary)] leading-relaxed">
                     {t("conflict.body")}
                 </p>
+                {otherVersionKept && (
+                    <p className="mt-2 text-sm text-[var(--text-secondary)] leading-relaxed">{t("conflict.bothKept")}</p>
+                )}
             </div>
 
             {/* Actions */}

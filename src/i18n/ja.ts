@@ -52,6 +52,12 @@ const ja: Dict = {
         errorBody: "Paperling で予期しないエラーが発生しました。ファイルデータは保護されています。",
         tryAgain: "もう一度試す",
         welcomeTour: "ウェルカムツアー",
+        updateRestart: "アップデートを完了するために Paperling が再起動します",
+        saveThemUpdate: "これらのファイルには未保存の変更があります。アップデートの前に保存しますか？",
+        updatePortable: "これはポータブル版のため、自動ではアップデートできません。新しいバージョンをダウンロードして、このファイルと置き換えてください。ノートと設定はそのまま残ります。",
+        updateScoop: "Scoop でインストールした場合は、次を実行してください:",
+        openDownloadPage: "ダウンロードページを開く",
+        updateFailedNext: "Paperling はこれまでどおり使えます。もう一度試すか、新しいバージョンをご自分でダウンロードしてください。",
     },
 
     tableToolbar: {
@@ -133,6 +139,11 @@ const ja: Dict = {
         versionRestored: "バージョンを復元しました。保持するには保存、戻すには元に戻すを実行してください",
         imageImported: "画像を ./images/ に追加しました",
         imageDropSaveFirst: "画像をドロップする前にこのノートを保存してください",
+        autosaveRetry: "{message}テキストはここに残っており、Paperling が保存を再試行します。",
+        tabUnreachable: "「{name}」を開き直せませんでした。移動または削除されたか、ドライブが接続されていない可能性があります。",
+        tabsUnreachable: "{count} 件のノートを開き直せませんでした: {names}。移動または削除されたか、ドライブが接続されていない可能性があります。",
+        exportBlocked: "{format} ファイルを書き込めませんでした。ほかのプログラムで開いている場合は閉じてからもう一度エクスポートするか、別の名前またはフォルダーを選んでください。",
+        exportDiskFull: "{format} をエクスポートできませんでした。ディスクがいっぱいです。空き容量を増やしてからもう一度お試しください。",
     },
 
     explorer: {
@@ -163,6 +174,14 @@ const ja: Dict = {
         revealInFolder: "フォルダーで表示",
         openNotes: "ノートを開く",
         openFromDevice: "デバイスから開く…",
+        trashTitle: "ゴミ箱へ移動",
+        trashAskFile: "「{name}」を .trash フォルダーへ移動しますか？ファイルパネルで元に戻せます。",
+        trashAskFolder: "フォルダー「{name}」とその中身をすべて .trash フォルダーへ移動しますか？ファイルパネルで元に戻せます。",
+        trashed: "「{name}」を削除しました",
+        undoTrash: "元に戻す",
+        undoTrashDismiss: "閉じる",
+        untrashed: "「{name}」を元に戻しました",
+        nameTaken: "「{name}」という名前はここですでに使われています。別の名前をお試しください。",
     },
 
     toc: {
@@ -769,6 +788,7 @@ const ja: Dict = {
         saveCopy: "コピーを保存…",
         loadFromDisk: "ディスクから読み込む",
         keepMine: "自分の編集を保持",
+        bothKept: "何も失われません。選ばなかったバージョンはファイル履歴に残ります。",
     },
 
     moreMenu: {
@@ -891,6 +911,44 @@ const ja: Dict = {
         fullscreenDialogAria: "図の全画面表示",
         closeFullscreenAria: "全画面表示を閉じる",
         viewportAria: "図 — + または - で拡大縮小、0 でリセット",
+    },
+
+    // Why a file could not be opened or saved, and what to do next. ERR-01.
+    fileError: {
+        openMissing: "「{name}」が見つかりません。移動、名前変更、削除されたか、ドライブが接続されていない可能性があります。",
+        openDenied: "「{name}」を開く権限がありません。ご自分のフォルダーにコピーしてから、そのコピーを開いてください。",
+        openInUse: "「{name}」はほかのプログラムで使用中です。そちらで閉じてからもう一度お試しください。",
+        openUnreachable: "現在「{name}」にアクセスできません。ドライブまたはネットワークフォルダーが接続されているか確認してください。",
+        openTooLarge: "「{name}」は大きすぎて開けません。Paperling で開けるのは 50 MB までのファイルです。",
+        openNotText: "「{name}」はテキストファイルではないため、Paperling では表示できません。作成したプログラムで開いてください。",
+        openFailed: "「{name}」を開けませんでした: {message}",
+        saveMissing: "「{name}」を保存できませんでした。フォルダーが移動または削除されたか、ドライブが接続されていません。「名前を付けて保存」で別の場所に保存してください。",
+        saveDenied: "「{name}」を保存できませんでした。保護されているか、ほかのプログラムで開かれています。そちらで閉じるか、「名前を付けて保存」で別の場所にコピーを保存してください。",
+        saveReadOnly: "「{name}」は読み取り専用のため保存されませんでした。「名前を付けて保存」で変更をコピーに残してください。",
+        saveDiskFull: "「{name}」を保存できませんでした。ディスクがいっぱいです。空き容量を増やしてからもう一度保存してください。",
+        saveTooLarge: "「{name}」は上限の 50 MB を超えているため保存されませんでした。小さなノートに分けてください。",
+        saveFailed: "「{name}」を保存できませんでした: {message}",
+    },
+
+    // Why an AI request failed, and what to do next. AI-16.
+    aiError: {
+        notSetUp: "AI がまだ設定されていません。設定 → AI でサービスを選んでください。",
+        badAddress: "AI のアドレスが正しいリンクではありません。https:// または http:// で始まる必要があります。設定 → AI で確認してください。",
+        noModel: "AI モデルが選ばれていません。設定 → AI で指定してください。",
+        key: "AI サービスが API キーを受け付けませんでした。設定 → AI でもう一度貼り付けてください。",
+        modelMissing: "AI サービスにモデル「{model}」がありません。設定 → AI でモデル名を確認してください。",
+        modelNotPulled: "Ollama にモデル「{model}」がまだありません。ターミナルで「ollama pull {model}」を実行するか、設定 → AI で別のモデルを選んでください。",
+        notFound: "このアドレスに AI サービスがありません (404)。設定 → AI でアドレスを確認してください。",
+        limit: "AI サービスの利用上限に達しました。1 分ほど待ってからもう一度試すか、サービス側でプランを確認してください。",
+        down: "AI サービスに問題が発生しています ({status})。数分後にもう一度お試しください。",
+        refused: "AI サービスがリクエストを処理できませんでした ({status})。設定 → AI でモデルとアドレスを確認してください。",
+        offline: "オフラインです。インターネットに接続してからもう一度お試しください。",
+        unreachable: "{host} に接続できませんでした。インターネット接続と、設定 → AI のアドレスを確認してください。",
+        localDown: "{name} が応答していません。このコンピューターで起動してからもう一度お試しください。",
+        timeout: "AI サービスが {seconds} 秒以内に応答しませんでした。もう一度試すか、設定 → AI でより速いモデルを選んでください。",
+        dropped: "返信が終わる前に接続が切れました。もう一度お試しください。",
+        empty: "AI から空の返信が届きました。もう一度試すか、設定 → AI で別のモデルを選んでください。",
+        openSettings: "設定を開く",
     },
 };
 

@@ -3,6 +3,7 @@ import { readTextFile, saveTextFile } from "../utils/fileIO";
 import { invoke } from "@tauri-apps/api/core";
 import { attachFocusTrap } from "../utils/focusTrap";
 import { errMessage } from "../utils/errors";
+import { describeFileError } from "../utils/fileErrors";
 import { useI18n } from "../i18n";
 
 interface SearchMatch {
@@ -257,7 +258,8 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                 .catch((err) => {
                     if (reqIdRef.current !== id) return;
                     setResults([]);
-                    setError(typeof err === "string" ? err : t("search.searchFailed"));
+                    console.error("Search failed:", err);
+                    setError(t("search.searchFailed"));
                 })
                 .finally(() => {
                     if (reqIdRef.current === id) setLoading(false);
@@ -317,7 +319,12 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                     const data = await readTextFile<{ content: string }>(file.path);
                     const { text, count } = replaceLiteral(data.content, q, replacement, caseSensitive, wholeWord);
                     if (count === 0) return;
-                    await saveTextFile(file.path, text);
+                    try {
+                        await saveTextFile(file.path, text);
+                    } catch (err) {
+                        // Say which of the files stopped the replace. ERR-01.
+                        throw new Error(describeFileError(err, file.path, "save"));
+                    }
                     undo.push({ path: file.path, before: data.content, after: text, inBuffer: false });
                     totalReplaced += count;
                 });

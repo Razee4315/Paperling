@@ -18,7 +18,13 @@
  *   __fakefs.nextSave = path         answer for the next Save dialog
  *   __fakefs.nextAsk = true|false    answer for the next ask()/confirm()
  *   __fakefs.emit(event, payload)    fire a backend event (drag-drop, …)
+ *   __fakefs.openFromOs(...paths)    double-click files in the file manager
+ *   __fakefs.failSave = text | null  make every save fail with this message
+ *   __fakefs.updateFails = true      make the next update installation fail
  *   __fakefs.reset()                 restore the seed disk
+ *
+ * `?update=1` announces an update four seconds after the start (`?update=portable`
+ * as the portable copy sees it), `?cli=path` launches with a file (repeatable).
  */
 
 import { loadBufferBackups, saveBufferBackups } from "../utils/bufferBackup";
@@ -134,6 +140,9 @@ interface Hooks {
     read(path: string): string | undefined;
     encodingOf(path: string): string | undefined;
     emit(event: string, payload: unknown): void;
+    openFromOs(...paths: string[]): void;
+    failSave: string | null;
+    updateFails: boolean;
     reset(): void;
 }
 
@@ -213,6 +222,7 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
             return { path: k, name: baseName(k), content: f.content, size: f.content.length, line_count: f.content.split("\n").length, modified: f.modified, encoding: f.encoding ?? "utf-8" };
         }
         case "save_file": {
+            if (hooks.failSave) err(hooks.failSave);
             const k = find(a.path) ?? norm(a.path);
             // Same refusal as save_file: unknown encoding keeps the file's own.
             const encoding = a.encoding ?? disk[k]?.encoding ?? "utf-8";
@@ -276,6 +286,14 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
             persist();
             return np;
         }
+        case "restore_path": {
+            const k = find(a.trashed) ?? err(`File not found: ${a.trashed}`);
+            if (find(a.original)) err(`Failed to write file: "${baseName(a.original)}" already exists`);
+            disk[norm(a.original)] = disk[k];
+            delete disk[k];
+            persist();
+            return null;
+        }
         case "search_files":
             return searchIn(a.query, !!a.caseSensitive, !!a.wholeWord, a.directory);
         case "find_backlinks": {
@@ -283,7 +301,7 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
             return searchIn(`[[${stem}`, false, false, a.directory).filter((r) => norm(r.path) !== norm(a.targetFile));
         }
         case "get_cli_file":
-            return new URLSearchParams(location.search).get("cli");
+            return osFiles.shift() ?? null;
         case "get_incoming_file":
             return null;
         case "get_ai_key":
@@ -337,13 +355,37 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
                 if (cmd.endsWith("is_fullscreen") || cmd.endsWith("is_maximized")) return false;
                 return null;
             }
-            if (cmd.startsWith("plugin:updater|")) return null;
+            if (cmd === "plugin:updater|check") {
+                return updateFixture ? { rid: 1, currentVersion: "1.4.0", version: "9.9.9", body: "### Added\n- A browser test update", rawJson: {} } : null;
+            }
+            if (cmd === "plugin:updater|download") {
+                a.onEvent.onmessage({ event: "Started", data: { contentLength: 100 } });
+                a.onEvent.onmessage({ event: "Progress", data: { chunkLength: 60 } });
+                await new Promise((r) => setTimeout(r, 1200));
+                a.onEvent.onmessage({ event: "Finished" });
+                return 2;
+            }
+            if (cmd === "plugin:updater|install") {
+                if (hooks.updateFails) err("The installer could not be started");
+                return null;
+            }
+            if (cmd.startsWith("plugin:updater|") || cmd.startsWith("plugin:process|")) return null;
+            if (cmd === "plugin:app|bundle_type") return updateFixture === "portable" ? null : "nsis";
             if (cmd.startsWith("plugin:opener|")) return null;
             err(`[fakefs] unhandled command ${cmd}`);
     }
 }
 
+const osFiles = new URLSearchParams(location.search).getAll("cli");
+const updateFixture = new URLSearchParams(location.search).get("update");
+
 const hooks: Hooks = {
+    failSave: null,
+    updateFails: false,
+    openFromOs(...paths) {
+        osFiles.push(...paths);
+        this.emit("file-open-from-cli", null);
+    },
     nextOpen: null,
     nextSave: null,
     nextAsk: null,
