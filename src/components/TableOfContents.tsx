@@ -162,7 +162,7 @@ function TableOfContentsImpl({
                                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                         }`}
                                 >
-                                    <span className={`material-symbols-outlined text-[14px] ${heading.level === 1 ? "text-[var(--text-primary)]" : "opacity-60"}`}>
+                                    <span className={`material-symbols-outlined text-[18px] ${heading.level === 1 ? "text-[var(--text-primary)]" : "opacity-60"}`}>
                                         {getIcon(heading.level)}
                                     </span>
                                     <span className={`truncate ${heading.level === 1 ? "font-semibold" : heading.level === 2 ? "font-medium" : ""}`}>

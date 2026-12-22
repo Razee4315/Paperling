@@ -119,12 +119,12 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
             >
                 {isExporting ? (
                     <>
-                        <span className="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
+                        <span className="material-symbols-outlined text-[18px] animate-spin">progress_activity</span>
                         <span className="hidden sm:inline">{t("exportMenu.exporting")}</span>
                     </>
                 ) : (
                     <>
-                        <span className="material-symbols-outlined text-[16px]">ios_share</span>
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">ios_share</span>
                         <span className="hidden sm:inline">{t("exportMenu.label")}</span>
                     </>
                 )}
@@ -132,7 +132,7 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
 
             {/* Simple Dropdown Menu */}
             {isOpen && !disabled && (
-                <div ref={panelRef} onKeyDown={onMenuKeyDown} role="menu" aria-label={t("exportMenu.formats")} className="absolute left-0 top-full mt-1 w-48 py-1 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-lg shadow-xl overflow-hidden z-[70] animate-fade-in-down">
+                <div ref={panelRef} onKeyDown={onMenuKeyDown} role="menu" aria-label={t("exportMenu.formats")} className="absolute left-0 top-full mt-1 min-w-48 w-max whitespace-nowrap py-1 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-lg shadow-xl overflow-hidden z-[70] animate-fade-in-down">
                     <button
                         role="menuitem"
                         onClick={() => handleExport('html')}

@@ -95,6 +95,9 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
         } catch {/* browser dev mode */}
     }, [isFullscreen, onToggleFullscreen]);
 
+    const zenShortcut = formatShortcut("zenMode");
+    const tocShortcut = formatShortcut("toggleTOC");
+
     return (
         <div
             className={IS_TOUCH
@@ -131,7 +134,7 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                     <button
                         onClick={onExitZen}
                         aria-label={t("zen.exitZen")}
-                        title={t("zen.normalTitle")}
+                        title={zenShortcut ? t("zen.normalTitle", { shortcut: zenShortcut }) : t("zen.exitZen")}
                         className="flex items-center gap-1 px-2 py-1 rounded-[var(--radius-md)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors text-xs"
                     >
                         <span className="material-symbols-outlined text-[16px]">web_asset</span>
@@ -145,7 +148,7 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                             onClick={onToggleOutline}
                             aria-label={outlineOpen ? t("zen.outlineClose") : t("zen.outlineOpen")}
                             aria-pressed={outlineOpen}
-                            title={t("zen.outlineTitle")}
+                            title={tocShortcut ? t("zen.outlineTitle", { shortcut: tocShortcut }) : t("toc.title")}
                             className={`flex items-center justify-center w-8 h-8 rounded-lg transition-colors ${outlineOpen
                                 ? "bg-[var(--accent)] text-[var(--accent-text)]"
                                 : "hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}

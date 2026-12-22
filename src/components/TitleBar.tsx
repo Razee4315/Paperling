@@ -36,9 +36,11 @@ interface TitleBarProps {
     onSave?: () => void;
     onSaveAs?: () => void;
     onPrint?: () => void;
+    onFileHistory?: () => void;
+    onAllCommands?: () => void;
 }
 
-function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, onOpenRecent, onNewFile, getExportHtml, canExport = true, onCopyDocument, onExportSuccess, onExportError, onToggleAI, aiActive, isFullscreen, onToggleFullscreen, onFind, onReplace, onFindInFiles, onSave, onSaveAs, onPrint }: TitleBarProps) {
+function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, onOpenRecent, onNewFile, getExportHtml, canExport = true, onCopyDocument, onExportSuccess, onExportError, onToggleAI, aiActive, isFullscreen, onToggleFullscreen, onFind, onReplace, onFindInFiles, onSave, onSaveAs, onPrint, onFileHistory, onAllCommands }: TitleBarProps) {
     const { t } = useI18n();
     // Whether the AI button's icon shimmers. Some users prefer it plain (#111).
     // Held locally and refreshed from the Settings event rather than threaded
@@ -148,9 +150,10 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                     </div>
                     <div className="flex flex-1 items-center gap-2 text-sm text-[var(--text-secondary)] min-w-0">
                         {parentFolder && (
-                            <>
-                                <span className="opacity-60 hidden md:inline">{parentFolder} /</span>
-                            </>
+                            <span className="hidden md:flex shrink-[4] min-w-0 gap-1" title={filePath}>
+                                <span className="truncate max-w-[16vw]">{parentFolder}</span>
+                                <span>/</span>
+                            </span>
                         )}
                         <span className="text-[var(--text-primary)] font-semibold tracking-tight truncate max-w-[28vw]">
                             {fileName || "Paperling"}
@@ -165,7 +168,9 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                         {fileName && (
                             <span
                                 aria-hidden={!isDirty}
-                                className={`text-[var(--status-unsaved)] ml-1 italic text-xs whitespace-nowrap ${isDirty ? "" : "invisible"}`}
+                                // Narrow windows leave this to the tab's dot: the slot
+                                // it reserves had cut the note's name to "W…".
+                                className={`hidden sm:inline text-[color-mix(in_srgb,var(--status-unsaved)_45%,var(--text-primary))] ml-1 italic text-xs whitespace-nowrap ${isDirty ? "" : "invisible"}`}
                             >
                                 {t("titleBar.edited")}
                             </span>
@@ -185,7 +190,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                                     className="chrome-btn flex items-center gap-1 px-2 h-8 text-xs"
                                     title={newShortcut ? t("titleBar.newFileTitle", { shortcut: newShortcut }) : t("titleBar.newFile")}
                                 >
-                                    <span className="material-symbols-outlined text-[16px]">edit_note</span>
+                                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">edit_note</span>
                                     <span className="hidden sm:inline">{t("titleBar.newLabel")}</span>
                                 </button>
                             )}
@@ -195,7 +200,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                                 className="chrome-btn flex items-center gap-1 px-2 h-8 text-xs"
                                 title={openShortcut ? t("titleBar.openFileTitle", { shortcut: openShortcut }) : t("titleBar.openFile")}
                             >
-                                <span className="material-symbols-outlined text-[16px]">folder_open</span>
+                                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">folder_open</span>
                                 <span className="hidden sm:inline">{t("titleBar.openLabel")}</span>
                             </button>
                             {onSave && (
@@ -208,7 +213,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                                     className={`chrome-btn flex items-center gap-1 px-2 h-8 text-xs ${isDirty ? "!text-[var(--text-primary)]" : "!text-[var(--text-muted)] cursor-default"}`}
                                     title={isDirty ? (saveShortcut ? t("titleBar.saveTitle", { shortcut: saveShortcut }) : t("titleBar.saveLabel")) : t("titleBar.allSaved")}
                                 >
-                                    <span className="material-symbols-outlined text-[16px]">save</span>
+                                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
                                     <span className="hidden sm:inline">{t("titleBar.saveLabel")}</span>
                                 </button>
                             )}
@@ -222,7 +227,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                                 />
                             )}
                             {onFind && onReplace && onFindInFiles && (
-                                <MoreMenu onOpenFolder={onOpenFolder} onOpenRecent={onOpenRecent} onFind={onFind} onReplace={onReplace} onFindInFiles={onFindInFiles} onSaveAs={onSaveAs} onPrint={onPrint} />
+                                <MoreMenu onOpenFolder={onOpenFolder} onOpenRecent={onOpenRecent} onFind={onFind} onReplace={onReplace} onFindInFiles={onFindInFiles} onSaveAs={onSaveAs} onPrint={onPrint} onFileHistory={onFileHistory} onAllCommands={onAllCommands} />
                             )}
                             {onToggleAI && (
                                 <button
@@ -232,7 +237,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                                     title={t("titleBar.aiAssistant")}
                                     className={`chrome-btn flex items-center gap-1 px-2.5 h-8 text-xs font-semibold tracking-wide ${aiActive ? "chrome-btn-on !text-[var(--accent)]" : ""}`}
                                 >
-                                    <span className={`material-symbols-outlined text-[15px]${aiIconAnimated ? " ai-shimmer" : ""}`} aria-hidden="true">auto_awesome</span>
+                                    <span className={`material-symbols-outlined text-[18px]${aiIconAnimated ? " ai-shimmer" : ""}`} aria-hidden="true">auto_awesome</span>
                                     <span>AI</span>
                                 </button>
                             )}

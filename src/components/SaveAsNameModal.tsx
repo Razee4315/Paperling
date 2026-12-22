@@ -104,7 +104,7 @@ export function SaveAsNameModal({ isOpen, defaultName, notesPath, onConfirm }: S
                     onClick={() => onConfirm(null)}
                     className="px-4 py-2 text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-lg transition-colors"
                 >
-                    Cancel
+                    {t("common.cancel")}
                 </button>
                 {downloadsSaveAvailable() && (
                     <button
