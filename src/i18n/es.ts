@@ -164,6 +164,8 @@ const es: Dict = {
         duplicated: "Se creó «{name}»",
         copyPath: "Copiar ruta",
         revealInFolder: "Mostrar en carpeta",
+        openNotes: "Abrir notas",
+        openFromDevice: "Abrir desde el dispositivo…",
     },
 
     toc: {
@@ -174,6 +176,8 @@ const es: Dict = {
         filterAria: "Filtrar encabezados",
         empty: "Aún no hay encabezados.",
         noMatches: "Sin coincidencias",
+        addHeadingBefore: "Escribe ",
+        addHeadingAfter: " para añadir uno.",
     },
 
     backlinks: {
@@ -358,10 +362,12 @@ const es: Dict = {
         copyRich: "Copiar como texto enriquecido",
         copyHtml: "Copiar como HTML",
         copyRichTitle: "Pega en Word, Gmail o Google Docs manteniendo el formato",
+        exportHtml: "Exportar como HTML…",
     },
 
     history: {
         title: "Historial del archivo: {name}",
+        menuLabel: "Historial del archivo",
         hint: "Guardado en este equipo. En rojo lo que tenía la versión; en verde lo que añadiste desde entonces.",
         empty: "Aún no hay versiones anteriores. Paperling guarda una copia cada vez que abres o guardas este archivo.",
         versions: "Versiones",
@@ -826,6 +832,7 @@ const es: Dict = {
 
     aiBubble: {
         ariaLabel: "Asistente IA",
+        hideAssistant: "Ocultar asistente de IA",
         rewrite: "Reescribir",
         shorten: "Acortar",
         expand: "Ampliar",

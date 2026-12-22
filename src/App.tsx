@@ -2437,9 +2437,9 @@ function AppContent() {
           open={menuOpen}
           onClose={closeMobileMenu}
           items={[
-            { id: "new", label: "New note", icon: "note_add", onSelect: handleNewFile },
-            { id: "browse", label: "Open notes", icon: "folder_open", onSelect: handleOpenFileAction },
-            { id: "open-device", label: "Open from device…", icon: "drive_file_move", dividerBefore: true, onSelect: () => {
+            { id: "new", label: t("explorer.newNoteTitle"), icon: "note_add", onSelect: handleNewFile },
+            { id: "browse", label: t("explorer.openNotes"), icon: "folder_open", onSelect: handleOpenFileAction },
+            { id: "open-device", label: t("explorer.openFromDevice"), icon: "drive_file_move", dividerBefore: true, onSelect: () => {
                 // SAF picker for any .md on the phone (Downloads, Drive…),
                 // not just the notes folder the in-app browser can see.
                 if (!openSystemFilePicker()) {
@@ -2448,26 +2448,26 @@ function AppContent() {
               } },
             ...(hasFile
               ? [
-                  { id: "save", label: "Save", icon: "save", onSelect: handleSaveFile },
-                  { id: "saveas", label: "Save as…", icon: "save_as", onSelect: handleSaveAs },
-                  { id: "export-html", label: "Export as HTML…", icon: "ios_share", onSelect: () => void handleExportHtml() },
-                  { id: "find", label: "Find", icon: "search", onSelect: openFind },
-                  { id: "replace", label: "Find and replace", icon: "find_replace", onSelect: openReplace },
-                  { id: "stats", label: "Document statistics", icon: "analytics", onSelect: () => setShowStats(true) },
-                  { id: "history", label: "File history", icon: "history", onSelect: openFileHistory },
+                  { id: "save", label: t("common.save"), icon: "save", onSelect: handleSaveFile },
+                  { id: "saveas", label: t("moreMenu.saveAs"), icon: "save_as", onSelect: handleSaveAs },
+                  { id: "export-html", label: t("exportMenu.exportHtml"), icon: "ios_share", onSelect: () => void handleExportHtml() },
+                  { id: "find", label: t("editMenu.find"), icon: "search", onSelect: openFind },
+                  { id: "replace", label: t("editMenu.replace"), icon: "find_replace", onSelect: openReplace },
+                  { id: "stats", label: t("stats.title"), icon: "analytics", onSelect: () => setShowStats(true) },
+                  { id: "history", label: t("history.menuLabel"), icon: "history", onSelect: openFileHistory },
                   // The AI panel's touch entry point (there is no nav button
                   // for it; the master switch lives in Settings → AI).
                   ...(aiEnabled
-                    ? [{ id: "ai", label: showAIPanel ? "Hide AI assistant" : "AI assistant", icon: "auto_awesome", onSelect: handleToggleAI }]
+                    ? [{ id: "ai", label: showAIPanel ? t("aiBubble.hideAssistant") : t("titleBar.aiAssistant"), icon: "auto_awesome", onSelect: handleToggleAI }]
                     : []),
                 ]
               : []),
             ...(filePath
-              ? [{ id: "search-files", label: "Search in files…", icon: "manage_search", onSelect: () => setShowSearch(true) }]
+              ? [{ id: "search-files", label: t("editMenu.findInFiles"), icon: "manage_search", onSelect: () => setShowSearch(true) }]
               : []),
             {
               id: "settings",
-              label: "Settings",
+              label: t("settings.title"),
               icon: "settings",
               dividerBefore: true,
               onSelect: () => setShowSettings(true),

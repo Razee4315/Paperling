@@ -140,7 +140,7 @@ function TableOfContentsImpl({
                     <div className="flex flex-col items-center justify-center py-8 text-[var(--text-secondary)] text-sm gap-2 px-4 text-center">
                         <img src={mascotReading} alt="" aria-hidden="true" draggable={false} className="w-20 h-20 object-contain select-none opacity-90" />
                         <span>{t("toc.empty")}</span>
-                        <span className="text-[11px] text-[var(--text-muted)]">Type <code className="font-mono">#</code> to add one.</span>
+                        <span className="text-[11px] text-[var(--text-muted)]">{t("toc.addHeadingBefore")}<code className="font-mono">#</code>{t("toc.addHeadingAfter")}</span>
                     </div>
                 ) : visible.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-8 gap-2 text-[var(--text-secondary)] text-sm">

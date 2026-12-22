@@ -184,6 +184,8 @@ const en = {
         duplicated: "Created \"{name}\"",
         copyPath: "Copy path",
         revealInFolder: "Reveal in folder",
+        openNotes: "Open notes",
+        openFromDevice: "Open from device…",
     },
 
     // The outline (table of contents) overlay.
@@ -195,6 +197,8 @@ const en = {
         filterAria: "Filter headings",
         empty: "No headings yet.",
         noMatches: "No matches",
+        addHeadingBefore: "Type ",
+        addHeadingAfter: " to add one.",
     },
 
     backlinks: {
@@ -382,12 +386,14 @@ const en = {
         copyRich: "Copy as rich text",
         copyHtml: "Copy as HTML",
         copyRichTitle: "Paste into Word, Gmail or Google Docs with the formatting intact",
+        exportHtml: "Export as HTML…",
     },
 
     // Earlier versions of the open file (HIST-01).
     history: {
         title: "File history: {name}",
-        hint: "Kept on this computer. Red is what the version had, green is what you've added since.",
+        menuLabel: "File history",
+        hint: "Kept on this device. Red is what the version had, green is what you've added since.",
         empty: "No earlier versions yet. Paperling keeps a copy each time this file is opened or saved.",
         versions: "Versions",
         opened: "Opened",
@@ -649,7 +655,7 @@ const en = {
         reopenSession: "Reopen last session on launch",
         reopenSessionHint: "Restore saved tabs on startup. Unsaved work is always recovered",
         keepHistory: "Keep file history",
-        keepHistoryHint: "Save earlier versions of your files on this computer, for 30 days. Find them with File history in the command palette",
+        keepHistoryHint: "Save earlier versions of your files on this device, for 30 days. Find them with File history in the command palette",
         clearHistory: "Clear file history",
         clearHistoryHint: "Delete every saved version. Your files aren't touched",
         clear: "Clear",
@@ -870,6 +876,7 @@ const en = {
 
     aiBubble: {
         ariaLabel: "AI assist",
+        hideAssistant: "Hide AI assistant",
         rewrite: "Rewrite",
         shorten: "Shorten",
         expand: "Expand",

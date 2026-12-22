@@ -5,7 +5,7 @@
  * 一個鍵都會在 `tsc` 階段報錯——不會出現"中文介面裡冒出半句英文"的情況。
  *
  * 翻譯約定：
- *  - 術語沿用台灣使用者的習慣說法：閱讀模式（preview）、檔案總管（explorer）、
+ *  - 術語沿用臺灣使用者的習慣說法：閱讀模式（preview）、檔案總管（explorer）、
  *    分欄（split）、禪模式（zen）、強調色（accent）。
  *  - 快速鍵、路徑、URL、產品名（Paperling、Tauri、Ollama、LM Studio、KaTeX…）
  *    保持原樣。
@@ -176,6 +176,8 @@ const zhTW: Dict = {
         duplicated: "已建立「{name}」",
         copyPath: "複製路徑",
         revealInFolder: "在資料夾中顯示",
+        openNotes: "開啟筆記",
+        openFromDevice: "從裝置開啟…",
     },
 
     toc: {
@@ -186,6 +188,8 @@ const zhTW: Dict = {
         filterAria: "篩選標題",
         empty: "尚無標題。",
         noMatches: "沒有相符項目",
+        addHeadingBefore: "輸入 ",
+        addHeadingAfter: " 以新增。",
     },
 
     backlinks: {
@@ -361,12 +365,14 @@ const zhTW: Dict = {
         copyRich: "複製為格式化文字",
         copyHtml: "複製為 HTML",
         copyRichTitle: "貼上到 Word、Gmail 或 Google 文件時保留格式",
+        exportHtml: "匯出為 HTML…",
     },
 
     // 檔案的舊版本（HIST-01）。
     history: {
         title: "檔案歷史：{name}",
-        hint: "儲存在這台電腦上。紅色是該版本原有的內容，綠色是你之後新增的內容。",
+        menuLabel: "檔案歷史",
+        hint: "儲存在這臺裝置上。紅色是該版本原有的內容，綠色是你之後新增的內容。",
         empty: "尚無更早的版本。每次開啟或儲存這個檔案時，Paperling 都會保留一份副本。",
         versions: "版本",
         opened: "開啟時",
@@ -568,11 +574,11 @@ const zhTW: Dict = {
         themeSystemHint: "跟隨系統的淺色／深色設定",
         themeDark: "深色",
         themeGraphite: "石墨",
-        themeNord: "北歐色",
+        themeNord: "北歐",
         themeMidnight: "午夜",
         themeLight: "淺色",
         themePaper: "紙張",
-        themeDracula: "吸血鬼色",
+        themeDracula: "吸血鬼",
         accentColor: "強調色",
         accentColorAria: "強調色：{name}",
         font: "字型",
@@ -601,7 +607,7 @@ const zhTW: Dict = {
         wordWrap: "自動換行",
         wordWrapHint: "長行折行顯示，而不是橫向捲動",
         spellCheck: "拼字檢查",
-        spellCheckHint: "輸入時給拼錯的單字加底線",
+        spellCheckHint: "輸入時為拼錯的單字加上底線",
         autoCloseBrackets: "自動補全括號和引號",
         autoCloseBracketsDesc: "輸入 (、[、{、\"、' 或 ` 時自動插入對應的閉合符號",
         vim: "Vim 模式",
@@ -609,11 +615,11 @@ const zhTW: Dict = {
         autosave: "自動儲存",
         autosaveHint: "停止輸入片刻後自動儲存",
         openInReader: "以閱讀模式開啟檔案",
-        openInReaderHint: "每個檔案都先進入閱讀模式，編輯只差一次點按",
+        openInReaderHint: "每個檔案都先進入閱讀模式，再按一次進入編輯模式",
         reopenSession: "啟動時還原上次工作階段",
         reopenSessionHint: "啟動時還原已儲存的分頁。未儲存的內容始終會還原",
         keepHistory: "保留檔案歷史",
-        keepHistoryHint: "在這台電腦上儲存檔案的舊版本，保留 30 天。可在指令面板中用「檔案歷史」找到",
+        keepHistoryHint: "在這臺裝置上儲存檔案的舊版本，保留 30 天。可在指令面板中用「檔案歷史」找到",
         clearHistory: "清除檔案歷史",
         clearHistoryHint: "刪除所有已儲存的版本，不會動你的檔案",
         clear: "清除",
@@ -833,6 +839,7 @@ const zhTW: Dict = {
 
     aiBubble: {
         ariaLabel: "AI 助手",
+        hideAssistant: "隱藏 AI 助手",
         rewrite: "改寫",
         shorten: "縮短",
         expand: "擴寫",

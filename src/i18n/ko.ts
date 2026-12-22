@@ -161,6 +161,8 @@ const ko: Dict = {
         duplicated: "\"{name}\" 생성됨",
         copyPath: "경로 복사",
         revealInFolder: "폴더에서 보기",
+        openNotes: "노트 열기",
+        openFromDevice: "기기에서 열기…",
     },
 
     toc: {
@@ -171,6 +173,8 @@ const ko: Dict = {
         filterAria: "제목 필터링",
         empty: "아직 제목이 없습니다.",
         noMatches: "일치하는 항목 없음",
+        addHeadingBefore: "제목을 추가하려면 ",
+        addHeadingAfter: "를 입력하세요.",
     },
 
     backlinks: {
@@ -346,11 +350,13 @@ const ko: Dict = {
         copyRich: "서식 있는 텍스트로 복사",
         copyHtml: "HTML로 복사",
         copyRichTitle: "서식을 유지한 채 Word, Gmail, Google 문서에 붙여넣습니다",
+        exportHtml: "HTML로 내보내기…",
     },
 
     history: {
         title: "파일 기록: {name}",
-        hint: "이 컴퓨터에 저장됩니다. 빨간색은 이전 내용, 초록색은 이후 추가된 내용입니다.",
+        menuLabel: "파일 기록",
+        hint: "이 기기에 저장됩니다. 빨간색은 이전 내용, 초록색은 이후 추가된 내용입니다.",
         empty: "아직 이전 버전이 없습니다. 파일을 열거나 저장할 때마다 사본이 보관됩니다.",
         versions: "버전",
         opened: "열림",
@@ -594,7 +600,7 @@ const ko: Dict = {
         reopenSession: "시작 시 마지막 세션 복원",
         reopenSessionHint: "시작할 때 이전 탭을 복원합니다. 저장하지 않은 작업은 항상 복구됩니다",
         keepHistory: "파일 기록 보관",
-        keepHistoryHint: "이전 버전을 이 컴퓨터에 30일 동안 저장합니다. 명령 팔레트에서 '파일 기록'으로 찾을 수 있습니다",
+        keepHistoryHint: "이전 버전을 이 기기에 30일 동안 저장합니다. 명령 팔레트에서 '파일 기록'으로 찾을 수 있습니다",
         clearHistory: "파일 기록 지우기",
         clearHistoryHint: "저장된 모든 이전 버전을 삭제합니다. 실제 파일은 건드리지 않습니다",
         clear: "지우기",
@@ -813,6 +819,7 @@ const ko: Dict = {
 
     aiBubble: {
         ariaLabel: "AI 도우미",
+        hideAssistant: "AI 도우미 숨기기",
         rewrite: "다시 쓰기",
         shorten: "줄이기",
         expand: "늘리기",

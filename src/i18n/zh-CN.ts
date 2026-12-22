@@ -176,6 +176,8 @@ const zhCN: Dict = {
         duplicated: "已创建“{name}”",
         copyPath: "复制路径",
         revealInFolder: "在文件夹中显示",
+        openNotes: "打开笔记",
+        openFromDevice: "从设备打开…",
     },
 
     toc: {
@@ -186,6 +188,8 @@ const zhCN: Dict = {
         filterAria: "筛选标题",
         empty: "还没有标题。",
         noMatches: "没有匹配项",
+        addHeadingBefore: "输入 ",
+        addHeadingAfter: " 添加一个。",
     },
 
     backlinks: {
@@ -361,12 +365,14 @@ const zhCN: Dict = {
         copyRich: "复制为富文本",
         copyHtml: "复制为 HTML",
         copyRichTitle: "粘贴到 Word、Gmail 或 Google 文档时保留格式",
+        exportHtml: "导出为 HTML…",
     },
 
     // 文件的旧版本（HIST-01）。
     history: {
         title: "文件历史：{name}",
-        hint: "保存在这台电脑上。红色是该版本原有的内容，绿色是你之后新增的内容。",
+        menuLabel: "文件历史",
+        hint: "保存在这台设备上。红色是该版本原有的内容，绿色是你之后新增的内容。",
         empty: "还没有更早的版本。每次打开或保存这个文件时，Paperling 都会保留一份副本。",
         versions: "版本",
         opened: "打开时",
@@ -613,7 +619,7 @@ const zhCN: Dict = {
         reopenSession: "启动时恢复上次会话",
         reopenSessionHint: "启动时恢复已保存的标签页。未保存的内容始终会恢复",
         keepHistory: "保留文件历史",
-        keepHistoryHint: "在这台电脑上保存文件的旧版本，保留 30 天。可在命令面板中用“文件历史”找到",
+        keepHistoryHint: "在这台设备上保存文件的旧版本，保留 30 天。可在命令面板中用“文件历史”找到",
         clearHistory: "清除文件历史",
         clearHistoryHint: "删除所有已保存的版本，不会动你的文件",
         clear: "清除",
@@ -833,6 +839,7 @@ const zhCN: Dict = {
 
     aiBubble: {
         ariaLabel: "AI 助手",
+        hideAssistant: "隐藏 AI 助手",
         rewrite: "改写",
         shorten: "精简",
         expand: "扩展",
