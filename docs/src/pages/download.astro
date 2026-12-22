@@ -7,10 +7,10 @@ import { SITE, url } from "../lib/site";
 const platforms = [
   {
     name: "Windows",
-    note: "Windows 10 and 11. Choose x64 for most PCs, or ARM64 for a Windows on ARM device.",
-    formats: ".exe · .msi · x64 portable .zip",
+    note: "Windows 10 and 11. Almost every PC needs the file ending in x64-setup.exe. Pick arm64-setup.exe only for a Windows on ARM laptop, such as one with a Snapdragon processor.",
+    formats: "x64-setup.exe · arm64-setup.exe · portable .zip",
     steps:
-      "Use an .exe or .msi installer, or extract the x64 portable archive into a folder you control. The release asset name identifies the architecture.",
+      "Not sure? Open Settings → System → About. \"x64-based processor\" means x64, and \"ARM-based processor\" means arm64. GitHub lists the arm64 files first, so check the name before you download. If Windows says \"This app can't run on your PC\", the arm64 version is on an Intel or AMD PC: uninstall Paperling in Settings → Apps, then install the x64 file. There is also an .msi for managed PCs. Use the .msi or the setup.exe, not both.",
   },
   {
     name: "macOS",

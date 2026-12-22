@@ -1,22 +1,26 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+
 PackageIdentifier: Razee4315.Paperling
-PackageVersion: 1.3.0
+PackageVersion: 1.4.0
 Platform:
-  - Windows.Desktop
+- Windows.Desktop
 MinimumOSVersion: 10.0.0.0
 InstallerType: nullsoft
 Scope: user
-InstallModes:
-  - silent
-  - silentWithProgress
 UpgradeBehavior: install
-ReleaseDate: 2026-11-26
+FileExtensions:
+- markdown
+- md
+- mdown
+- mdx
+- mkd
+ReleaseDate: 2026-12-06
 Installers:
-  - Architecture: x64
-    InstallerUrl: https://github.com/Razee4315/Paperling/releases/download/v1.3.0/Paperling_1.3.0_x64-setup.exe
-    InstallerSha256: 0D0FCB87944C52600EF42B46ACC08E21616BDC6372A0569495C08FBBB8DEB1C3
-  - Architecture: arm64
-    InstallerUrl: https://github.com/Razee4315/Paperling/releases/download/v1.3.0/Paperling_1.3.0_arm64-setup.exe
-    InstallerSha256: D2006E316B277C5765305DC77DBB02D03EB02BC218C4648635F6C6737CE68BAD
+- Architecture: x64
+  InstallerUrl: https://github.com/Razee4315/Paperling/releases/download/v1.4.0/Paperling_1.4.0_x64-setup.exe
+  InstallerSha256: CE1294F75252A5B977F3985AB91E123D72C7CC790B118583CA36C787041DC2ED
+- Architecture: arm64
+  InstallerUrl: https://github.com/Razee4315/Paperling/releases/download/v1.4.0/Paperling_1.4.0_arm64-setup.exe
+  InstallerSha256: C1D8167207D5347D2E2F9829CB8E685837195B385FEA8D23F846613021A2A537
 ManifestType: installer
-ManifestVersion: 1.6.0
+ManifestVersion: 1.12.0

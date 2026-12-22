@@ -1,20 +1,21 @@
-# Homebrew cask for a personal tap (issue #212). See packaging/README.md §3:
-# the official homebrew/cask repo no longer accepts apps that fail Gatekeeper,
-# and the macOS build is not yet signed + notarized, so publish this from a
-# tap repo (Razee4315/homebrew-tap) until it is.
+# Homebrew cask for a personal tap (issue #212). The official homebrew/cask
+# repository does not accept apps that fail Gatekeeper, and the macOS build is
+# not signed and notarized yet. See packaging/README.md.
 cask "paperling" do
-  version "1.3.0"
-  sha256 "7cfe47f5764aafda0c38ca6f6f04aa62330941960cf8de03246e0e2ea0c9aedf"
+  version "1.4.0"
+  sha256 "90efe7c1857bd1f304528a0915c39f4988dc8ce9c2d3926e83c3a557759e05aa"
 
   url "https://github.com/Razee4315/Paperling/releases/download/v#{version}/Paperling_#{version}_universal.dmg"
   name "Paperling"
-  desc "Minimal Markdown reader and editor"
+  desc "Markdown reader and editor"
   homepage "https://github.com/Razee4315/Paperling"
 
   livecheck do
     url :url
     strategy :github_latest
   end
+
+  auto_updates true
 
   app "Paperling.app"
 
@@ -26,7 +27,8 @@ cask "paperling" do
   ]
 
   caveats <<~EOS
-    Paperling is not yet notarized by Apple. On first launch, right-click
-    Paperling.app in Applications and choose Open.
+    Paperling is not notarized by Apple yet, so macOS may say it is damaged.
+    If it does, run this once and open it again:
+      xattr -cr /Applications/Paperling.app
   EOS
 end
