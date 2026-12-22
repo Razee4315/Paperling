@@ -18,6 +18,12 @@ describe("matchProvider", () => {
         expect(p?.keyOptional).toBe(true);
     });
 
+    it("matches Rapid-MLX's default local server address", () => {
+        const p = matchProvider("http://127.0.0.1:8000/v1/chat/completions");
+        expect(p?.id).toBe("rapidmlx");
+        expect(p?.keyOptional).toBe(true);
+    });
+
     it("returns null for empty and hand-configured endpoints", () => {
         expect(matchProvider("")).toBeNull();
         expect(matchProvider("   ")).toBeNull();
