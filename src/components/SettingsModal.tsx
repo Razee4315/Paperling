@@ -34,7 +34,7 @@ import {
     getAIHistoryTurns, setAIHistoryTurns, AI_HISTORY_TURNS_MAX,
     getAIIconAnimation, setAIIconAnimation,
 } from "../utils/persistence";
-import { AI_PROVIDERS, matchProvider, type AIProvider } from "../utils/aiProviders";
+import { matchProvider, visibleProviders, type AIProvider } from "../utils/aiProviders";
 import { attachFocusTrap } from "../utils/focusTrap";
 import {
     changeLocale,
@@ -1012,7 +1012,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                     <div>
                                         <span className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">{t("settings.aiProvider")}</span>
                                         <div className="mt-1 flex flex-wrap gap-2" role="group" aria-label={t("settings.aiProviderPresets")}>
-                                            {AI_PROVIDERS.map((p) => {
+                                            {visibleProviders(ai.endpoint).map((p) => {
                                                 const active = activeProvider?.id === p.id;
                                                 return (
                                                     <button
