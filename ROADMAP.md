@@ -1,48 +1,54 @@
 # Paperling Roadmap
 
-A living, high-level view of where Paperling is headed. This is **directional, not
-a promise** — priorities shift, and community input changes them. If something
-here excites you, it's an open invitation to contribute. 🙌
+Where Paperling is headed. This is a direction, not a promise. Priorities change,
+and requests from people who use the app change them most.
 
 New here? Start with [`good first issue`](https://github.com/Razee4315/Paperling/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 and read the [Contributing guide](CONTRIBUTING.md).
 
-## 🟢 Now (in progress / just shipped)
+## Already here
 
-- **AI assistant panel** — Ask + Agent modes with inline diff review. *(shipped)*
-- **Editor core on CodeMirror 6** — fixes cursor drift and typing lag. *(shipped)*
-- **Discovery & distribution** — landing page, package-manager manifests
-  (winget/Scoop), SEO. *(in progress)*
+These used to be on this list:
 
-## 🔵 Next
+- Windows, macOS, Linux and Android builds
+- A portable Windows zip
+- An interface in many languages, following your system or your choice
+- Workspace navigation: Quick Switcher, wikilinks and folder search across subfolders
+- File history with a diff and one-click restore
+- An optional AI assistant that proposes edits you accept or reject
+- Custom shortcuts, custom CSS and adjustable reading width
 
-- **winget submission** so `winget install Razee4315.Paperling` works.
-- **macOS builds** — add `macos-latest` to the release matrix and publish a
-  `.dmg` (unblocks a Homebrew cask).
-- **Portable Windows build** (zipped `.exe`) for first-class Scoop support.
-- **Flathub** package for Linux discovery.
+The [changelog](CHANGELOG.md) has the details.
 
-## 🟣 Later
+## Next
 
-- **Export polish** — PDF/HTML theming options, configurable page size.
-- **More diagram/preview formats** as requested by users.
-- **Per-folder workspace** niceties (quick switch).
-- **Accessibility pass** — screen-reader audit of the editor and dialogs.
+- **Package managers** ([#212](https://github.com/Razee4315/Paperling/issues/212),
+  [#327](https://github.com/Razee4315/Paperling/issues/327)): a Scoop bucket first,
+  then winget and a Homebrew tap. The manifests are in [`packaging/`](packaging/).
+- **Everyday reliability**: bugs that get in the way of reading and writing.
 
-## 💡 Ideas / discussion
+## Later
 
-These aren't committed — open or upvote an issue if you want one:
+- Flathub, AUR and an apt repository for Linux.
+- More control over PDF and HTML export, such as page size.
+- A full screen reader check of the editor and dialogs.
 
-- Plugin/snippet system
-- Sync or vault-style multi-file navigation
-- Additional themes contributed by the community
-- Localization / i18n
+## Ideas
+
+Nobody has committed to these. Open an issue, or add a 👍 to an existing one, if
+you want one:
+
+- Your own snippets, or a small plugin system
+- Sync between devices
+- Themes made by the community
+- More interface languages
+- Signed Windows builds and a notarized macOS build, so systems stop warning on
+  first launch (both need paid certificates)
 
 ## How priorities are set
 
 1. Bugs that affect everyday writing come first.
-2. Then high-leverage discovery/distribution work (more users → more feedback).
-3. Then features with clear demand (👍 on issues) and reasonable scope.
+2. Then things that make Paperling easier to install and update.
+3. Then features people ask for that fit a small, simple app.
 
-Have a different idea? [Open an issue](https://github.com/Razee4315/Paperling/issues/new/choose)
-or start a discussion — early feedback shapes this list.
+Have a different idea? [Open an issue](https://github.com/Razee4315/Paperling/issues/new/choose).

@@ -156,19 +156,49 @@ Dark, Graphite, Nord, Midnight, Light, Paper, and Dracula — all tuned for WCAG
 
 ## <img src="images/art/icon-rocket.png" width="30" alt=""> Installation
 
-Download the latest release from the [Releases](https://github.com/Razee4315/Paperling/releases) page.
+Download the latest release from the [Releases](https://github.com/Razee4315/Paperling/releases/latest) page and pick the file for your device.
 
-### Available Formats
+| Your device | File to pick (its name ends in) |
+| --- | --- |
+| **Windows**, almost every PC (Intel or AMD) | `x64-setup.exe` |
+| **Windows on ARM** only, such as Snapdragon laptops | `arm64-setup.exe` |
+| **Windows**, no installer | `x64-portable.zip` |
+| **macOS**, Apple Silicon or Intel | `universal.dmg` |
+| **Linux**, Debian or Ubuntu | `amd64.deb` |
+| **Linux**, Fedora or openSUSE | `x86_64.rpm` |
+| **Linux**, anything else | `amd64.AppImage` |
+| **Android** 10 or newer, arm64 | `aarch64.apk` (allow "install unknown apps" once) |
 
-| Platform    | Formats                                    |
-| ----------- | ------------------------------------------ |
-| **Windows** | `.msi` installer · `.exe` (NSIS) installer |
-| **macOS**   | `.dmg` (Apple Silicon + Intel, universal)  |
-| **Linux**   | `.AppImage` · `.deb` · `.rpm`              |
-| **Android** | `.apk` (arm64-v8a; allow "install unknown apps" once when installing) |
+Not sure about your Windows PC? Open _Settings → System → About_. "x64-based
+processor" means x64, and "ARM-based processor" means arm64.
+
+There are also `.msi` files for managed PCs. Use either the `.msi` or the
+`setup.exe`, not both, or Windows can list Paperling twice.
+
+### Scoop (Windows)
+
+```powershell
+scoop bucket add paperling https://github.com/Razee4315/scoop-bucket
+scoop install paperling
+```
+
+Update with `scoop update paperling`, not with the update prompt inside the app.
+
+### Nix (x86_64 Linux)
+
+```sh
+nix run github:Razee4315/Paperling
+```
+
+### If your system shows a warning
 
 > **Note:** builds aren't code-signed yet, so Windows SmartScreen or macOS
 > Gatekeeper may warn on first launch. On Windows choose _More info → Run anyway_.
+>
+> **Windows says "This app can't run on your PC":** the arm64 version was
+> installed on an Intel or AMD PC. Uninstall every Paperling entry in _Settings →
+> Apps_, then install the `x64-setup.exe` file. From version 1.5.0 the arm64
+> installer stops with a message on the wrong kind of PC.
 >
 > **macOS:** recent macOS versions report an unsigned app as _"damaged and
 > can't be opened"_ — right-click → _Open_ does **not** clear that message.
@@ -187,9 +217,9 @@ Download the latest release from the [Releases](https://github.com/Razee4315/Pap
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/) (v18+)
-- [Bun](https://bun.sh/) (recommended) or npm
-- [Rust](https://www.rust-lang.org/tools/install)
+- [Bun](https://bun.sh/) (1.4 or newer)
+- [Rust](https://www.rust-lang.org/tools/install) and the
+  [Tauri system packages](https://v2.tauri.app/start/prerequisites/) for your OS
 
 ### Setup
 
@@ -203,6 +233,9 @@ bun install
 
 # Run in development mode
 bun run tauri dev
+
+# Run the tests
+bun run test
 
 # Build for production
 bun run tauri build
@@ -243,7 +276,7 @@ Contributions are very welcome — code, docs, bug reports, or ideas.
 
 - 🌱 **New here?** Browse [`good first issue`](https://github.com/Razee4315/Paperling/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) — small, scoped tasks to get started.
 - 🗺️ See the [Roadmap](ROADMAP.md) for where Paperling is headed and where help is wanted.
-- 📦 Want to help with distribution? See [`packaging/`](packaging/) (winget, Scoop, and more).
+- 📦 Want to help with distribution? See [`packaging/`](packaging/) (Scoop, winget, Homebrew, and Nix).
 - 📋 Please read the [Contributing Guidelines](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md) before opening a pull request.
 
 Even a ⭐ helps others discover the project.

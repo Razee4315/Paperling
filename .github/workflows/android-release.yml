@@ -2,11 +2,11 @@ name: Android Release APK
 
 # Builds the arm64 release APK and attaches it to an EXISTING GitHub
 # release. Exists so the Android artifact can be built, fixed and
-# re-shipped independently of the desktop Release matrix: desktop legs
-# publish the release, then this workflow is dispatched with that
-# version to hang the APK on it. Same recipe as android-build.yml, with
-# two differences: the APK is signed with the cached release keystore
-# (not the debug key), and the result goes onto the release instead of
+# re-shipped independently of the desktop Release matrix. The release can
+# still be a draft (release.yml only builds drafts now) or already published;
+# this never publishes anything itself. Same recipe as android-build.yml, with
+# two differences: the APK is signed with the release keystore (not the
+# debug key), and the result goes onto the release instead of
 # run artifacts.
 #
 # Inputs:
@@ -65,7 +65,7 @@ jobs:
           key: aarch64-linux-android
 
       - name: Setup Java 17 (Android Gradle Plugin requirement)
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: 17

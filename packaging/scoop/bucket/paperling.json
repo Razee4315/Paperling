@@ -1,0 +1,28 @@
+{
+    "version": "1.4.0",
+    "description": "No-setup Markdown reader and editor with live preview, math, diagrams and an optional AI assistant.",
+    "homepage": "https://github.com/Razee4315/Paperling",
+    "license": "Apache-2.0",
+    "notes": "Update with 'scoop update paperling' instead of the update prompt inside the app. The prompt runs the normal installer, which would leave you with a second copy of Paperling outside Scoop.",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/Razee4315/Paperling/releases/download/v1.4.0/Paperling_1.4.0_x64-portable.zip",
+            "hash": "0c4bfe8b1b58c394d77e81fb8da98871febc60766dac47382d13968a5ec5fbf1"
+        }
+    },
+    "bin": "Paperling.exe",
+    "shortcuts": [
+        [
+            "Paperling.exe",
+            "Paperling"
+        ]
+    ],
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/Razee4315/Paperling/releases/download/v$version/Paperling_$version_x64-portable.zip"
+            }
+        }
+    }
+}
