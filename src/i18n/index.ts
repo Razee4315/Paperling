@@ -34,6 +34,7 @@ type LazyLocale = Exclude<Locale, "en">;
 /** Dynamic chunk loaders for non-English dictionaries (~310 KB off cold-start main bundle). */
 const LOADERS: Record<LazyLocale, () => Promise<{ default: Dict }>> = {
     "zh-CN": () => import("./zh-CN"),
+    "zh-TW": () => import("./zh-TW"),
     es: () => import("./es"),
     fr: () => import("./fr"),
     de: () => import("./de"),

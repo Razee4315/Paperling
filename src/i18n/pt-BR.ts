@@ -164,6 +164,8 @@ const ptBR: Dict = {
         duplicated: "\"{name}\" criado",
         copyPath: "Copiar caminho",
         revealInFolder: "Mostrar na pasta",
+        openNotes: "Abrir notas",
+        openFromDevice: "Abrir do dispositivo…",
     },
 
     toc: {
@@ -174,6 +176,8 @@ const ptBR: Dict = {
         filterAria: "Filtrar títulos",
         empty: "Nenhum título ainda.",
         noMatches: "Sem correspondências",
+        addHeadingBefore: "Digite ",
+        addHeadingAfter: " para adicionar um.",
     },
 
     backlinks: {
@@ -358,11 +362,13 @@ const ptBR: Dict = {
         copyRich: "Copiar como texto formatado",
         copyHtml: "Copiar como HTML",
         copyRichTitle: "Cole no Word, Gmail ou Google Docs mantendo a formatação",
+        exportHtml: "Exportar como HTML…",
     },
 
     history: {
         title: "Histórico do arquivo: {name}",
-        hint: "Mantido neste computador. Vermelho mostra o que havia na versão; verde o que foi adicionado depois.",
+        menuLabel: "Histórico do arquivo",
+        hint: "Mantido neste dispositivo. Vermelho mostra o que havia na versão; verde o que foi adicionado depois.",
         empty: "Nenhuma versão anterior ainda. O Paperling salva uma cópia sempre que o arquivo é aberto ou salvo.",
         versions: "Versões",
         opened: "Aberto",
@@ -607,7 +613,7 @@ const ptBR: Dict = {
         reopenSession: "Reabrir última sessão ao iniciar",
         reopenSessionHint: "Restaura as abas salvas ao abrir. Trabalho não salvo é sempre recuperado",
         keepHistory: "Manter histórico de arquivos",
-        keepHistoryHint: "Salva versões anteriores dos seus arquivos neste computador por 30 dias. Encontre em Histórico do arquivo na paleta de comandos",
+        keepHistoryHint: "Salva versões anteriores dos seus arquivos neste dispositivo por 30 dias. Encontre em Histórico do arquivo na paleta de comandos",
         clearHistory: "Limpar histórico de arquivos",
         clearHistoryHint: "Excluir todas as versões salvas. Seus arquivos não são alterados",
         clear: "Limpar",
@@ -826,6 +832,7 @@ const ptBR: Dict = {
 
     aiBubble: {
         ariaLabel: "Assistente de IA",
+        hideAssistant: "Ocultar assistente de IA",
         rewrite: "Reescrever",
         shorten: "Encurtar",
         expand: "Expandir",

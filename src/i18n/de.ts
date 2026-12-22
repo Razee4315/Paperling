@@ -164,6 +164,8 @@ const de: Dict = {
         duplicated: "„{name}“ erstellt",
         copyPath: "Pfad kopieren",
         revealInFolder: "Im Ordner anzeigen",
+        openNotes: "Notizen öffnen",
+        openFromDevice: "Vom Gerät öffnen…",
     },
 
     toc: {
@@ -174,6 +176,8 @@ const de: Dict = {
         filterAria: "Überschriften filtern",
         empty: "Noch keine Überschriften.",
         noMatches: "Keine Treffer",
+        addHeadingBefore: "Gib ",
+        addHeadingAfter: " ein, um eine hinzuzufügen.",
     },
 
     backlinks: {
@@ -358,11 +362,13 @@ const de: Dict = {
         copyRich: "Als formatierten Text kopieren",
         copyHtml: "Als HTML kopieren",
         copyRichTitle: "In Word, Gmail oder Google Docs mit Formatierung einfügen",
+        exportHtml: "Als HTML exportieren…",
     },
 
     history: {
         title: "Dateiverlauf: {name}",
-        hint: "Auf diesem Computer gespeichert. Rot zeigt den früheren Stand, Grün Ihre Ergänzungen.",
+        menuLabel: "Dateiverlauf",
+        hint: "Auf diesem Gerät gespeichert. Rot zeigt den früheren Stand, Grün Ihre Ergänzungen.",
         empty: "Noch keine früheren Versionen. Paperling sichert bei jedem Öffnen und Speichern eine Kopie.",
         versions: "Versionen",
         opened: "Geöffnet",
@@ -826,6 +832,7 @@ const de: Dict = {
 
     aiBubble: {
         ariaLabel: "KI-Assistent",
+        hideAssistant: "KI-Assistent ausblenden",
         rewrite: "Umschreiben",
         shorten: "Kürzen",
         expand: "Erweitern",

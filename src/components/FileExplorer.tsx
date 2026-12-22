@@ -485,7 +485,7 @@ function FileExplorerImpl({
                         className="btn-press w-full flex items-center gap-3 px-4 py-2.5 text-left text-sm text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] border-b border-[var(--border-subtle)] transition-colors"
                     >
                         <span className="material-symbols-outlined text-[18px]">drive_file_move</span>
-                        Open from device…
+                        {t("explorer.openFromDevice")}
                     </button>
                 )}
                 {nameEdit && nameEdit.mode !== "rename" && (

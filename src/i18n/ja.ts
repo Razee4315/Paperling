@@ -161,6 +161,8 @@ const ja: Dict = {
         duplicated: "「{name}」を作成しました",
         copyPath: "パスをコピー",
         revealInFolder: "フォルダーで表示",
+        openNotes: "ノートを開く",
+        openFromDevice: "デバイスから開く…",
     },
 
     toc: {
@@ -171,6 +173,8 @@ const ja: Dict = {
         filterAria: "見出しを絞り込む",
         empty: "見出しはまだありません。",
         noMatches: "一致する見出しがありません",
+        addHeadingBefore: "見出しを追加するには ",
+        addHeadingAfter: " を入力。",
     },
 
     backlinks: {
@@ -346,11 +350,13 @@ const ja: Dict = {
         copyRich: "リッチテキストとしてコピー",
         copyHtml: "HTML としてコピー",
         copyRichTitle: "書式を保ったまま Word、Gmail、Google ドキュメントに貼り付けます",
+        exportHtml: "HTML として書き出す…",
     },
 
     history: {
         title: "ファイル履歴: {name}",
-        hint: "このコンピューターに保存されています。赤が以前のバージョン、緑が追加された部分です。",
+        menuLabel: "ファイル履歴",
+        hint: "このデバイスに保存されています。赤が以前のバージョン、緑が追加された部分です。",
         empty: "以前のバージョンはまだありません。ファイルを開いたり保存したりするたびにコピーが保存されます。",
         versions: "バージョン",
         opened: "開いた時刻",
@@ -594,7 +600,7 @@ const ja: Dict = {
         reopenSession: "起動時に前回のセッションを復元",
         reopenSessionHint: "前回のタブを復元します。未保存の編集中データは常に復元されます",
         keepHistory: "ファイル履歴を保存",
-        keepHistoryHint: "過去のバージョンをこの PC に 30 日間保存します。コマンドパレットの「ファイル履歴」から参照できます",
+        keepHistoryHint: "過去のバージョンをこのデバイスに 30 日間保存します。コマンドパレットの「ファイル履歴」から参照できます",
         clearHistory: "ファイル履歴を消去",
         clearHistoryHint: "保存済みの旧バージョンをすべて削除します。ファイル本体は変更されません",
         clear: "消去",
@@ -813,6 +819,7 @@ const ja: Dict = {
 
     aiBubble: {
         ariaLabel: "AI アシスト",
+        hideAssistant: "AI アシスタントを隠す",
         rewrite: "書き直し",
         shorten: "要約・短縮",
         expand: "詳しく展開",

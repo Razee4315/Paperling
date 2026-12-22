@@ -164,6 +164,8 @@ const fr: Dict = {
         duplicated: "« {name} » créé",
         copyPath: "Copier le chemin",
         revealInFolder: "Afficher dans le dossier",
+        openNotes: "Ouvrir les notes",
+        openFromDevice: "Ouvrir depuis l’appareil…",
     },
 
     toc: {
@@ -174,6 +176,8 @@ const fr: Dict = {
         filterAria: "Filtrer les titres",
         empty: "Aucun titre pour l’instant.",
         noMatches: "Aucune correspondance",
+        addHeadingBefore: "Tapez ",
+        addHeadingAfter: " pour en ajouter un.",
     },
 
     backlinks: {
@@ -358,11 +362,13 @@ const fr: Dict = {
         copyRich: "Copier en texte enrichi",
         copyHtml: "Copier en HTML",
         copyRichTitle: "Collez dans Word, Gmail ou Google Docs en conservant la mise en forme",
+        exportHtml: "Exporter en HTML…",
     },
 
     history: {
         title: "Historique du fichier : {name}",
-        hint: "Conservé sur cet ordinateur. En rouge ce que contenait la version, en vert ce qui a été ajouté depuis.",
+        menuLabel: "Historique du fichier",
+        hint: "Conservé sur cet appareil. En rouge ce que contenait la version, en vert ce qui a été ajouté depuis.",
         empty: "Aucune version antérieure pour l’instant. Paperling enregistre une copie à chaque ouverture ou sauvegarde.",
         versions: "Versions",
         opened: "Ouvert",
@@ -607,7 +613,7 @@ const fr: Dict = {
         reopenSession: "Rouvrir la dernière session au démarrage",
         reopenSessionHint: "Restaurer les onglets enregistrés au lancement. Le travail non enregistré est toujours récupéré",
         keepHistory: "Conserver l’historique des fichiers",
-        keepHistoryHint: "Enregistrer les versions antérieures sur cet ordinateur pendant 30 jours. Retrouvez-les via Historique du fichier dans la palette de commandes",
+        keepHistoryHint: "Enregistrer les versions antérieures sur cet appareil pendant 30 jours. Retrouvez-les via Historique du fichier dans la palette de commandes",
         clearHistory: "Effacer l’historique des fichiers",
         clearHistoryHint: "Supprimer toutes les versions sauvegardées. Vos fichiers ne sont pas modifiés",
         clear: "Effacer",
@@ -826,6 +832,7 @@ const fr: Dict = {
 
     aiBubble: {
         ariaLabel: "Assistant IA",
+        hideAssistant: "Masquer l’assistant IA",
         rewrite: "Réécrire",
         shorten: "Raccourcir",
         expand: "Développer",

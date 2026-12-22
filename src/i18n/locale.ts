@@ -23,17 +23,18 @@ import {
     setLocalePreference as storePreference,
 } from "../utils/persistence";
 
-export type Locale = "en" | "zh-CN" | "es" | "fr" | "de" | "ja" | "ko" | "pt-BR";
+export type Locale = "en" | "zh-CN" | "zh-TW" | "es" | "fr" | "de" | "ja" | "ko" | "pt-BR";
 export type LocalePreference = "system" | Locale;
 
 /** Every language the app can render. Order = the order in the settings list. */
-export const LOCALES: readonly Locale[] = ["en", "zh-CN", "es", "fr", "de", "ja", "ko", "pt-BR"];
+export const LOCALES: readonly Locale[] = ["en", "zh-CN", "zh-TW", "es", "fr", "de", "ja", "ko", "pt-BR"];
 
 /** Endonyms — a language is always listed in its own language, so someone who
  *  can't read the current UI language can still find theirs. */
 export const LOCALE_NAMES: Record<Locale, string> = {
     en: "English",
     "zh-CN": "简体中文",
+    "zh-TW": "繁體中文",
     es: "Español",
     fr: "Français",
     de: "Deutsch",
@@ -44,7 +45,6 @@ export const LOCALE_NAMES: Record<Locale, string> = {
 
 const SUBTAG_TO_LOCALE: Record<string, Locale> = {
     en: "en",
-    zh: "zh-CN",
     es: "es",
     fr: "fr",
     de: "de",
@@ -52,6 +52,19 @@ const SUBTAG_TO_LOCALE: Record<string, Locale> = {
     ko: "ko",
     pt: "pt-BR",
 };
+
+/** Chinese needs the script/region subtags: zh-TW, zh-Hant, zh-HK and zh-MO
+ *  are Traditional, while zh-CN, zh-Hans, zh-SG and bare zh stay Simplified. */
+function localeForTag(tag: string): Locale | undefined {
+    const subtags = tag.trim().toLowerCase().split(/[-_]/).filter(Boolean);
+    const primary = subtags[0];
+    if (primary === "zh") {
+        return subtags.some((subtag) => ["hant", "tw", "hk", "mo"].includes(subtag))
+            ? "zh-TW"
+            : "zh-CN";
+    }
+    return SUBTAG_TO_LOCALE[primary];
+}
 
 /**
  * Best guess at the user's language before they have chosen one. Only the
@@ -63,8 +76,7 @@ export function detectSystemLocale(): Locale {
     const candidates = [navigator.language, ...(navigator.languages ?? [])];
     for (const tag of candidates) {
         if (!tag) continue;
-        const primary = tag.trim().toLowerCase().split(/[-_]/)[0];
-        const match = SUBTAG_TO_LOCALE[primary];
+        const match = localeForTag(tag);
         if (match) return match;
     }
     return "en";
