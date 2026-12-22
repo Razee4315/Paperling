@@ -59,6 +59,18 @@ export const AI_PROVIDERS: AIProvider[] = [
     },
 ];
 
+/**
+ * The presets worth offering on this computer. Rapid-MLX only runs on Apple
+ * Silicon, so on Windows, Linux and phones it was an entry that could never
+ * work. It stays listed wherever it is already set up, so nobody's setting
+ * turns into "Custom" by itself. AI-17.
+ */
+export function visibleProviders(endpoint = "", userAgent = navigator.userAgent): AIProvider[] {
+    const mac = /Macintosh/.test(userAgent) && !/Mobile/.test(userAgent);
+    const current = matchProvider(endpoint)?.id;
+    return AI_PROVIDERS.filter((p) => p.id !== "rapidmlx" || mac || current === "rapidmlx");
+}
+
 const normalize = (url: string) => url.trim().replace(/\/+$/, "");
 
 /** The preset whose endpoint matches, or null (empty or hand-configured). */

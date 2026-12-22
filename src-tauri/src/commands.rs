@@ -872,6 +872,43 @@ async fn trash_path_inner(path: String) -> Result<String, CommandError> {
     Ok(target.to_string_lossy().into_owned())
 }
 
+/// Undo of `trash_path`: move an entry back out of the `.trash` folder it went
+/// into, to where it was. Refuses when something has taken its place since, and
+/// refuses any other move, so this can't be used to shift files around. FILES-13.
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(unused_variables))]
+#[tauri::command]
+pub async fn restore_path(
+    app: tauri::AppHandle,
+    trashed: String,
+    original: String,
+) -> Result<(), CommandError> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        ensure_mobile_path_allowed(&app, std::path::Path::new(&trashed)).map_err(CommandError::WriteError)?;
+        ensure_mobile_path_allowed(&app, std::path::Path::new(&original)).map_err(CommandError::WriteError)?;
+    }
+    restore_path_inner(trashed, original).await
+}
+
+async fn restore_path_inner(trashed: String, original: String) -> Result<(), CommandError> {
+    let source = PathBuf::from(&trashed);
+    let target = PathBuf::from(&original);
+    let trash = source.parent().filter(|dir| dir.file_name() == Some(std::ffi::OsStr::new(".trash")));
+    let from_here = trash.is_some_and(|dir| dir.parent().is_some() && dir.parent() == target.parent());
+    let (true, Some(name)) = (from_here, target.file_name()) else {
+        return Err(CommandError::WriteError("Only a deleted item can be restored".into()));
+    };
+    if tokio::fs::symlink_metadata(&source).await.is_err() {
+        return Err(CommandError::FileNotFound(trashed));
+    }
+    if tokio::fs::symlink_metadata(&target).await.is_ok() {
+        return Err(CommandError::WriteError(format!("\"{}\" already exists", name.to_string_lossy())));
+    }
+    tokio::fs::rename(&source, &target)
+        .await
+        .map_err(|e| CommandError::WriteError(e.to_string()))
+}
+
 /// A single matching line within a file.
 #[derive(Debug, Serialize)]
 pub struct SearchMatch {
@@ -2061,6 +2098,18 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&t1).unwrap(), "A");
             assert_eq!(std::fs::read_to_string(&t2).unwrap(), "C2");
             assert!(!dir.join("c.md").exists());
+
+            // Undo puts one back under its old name; the second can't follow,
+            // because that would overwrite the first. FILES-13.
+            let original = dir.join("c.md").to_string_lossy().into_owned();
+            restore_path_inner(t2.clone(), original.clone()).await.unwrap();
+            assert_eq!(std::fs::read_to_string(&original).unwrap(), "C2");
+            assert!(restore_path_inner(t1.clone(), original.clone()).await.is_err());
+            assert_eq!(std::fs::read_to_string(&t1).unwrap(), "A");
+            // Only out of .trash, and only back to the folder beside it.
+            let elsewhere = dir.join("sub").join("c.md").to_string_lossy().into_owned();
+            assert!(restore_path_inner(t1, elsewhere).await.is_err());
+            assert!(restore_path_inner(original.clone(), format!("{original}.moved")).await.is_err());
 
             std::fs::remove_dir_all(&dir).ok();
         });

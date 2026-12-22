@@ -9,7 +9,7 @@ export function isValidEndpoint(raw: string): boolean {
     catch { return false; }
 }
 
-function isLoopbackHost(hostname: string): boolean {
+export function isLoopbackHost(hostname: string): boolean {
     const host = hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
     return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
 }

@@ -52,6 +52,12 @@ const de: Dict = {
         errorBody: "In Paperling ist ein unerwarteter Fehler aufgetreten. Ihre Dateidaten sollten sicher sein.",
         tryAgain: "Erneut versuchen",
         welcomeTour: "Einführungstour",
+        updateRestart: "Paperling startet neu, um das Update abzuschließen",
+        saveThemUpdate: "Diese Dateien enthalten ungespeicherte Änderungen. Möchten Sie sie vor dem Update speichern?",
+        updatePortable: "Dies ist eine portable Kopie, die sich nicht selbst aktualisieren kann. Laden Sie die neue Version herunter und ersetzen Sie diese Kopie damit. Ihre Notizen und Einstellungen bleiben erhalten.",
+        updateScoop: "Mit Scoop installiert? Führen Sie stattdessen aus:",
+        openDownloadPage: "Download-Seite öffnen",
+        updateFailedNext: "Paperling funktioniert weiter wie bisher. Versuchen Sie es erneut oder laden Sie die neue Version selbst herunter.",
     },
 
     tableToolbar: {
@@ -136,6 +142,11 @@ const de: Dict = {
         versionRestored: "Version wiederhergestellt. Speichern zum Behalten oder rückgängig machen",
         imageImported: "Bild zu ./images/ hinzugefügt",
         imageDropSaveFirst: "Speichern Sie diese Notiz zuerst, bevor Sie Bilder ablegen",
+        autosaveRetry: "{message} Ihr Text ist noch da, und Paperling versucht es weiter.",
+        tabUnreachable: "„{name}“ konnte nicht wieder geöffnet werden. Die Datei wurde vielleicht verschoben oder gelöscht, oder ihr Laufwerk ist nicht verbunden.",
+        tabsUnreachable: "{count} Notizen konnten nicht wieder geöffnet werden: {names}. Sie wurden vielleicht verschoben oder gelöscht, oder ihr Laufwerk ist nicht verbunden.",
+        exportBlocked: "Die {format}-Datei konnte nicht geschrieben werden. Falls sie in einem anderen Programm geöffnet ist, schließen Sie sie dort und exportieren Sie erneut, oder wählen Sie einen anderen Namen oder Ordner.",
+        exportDiskFull: "{format}-Export fehlgeschlagen: Der Datenträger ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.",
     },
 
     explorer: {
@@ -166,6 +177,14 @@ const de: Dict = {
         revealInFolder: "Im Ordner anzeigen",
         openNotes: "Notizen öffnen",
         openFromDevice: "Vom Gerät öffnen…",
+        trashTitle: "In den Papierkorb verschieben",
+        trashAskFile: "„{name}“ in den Ordner .trash verschieben? Im Dateibereich können Sie das rückgängig machen.",
+        trashAskFolder: "Den Ordner „{name}“ mit seinem gesamten Inhalt in den Ordner .trash verschieben? Im Dateibereich können Sie das rückgängig machen.",
+        trashed: "„{name}“ gelöscht",
+        undoTrash: "Rückgängig",
+        undoTrashDismiss: "Ausblenden",
+        untrashed: "„{name}“ wiederhergestellt",
+        nameTaken: "Hier gibt es schon etwas mit dem Namen „{name}“. Versuchen Sie einen anderen Namen.",
     },
 
     toc: {
@@ -747,6 +766,7 @@ const de: Dict = {
         saveCopy: "Kopie speichern…",
         loadFromDisk: "Vom Datenträger laden",
         keepMine: "Meine Version behalten",
+        bothKept: "Nichts geht verloren: Die nicht gewählte Version bleibt im Dateiverlauf.",
     },
 
     moreMenu: {
@@ -867,6 +887,44 @@ const de: Dict = {
         fullscreenDialogAria: "Vollbildansicht des Diagramms",
         closeFullscreenAria: "Vollbild schließen",
         viewportAria: "Diagramm — + oder - zum Zoomen, 0 zum Zurücksetzen",
+    },
+
+    // Why a file could not be opened or saved, and what to do next. ERR-01.
+    fileError: {
+        openMissing: "„{name}“ wurde nicht gefunden. Die Datei wurde vielleicht verschoben, umbenannt oder gelöscht, oder ihr Laufwerk ist nicht verbunden.",
+        openDenied: "Sie haben keine Berechtigung, „{name}“ zu öffnen. Kopieren Sie die Datei in einen eigenen Ordner und öffnen Sie die Kopie.",
+        openInUse: "Ein anderes Programm verwendet „{name}“. Schließen Sie die Datei dort und versuchen Sie es erneut.",
+        openUnreachable: "„{name}“ ist gerade nicht erreichbar. Prüfen Sie, ob das Laufwerk oder der Netzwerkordner verbunden ist.",
+        openTooLarge: "„{name}“ ist zu groß. Paperling öffnet Dateien bis 50 MB.",
+        openNotText: "„{name}“ ist keine Textdatei, daher kann Paperling sie nicht anzeigen. Öffnen Sie sie mit dem Programm, das sie erstellt hat.",
+        openFailed: "„{name}“ konnte nicht geöffnet werden: {message}",
+        saveMissing: "„{name}“ konnte nicht gespeichert werden: Der Ordner wurde verschoben oder gelöscht, oder das Laufwerk ist nicht verbunden. Mit „Speichern unter“ sichern Sie Ihren Text an einem anderen Ort.",
+        saveDenied: "„{name}“ konnte nicht gespeichert werden: Die Datei ist geschützt oder in einem anderen Programm geöffnet. Schließen Sie sie dort oder speichern Sie mit „Speichern unter“ eine Kopie an einem anderen Ort.",
+        saveReadOnly: "„{name}“ ist schreibgeschützt und wurde nicht gespeichert. Mit „Speichern unter“ sichern Sie Ihre Änderungen in einer Kopie.",
+        saveDiskFull: "„{name}“ konnte nicht gespeichert werden: Der Datenträger ist voll. Geben Sie Speicherplatz frei und speichern Sie erneut.",
+        saveTooLarge: "„{name}“ überschreitet die Grenze von 50 MB und wurde nicht gespeichert. Teilen Sie den Text in kleinere Notizen auf.",
+        saveFailed: "„{name}“ konnte nicht gespeichert werden: {message}",
+    },
+
+    // Why an AI request failed, and what to do next. AI-16.
+    aiError: {
+        notSetUp: "Die KI ist noch nicht eingerichtet. Öffnen Sie Einstellungen → KI und wählen Sie einen Dienst.",
+        badAddress: "Die KI-Adresse ist kein gültiger Link. Sie muss mit https:// oder http:// beginnen. Prüfen Sie sie unter Einstellungen → KI.",
+        noModel: "Es ist kein KI-Modell ausgewählt. Tragen Sie unter Einstellungen → KI eines ein.",
+        key: "Der KI-Dienst hat Ihren API-Schlüssel nicht akzeptiert. Fügen Sie ihn unter Einstellungen → KI erneut ein.",
+        modelMissing: "Der KI-Dienst kennt das Modell „{model}“ nicht. Prüfen Sie den Modellnamen unter Einstellungen → KI.",
+        modelNotPulled: "Ollama hat das Modell „{model}“ noch nicht. Führen Sie „ollama pull {model}“ in einem Terminal aus oder wählen Sie unter Einstellungen → KI ein anderes Modell.",
+        notFound: "Unter dieser Adresse gibt es keinen KI-Dienst (404). Prüfen Sie die Adresse unter Einstellungen → KI.",
+        limit: "Beim KI-Dienst ist ein Limit erreicht. Warten Sie eine Minute und versuchen Sie es erneut, oder prüfen Sie dort Ihren Tarif.",
+        down: "Der KI-Dienst hat gerade Probleme ({status}). Versuchen Sie es in ein paar Minuten erneut.",
+        refused: "Der KI-Dienst konnte die Anfrage nicht verarbeiten ({status}). Prüfen Sie Modell und Adresse unter Einstellungen → KI.",
+        offline: "Sie sind offline. Stellen Sie eine Internetverbindung her und versuchen Sie es erneut.",
+        unreachable: "{host} ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und dann die Adresse unter Einstellungen → KI.",
+        localDown: "{name} antwortet nicht. Starten Sie es auf diesem Computer und versuchen Sie es erneut.",
+        timeout: "Der KI-Dienst hat nicht innerhalb von {seconds} Sekunden geantwortet. Versuchen Sie es erneut oder wählen Sie unter Einstellungen → KI ein schnelleres Modell.",
+        dropped: "Die Verbindung brach ab, bevor die Antwort fertig war. Versuchen Sie es erneut.",
+        empty: "Die KI hat eine leere Antwort geschickt. Versuchen Sie es erneut oder wählen Sie unter Einstellungen → KI ein anderes Modell.",
+        openSettings: "Einstellungen öffnen",
     },
 };
 

@@ -67,6 +67,12 @@ const zhTW: Dict = {
         errorBody: "Paperling 遇到了意外錯誤。你的檔案資料應該是安全的。",
         tryAgain: "重試",
         welcomeTour: "新手引導",
+        updateRestart: "Paperling 將重新啟動以完成更新",
+        saveThemUpdate: "這些檔案有未儲存的修改。要在更新前儲存嗎？",
+        updatePortable: "這是免安裝版，無法自行更新。請下載新版本並取代目前的檔案。你的筆記和設定會保留。",
+        updateScoop: "如果是透過 Scoop 安裝的，請改為執行：",
+        openDownloadPage: "開啟下載頁面",
+        updateFailedNext: "Paperling 仍可照常使用。請重試，或自行下載新版本。",
     },
 
     tableToolbar: {
@@ -148,6 +154,11 @@ const zhTW: Dict = {
         versionRestored: "已還原版本。儲存以保留，或復原以退回",
         imageImported: "已將圖片新增到 ./images/",
         imageDropSaveFirst: "請先儲存此筆記，再拖入圖片",
+        autosaveRetry: "{message}你的文字還在這裡，Paperling 會繼續嘗試儲存。",
+        tabUnreachable: "無法重新開啟「{name}」。它可能已被移動或刪除，或者所在的磁碟機未連接。",
+        tabsUnreachable: "無法重新開啟 {count} 篇筆記：{names}。它們可能已被移動或刪除，或者所在的磁碟機未連接。",
+        exportBlocked: "無法寫入 {format} 檔案。如果它正在其他程式中開啟，請先關閉再重新匯出，或換一個名稱或資料夾。",
+        exportDiskFull: "無法匯出 {format}：磁碟已滿。請騰出一些空間後重試。",
     },
 
     explorer: {
@@ -178,6 +189,14 @@ const zhTW: Dict = {
         revealInFolder: "在資料夾中顯示",
         openNotes: "開啟筆記",
         openFromDevice: "從裝置開啟…",
+        trashTitle: "移到資源回收筒",
+        trashAskFile: "將「{name}」移到 .trash 資料夾？你可以在檔案側邊欄中復原。",
+        trashAskFolder: "將資料夾「{name}」及其中的所有內容移到 .trash 資料夾？你可以在檔案側邊欄中復原。",
+        trashed: "已刪除「{name}」",
+        undoTrash: "復原",
+        undoTrashDismiss: "關閉提示",
+        untrashed: "已還原「{name}」",
+        nameTaken: "這裡已經有名為「{name}」的項目。請換一個名稱。",
     },
 
     toc: {
@@ -754,6 +773,7 @@ const zhTW: Dict = {
         saveCopy: "另存新檔副本…",
         loadFromDisk: "從磁碟載入",
         keepMine: "保留我的版本",
+        bothKept: "不會遺失任何內容：未選擇的版本會保留在檔案歷史中。",
     },
 
     moreMenu: {
@@ -874,6 +894,44 @@ const zhTW: Dict = {
         fullscreenDialogAria: "圖表全螢幕檢視",
         closeFullscreenAria: "關閉全螢幕圖表",
         viewportAria: "圖表 — 按 + 或 - 縮放，按 0 重設",
+    },
+
+    // Why a file could not be opened or saved, and what to do next. ERR-01.
+    fileError: {
+        openMissing: "找不到「{name}」。它可能已被移動、重新命名或刪除，或者所在的磁碟機未連接。",
+        openDenied: "你沒有開啟「{name}」的權限。請將它複製到你自己的資料夾，再開啟副本。",
+        openInUse: "其他程式正在使用「{name}」。請在那裡關閉它，然後重試。",
+        openUnreachable: "目前無法存取「{name}」。請檢查其磁碟機或網路資料夾是否已連接。",
+        openTooLarge: "「{name}」太大，無法開啟。Paperling 支援最大 50 MB 的檔案。",
+        openNotText: "「{name}」不是文字檔，Paperling 無法顯示。請用建立它的程式開啟。",
+        openFailed: "無法開啟「{name}」：{message}",
+        saveMissing: "無法儲存「{name}」：它所在的資料夾已被移動或刪除，或者磁碟機未連接。請使用「另存新檔」將文字儲存到其他位置。",
+        saveDenied: "無法儲存「{name}」：它受保護，或正在其他程式中開啟。請在那裡關閉它，或使用「另存新檔」在其他位置儲存副本。",
+        saveReadOnly: "「{name}」是唯讀檔案，未能儲存。請使用「另存新檔」將修改儲存到副本。",
+        saveDiskFull: "無法儲存「{name}」：磁碟已滿。請騰出一些空間後再儲存。",
+        saveTooLarge: "「{name}」超過 50 MB 上限，未能儲存。請將它拆分成較小的筆記。",
+        saveFailed: "無法儲存「{name}」：{message}",
+    },
+
+    // Why an AI request failed, and what to do next. AI-16.
+    aiError: {
+        notSetUp: "尚未設定 AI。請開啟設定 → AI 並選擇一個服務。",
+        badAddress: "AI 位址不是有效連結。它應以 https:// 或 http:// 開頭。請在設定 → AI 中檢查。",
+        noModel: "尚未選擇 AI 模型。請在設定 → AI 中新增。",
+        key: "AI 服務不接受你的 API 金鑰。請在設定 → AI 中重新貼上。",
+        modelMissing: "AI 服務沒有名為「{model}」的模型。請在設定 → AI 中檢查模型名稱。",
+        modelNotPulled: "Ollama 還沒有「{model}」模型。請在終端機執行「ollama pull {model}」，或在設定 → AI 中選擇其他模型。",
+        notFound: "此位址沒有 AI 服務 (404)。請在設定 → AI 中檢查位址。",
+        limit: "你已達到 AI 服務的使用上限。請稍等一分鐘後重試，或在該服務中查看你的方案。",
+        down: "AI 服務出現問題 ({status})。請過幾分鐘再試。",
+        refused: "AI 服務無法處理該請求 ({status})。請在設定 → AI 中檢查模型和位址。",
+        offline: "你已離線。請連上網際網路後重試。",
+        unreachable: "無法連線到 {host}。請先檢查網路連線，再檢查設定 → AI 中的位址。",
+        localDown: "{name} 沒有回應。請在這臺電腦上啟動它，然後重試。",
+        timeout: "AI 服務在 {seconds} 秒內沒有回應。請重試，或在設定 → AI 中選擇更快的模型。",
+        dropped: "回覆完成前連線中斷了。請重試。",
+        empty: "AI 傳回了空白回覆。請重試，或在設定 → AI 中選擇其他模型。",
+        openSettings: "開啟設定",
     },
 };
 

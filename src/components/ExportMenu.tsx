@@ -4,6 +4,7 @@ import { useDropdownKeyboard } from '../hooks/useDropdownKeyboard';
 import iconExportPdf from '../assets/mascot/icon-export-pdf.png';
 import iconPaperPlane from '../assets/mascot/icon-paper-plane.png';
 import { useI18n } from '../i18n';
+import { describeExportError } from '../utils/fileErrors';
 
 // The export module isn't needed for first paint, so we import it on demand to
 // keep it out of the main chunk. Caching the promise means a second click — or
@@ -21,7 +22,8 @@ interface ExportMenuProps {
     fileName: string;
     getExportHtml?: () => Promise<string>;
     onSuccess?: (format: string) => void;
-    onError?: (format: string) => void;
+    /** Told why, in words for the user. EXPORT-08. */
+    onError?: (message: string) => void;
     /** Copy the rendered document: rich text, or its HTML source. COPY-02. */
     onCopy?: (kind: "rich" | "html") => void;
 }
@@ -97,7 +99,7 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
             }
         } catch (error) {
             console.error(`Failed to export ${format}:`, error);
-            onError?.(format.toUpperCase());
+            onError?.(describeExportError(error, format.toUpperCase()));
         } finally {
             setIsExporting(false);
         }

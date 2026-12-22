@@ -71,6 +71,12 @@ const en = {
         errorBody: "Paperling encountered an unexpected error. Your file data should be safe.",
         tryAgain: "Try Again",
         welcomeTour: "Welcome tour",
+        updateRestart: "Paperling restarts to finish the update",
+        saveThemUpdate: "These files have unsaved changes. Do you want to save them before updating?",
+        updatePortable: "This is a portable copy, so it can't update itself. Download the new version and put it in place of this one. Your notes and settings stay.",
+        updateScoop: "Installed with Scoop? Run this instead:",
+        openDownloadPage: "Open download page",
+        updateFailedNext: "Paperling still works as before. Try again, or download the new version yourself.",
     },
 
     // The floating toolbar over a markdown table.
@@ -155,6 +161,11 @@ const en = {
         versionRestored: "Version restored. Save to keep it, or undo to go back",
         imageImported: "Image added to ./images/",
         imageDropSaveFirst: "Save this note first before dropping images into it",
+        autosaveRetry: "{message} Your text is still here, and Paperling keeps trying.",
+        tabUnreachable: "Couldn't reopen \"{name}\". It may have been moved or deleted, or its drive isn't connected.",
+        tabsUnreachable: "Couldn't reopen {count} notes: {names}. They may have been moved or deleted, or their drive isn't connected.",
+        exportBlocked: "Couldn't write the {format} file. If it's open in another program, close it there and export again, or pick another name or folder.",
+        exportDiskFull: "Couldn't export {format}: the disk is full. Free up some space, then try again.",
     },
 
     // The file panel (explorer) in the left sidebar.
@@ -186,6 +197,14 @@ const en = {
         revealInFolder: "Reveal in folder",
         openNotes: "Open notes",
         openFromDevice: "Open from device…",
+        trashTitle: "Move to trash",
+        trashAskFile: "Move \"{name}\" to the .trash folder? You can undo this in the file panel.",
+        trashAskFolder: "Move the folder \"{name}\" and everything in it to the .trash folder? You can undo this in the file panel.",
+        trashed: "Deleted \"{name}\"",
+        undoTrash: "Undo",
+        undoTrashDismiss: "Dismiss",
+        untrashed: "Restored \"{name}\"",
+        nameTaken: "There's already something called \"{name}\" here. Try another name.",
     },
 
     // The outline (table of contents) overlay.
@@ -791,6 +810,7 @@ const en = {
         saveCopy: "Save a copy…",
         loadFromDisk: "Load from disk",
         keepMine: "Keep my version",
+        bothKept: "Nothing gets lost: the version you don't pick stays in File history.",
     },
 
     moreMenu: {
@@ -911,6 +931,44 @@ const en = {
         fullscreenDialogAria: "Diagram fullscreen view",
         closeFullscreenAria: "Close fullscreen diagram",
         viewportAria: "Diagram — press + or - to zoom, 0 to reset",
+    },
+
+    // Why a file could not be opened or saved, and what to do next. ERR-01.
+    fileError: {
+        openMissing: "Couldn't find \"{name}\". It may have been moved, renamed or deleted, or its drive isn't connected.",
+        openDenied: "You don't have permission to open \"{name}\". Copy it to a folder of your own, then open the copy.",
+        openInUse: "Another program is using \"{name}\". Close it there, then try again.",
+        openUnreachable: "Can't reach \"{name}\" right now. Check that its drive or network folder is connected.",
+        openTooLarge: "\"{name}\" is too big to open. Paperling handles files up to 50 MB.",
+        openNotText: "\"{name}\" isn't a text file, so Paperling can't show it. Open it with the program that made it.",
+        openFailed: "Couldn't open \"{name}\": {message}",
+        saveMissing: "Couldn't save \"{name}\": its folder was moved or deleted, or the drive isn't connected. Use Save As to keep your text somewhere else.",
+        saveDenied: "Couldn't save \"{name}\": it's protected, or another program has it open. Close it there, or use Save As to save a copy somewhere else.",
+        saveReadOnly: "\"{name}\" is read-only, so it wasn't saved. Use Save As to keep your changes in a copy.",
+        saveDiskFull: "Couldn't save \"{name}\": the disk is full. Free up some space, then save again.",
+        saveTooLarge: "\"{name}\" is over the 50 MB limit, so it wasn't saved. Split it into smaller notes.",
+        saveFailed: "Couldn't save \"{name}\": {message}",
+    },
+
+    // Why an AI request failed, and what to do next. AI-16.
+    aiError: {
+        notSetUp: "AI isn't set up yet. Open Settings → AI and pick a service.",
+        badAddress: "The AI address isn't a valid link. It should start with https:// or http://. Check it in Settings → AI.",
+        noModel: "No AI model is chosen. Add one in Settings → AI.",
+        key: "The AI service didn't accept your API key. Paste it again in Settings → AI.",
+        modelMissing: "The AI service doesn't have the model \"{model}\". Check the model name in Settings → AI.",
+        modelNotPulled: "Ollama doesn't have the model \"{model}\" yet. Run \"ollama pull {model}\" in a terminal, or pick another model in Settings → AI.",
+        notFound: "There's no AI service at this address (404). Check the address in Settings → AI.",
+        limit: "You've reached a limit at the AI service. Wait a minute and try again, or check your plan there.",
+        down: "The AI service is having problems ({status}). Try again in a few minutes.",
+        refused: "The AI service couldn't handle the request ({status}). Check the model and address in Settings → AI.",
+        offline: "You're offline. Connect to the internet, then try again.",
+        unreachable: "Couldn't reach {host}. Check your internet connection, then the address in Settings → AI.",
+        localDown: "{name} isn't answering. Start it on this computer, then try again.",
+        timeout: "The AI service didn't answer within {seconds} seconds. Try again, or pick a faster model in Settings → AI.",
+        dropped: "The connection dropped before the reply was finished. Try again.",
+        empty: "The AI sent back an empty reply. Try again, or pick another model in Settings → AI.",
+        openSettings: "Open settings",
     },
 };
 

@@ -12,6 +12,8 @@ interface UnsavedChangesDialogProps {
      *  dialog lists them and the buttons read "Save all" / "Discard all". Omit or
      *  pass a single name for the original single-file wording. */
     dirtyNames?: string[];
+    /** Asked before an update restarts the app, not before closing. UPD-05. */
+    beforeUpdate?: boolean;
 }
 
 export function UnsavedChangesDialog({
@@ -20,6 +22,7 @@ export function UnsavedChangesDialog({
     onDiscard,
     onSave,
     dirtyNames,
+    beforeUpdate = false,
 }: UnsavedChangesDialogProps) {
     const { t } = useI18n();
     const saveButtonRef = useRef<HTMLButtonElement>(null);
@@ -52,7 +55,7 @@ export function UnsavedChangesDialog({
                             {t("dialog.unsavedTitle")}
                         </h2>
                         <p className="text-sm text-[var(--text-secondary)]">
-                            {many ? t("dialog.filesUnsaved", { count: dirtyNames!.length }) : t("dialog.changesLost")}
+                            {beforeUpdate ? t("dialog.updateRestart") : many ? t("dialog.filesUnsaved", { count: dirtyNames!.length }) : t("dialog.changesLost")}
                         </p>
                     </div>
                 </div>
@@ -62,10 +65,10 @@ export function UnsavedChangesDialog({
             <div className="px-5 pb-4">
                 <p id="unsaved-dialog-desc" className="text-sm text-[var(--text-secondary)] leading-relaxed">
                     {many
-                        ? t("dialog.saveThem")
+                        ? t(beforeUpdate ? "dialog.saveThemUpdate" : "dialog.saveThem")
                         : single
                             ? <>{t("dialog.saveOneBefore")}<strong className="font-semibold text-[var(--text-primary)] break-words">{single}</strong>{t("dialog.saveOneAfter")}</>
-                            : t("dialog.saveThemOne")}
+                            : t(beforeUpdate ? "dialog.saveThemUpdate" : "dialog.saveThemOne")}
                 </p>
                 {many && (
                     <ul className="mt-3 max-h-40 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] divide-y divide-[var(--border)]">

@@ -1,5 +1,6 @@
 import { streamChat } from "./aiChat";
 import type { AIConfig } from "./aiConfig";
+import { t } from "../i18n";
 export { isValidEndpoint, endpointLeaksKey, INSECURE_KEY_MESSAGE, type AIConfig } from "./aiConfig";
 
 export type AIAction = "rewrite" | "shorten" | "expand" | "continue" | "translate" | "explain";
@@ -33,6 +34,6 @@ export async function runAIAction(
         { signal, onToken, temperature: 0.7 },
     );
     const output = full.trim();
-    if (!output) throw new Error("AI returned an empty response.");
+    if (!output) throw new Error(t("aiError.empty"));
     return output.length > 200_000 ? output.slice(0, 200_000) + "\n\n[Response truncated]" : output;
 }

@@ -173,7 +173,7 @@ it("does not leave an empty reply showing Thinking after the request completed",
     vi.mocked(streamChat).mockResolvedValue("");
     render(<AIPanel {...props} />);
     await send("question");
-    expect(screen.getByText(/AI returned an empty response/)).toBeInTheDocument();
+    expect(screen.getByText(/sent back an empty reply/)).toBeInTheDocument();
     expect(screen.queryByText("Thinking…")).toBeNull();
 });
 
