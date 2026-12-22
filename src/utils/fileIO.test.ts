@@ -8,6 +8,7 @@ import {
   readTextFile,
   retargetEncodings,
   saveTextFile,
+  statBeforeWrite,
   type FileEncoding,
 } from "./fileIO";
 
@@ -269,6 +270,71 @@ describe("idleWriteToken (EXT-08)", () => {
     await expect(failing).rejects.toBe("disk full");
     expect(idleWriteToken()).not.toBeNull();
     expect(idleWriteToken()).not.toBe(afterOk);
+  });
+});
+
+describe("our own writes and the pre-write check (EXT-17)", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it("writes one document's saves in order, even when the first is slow or fails", async () => {
+    const landed: string[] = [];
+    const gates: (() => void)[] = [];
+    (invoke as Mock).mockReset().mockImplementation(async (_cmd: string, args: { path: string; content: string }) => {
+      if (args.content === "old") await new Promise<void>((r) => { gates.push(r); });
+      landed.push(args.content);
+      if (args.content === "old") throw "disk full";
+      return 9;
+    });
+    const older = saveTextFile("C:/order/a.md", "old");
+    const newer = saveTextFile("c:/order/A.md", "new");
+    // Another document is not held up.
+    await saveTextFile("C:/order/b.md", "other");
+    expect(landed).toEqual(["other"]);
+    gates[0]();
+    await expect(older).rejects.toBe("disk full");
+    expect(await newer).toBe(9);
+    expect(landed).toEqual(["other", "old", "new"]);
+  });
+
+  it("waits for a running write and recognises its result, but nobody else's", async () => {
+    let mtime = 100;
+    let finish!: () => void;
+    (invoke as Mock).mockReset().mockImplementation(async (cmd: string) => {
+      if (cmd === "get_file_info") return { modified: mtime };
+      mtime = 200;
+      await new Promise<void>((r) => { finish = r; });
+      return 200;
+    });
+    expect(await statBeforeWrite("C:/own/a.md")).toEqual({ modified: 100, ours: false });
+
+    const saving = saveTextFile("C:/own/a.md", "x", { openDocument: true });
+    let answer: unknown = "waiting";
+    const stat = statBeforeWrite("c:/own/A.md").then((info) => { answer = info; });
+    await settle();
+    expect(answer).toBe("waiting");
+    finish();
+    await saving;
+    await stat;
+    expect(answer).toEqual({ modified: 200, ours: true });
+
+    mtime = 300; // another program
+    expect(await statBeforeWrite("C:/own/a.md")).toEqual({ modified: 300, ours: false });
+  });
+
+  it("does not claim a write that did not come from the open document", async () => {
+    let mtime = 100;
+    (invoke as Mock).mockReset().mockImplementation(async (cmd: string) =>
+      cmd === "get_file_info" ? { modified: mtime } : ++mtime);
+    await saveTextFile("C:/own/c.md", "tab text", { openDocument: true });
+    expect((await statBeforeWrite("C:/own/c.md")).ours).toBe(true);
+    // Save As from another tab, or a folder-wide replace.
+    await saveTextFile("C:/own/c.md", "someone else's text");
+    expect((await statBeforeWrite("C:/own/c.md")).ours).toBe(false);
+  });
+
+  it("fails like the stat does when the file is gone", async () => {
+    (invoke as Mock).mockReset().mockRejectedValue("File not found");
+    await expect(statBeforeWrite("C:/own/gone.md")).rejects.toBe("File not found");
   });
 });
 

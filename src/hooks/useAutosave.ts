@@ -80,7 +80,7 @@ export function useAutosave({
           if (cancelled) return;
           if (beforeWrite && !(await beforeWrite(filePath))) return;
           if (cancelled) return;
-          const mtime = await saveTextFile(filePath, content, { background: true });
+          const mtime = await saveTextFile(filePath, content, { background: true, openDocument: true });
           onSaved(mtime, content, filePath);
           lastErrorRef.current = 0;
         } catch (err) {

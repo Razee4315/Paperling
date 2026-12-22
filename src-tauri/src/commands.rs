@@ -127,11 +127,24 @@ fn apply_eol(content: &str, eol: Eol) -> String {
 /// (Ctrl+S during an in-flight autosave, replace-in-files racing autosave):
 /// both `File::create`d — truncated — the same temp file, so a rename could
 /// publish interleaved bytes and the other rename failed. SAVE-03.
+///
+/// The document's own name is cut short when the suffix would push the temp
+/// name past what a file system allows. That limit is 255 BYTES on Linux and
+/// Android, so a note with some 80 Chinese characters in its name opened fine
+/// and then failed every save with "File name too long". SAVE-08.
 fn unique_temp_path(path: &str, tag: &str) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    const MAX_NAME_BYTES: usize = 255;
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("{}.{}.{}.{}", path, std::process::id(), n, tag)
+    let suffix = format!(".{}.{}.{}", std::process::id(), n, tag);
+    let name_start = path.rfind(std::path::is_separator).map_or(0, |i| i + 1);
+    let (dir, name) = path.split_at(name_start);
+    let mut keep = name.len().min(MAX_NAME_BYTES.saturating_sub(suffix.len()));
+    while !name.is_char_boundary(keep) {
+        keep -= 1;
+    }
+    format!("{}{}{}", dir, &name[..keep], suffix)
 }
 
 /// The file a save should actually replace. If `path` is a symlink, the
@@ -408,6 +421,17 @@ async fn save_file_inner(
     // A brand-new file (save-as / new note) has no existing EOL, so we keep the
     // editor's LF. EOL-01.
     let file_exists = PathBuf::from(&path).exists();
+    // A rename needs permission on the FOLDER, not on the file, so on Linux and
+    // macOS a file its owner had made read-only was replaced all the same, by
+    // autosave without a word. Windows does refuse, with a bare "Access is
+    // denied". Say it here, before anything is written. SAVE-09.
+    if file_exists
+        && tokio::fs::metadata(&path)
+            .await
+            .is_ok_and(|meta| meta.permissions().readonly())
+    {
+        return Err(CommandError::WriteError("the file is read-only".into()));
+    }
     let content = if file_exists {
         apply_eol(&content, detect_file_eol(&path).await)
     } else {
@@ -1942,6 +1966,52 @@ mod tests {
         let b = unique_temp_path("C:/n/a.md", "paperling-tmp");
         assert_ne!(a, b);
         assert!(a.starts_with("C:/n/a.md.") && a.ends_with(".paperling-tmp"));
+    }
+
+    #[test]
+    fn a_note_with_a_very_long_name_can_be_saved() {
+        // 243 bytes: a legal file name everywhere, but not with a suffix added.
+        let name = format!("{}.md", "\u{7b46}".repeat(80));
+        let tmp = unique_temp_path(&format!("notes/{name}"), "paperling-tmp");
+        let tmp_name = tmp.strip_prefix("notes/").unwrap();
+        assert!(tmp_name.len() <= 255, "{} bytes", tmp_name.len());
+        assert!(tmp_name.starts_with('\u{7b46}') && tmp_name.ends_with(".paperling-tmp"));
+
+        tauri::async_runtime::block_on(async {
+            let dir = encoding_test_dir("long-name");
+            let path = dir.join(&name);
+            std::fs::write(&path, "old").unwrap();
+            save_file_inner(path.to_string_lossy().into_owned(), "new".into(), None)
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    #[test]
+    fn a_read_only_file_is_not_replaced() {
+        tauri::async_runtime::block_on(async {
+            let dir = encoding_test_dir("read-only");
+            let path = dir.join("locked.md");
+            std::fs::write(&path, "keep me").unwrap();
+            let writable = std::fs::metadata(&path).unwrap().permissions();
+            let mut locked = writable.clone();
+            locked.set_readonly(true);
+            std::fs::set_permissions(&path, locked).unwrap();
+
+            let error = save_file_inner(path.to_string_lossy().into_owned(), "new".into(), None)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("read-only"), "{error}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep me");
+            // Nothing left beside it either.
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+            // Writable again, or Windows can't delete the folder.
+            std::fs::set_permissions(&path, writable).unwrap();
+            std::fs::remove_dir_all(&dir).ok();
+        });
     }
 
     #[test]

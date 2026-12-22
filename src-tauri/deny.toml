@@ -14,30 +14,13 @@
 # Format v2: any crate with a known security *vulnerability* fails the build.
 version = 2
 # "Unmaintained" advisories are only enforced for crates WE depend on directly.
-# Transitive ones we can't control — e.g. the GTK3 bindings Tauri pulls in on
-# Linux (RUSTSEC-2024-0411..0420) — would otherwise fail every build for no
-# actionable reason. Real vulnerabilities still fail regardless of this setting.
+# Transitive ones we can't control — e.g. zvariant/zbus_names, which Linux
+# desktop integration pulls in (RUSTSEC-2026-0370..0372) — would otherwise fail
+# every build for no actionable reason. Real vulnerabilities still fail
+# regardless of this setting.
 unmaintained = "workspace"
 # To accept a specific advisory temporarily, add its ID here with a reason.
-ignore = [
-  # Extraction-time flaws and AES/header-consistency issues in zip 4.6.1
-  # (SUID/SGID bit preservation, symlink escapes/abort, AE-2 truncated HMAC,
-  # local-header vs central-directory mismatch): patched in zip >=9, but the
-  # only consumer here is tauri-plugin-updater, whose newest release (and even
-  # 3.0.0-alpha) still requires zip "^4" — unfixable from this workspace until
-  # Tauri moves. Practical risk is minimal: the updater only extracts archives
-  # fetched from the pinned GitHub releases endpoint AND verified against the
-  # pinned minisign pubkey BEFORE extraction, and does not use WinZip AES
-  # password entries, so exploiting these requires an attacker-controlled ZIP
-  # that passes signature verification — i.e. an already-compromised release
-  # key. Remove once tauri-plugin-updater depends on zip >=9.
-  "RUSTSEC-2026-0367",
-  "RUSTSEC-2026-0368",
-  "RUSTSEC-2026-0369",
-  "RUSTSEC-2026-0429",
-  "RUSTSEC-2026-0545",
-  "RUSTSEC-2026-0548",
-]
+ignore = []
 
 [bans]
 # A crate appearing at several versions is usually just bloat, but a surprise
