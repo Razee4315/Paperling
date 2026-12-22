@@ -94,7 +94,7 @@ Write a full markdown report, but **not in the repo**: post it as a GitHub issue
 | Tests | `node node_modules/vitest/vitest.mjs run` (or `bun run test`) — suite must be green before every commit |
 | Typecheck | `node node_modules/typescript/bin/tsc --noEmit` |
 | Build CI | GitHub Actions **Test Build** (`.github/workflows/test-build.yml`, `workflow_dispatch`, branch ref) → Windows msi/exe/portable-zip artifacts, 14-day retention. Windows only by default; add `-f macos=true` for the macOS dmg, and only when the owner asks for it |
-| Release CI | `release.yml` — owner-triggered only; agents never cut releases |
+| Release CI | `release.yml` — owner-triggered only; agents never cut releases. A run builds a hidden **draft**. Test those files, then publish with `gh release edit vX.Y.Z --draft=false --latest` (steps in the workflow header) |
 | Release notes | The top `CHANGELOG.md` section becomes the release page and the in-app update dialog: keep it to a few lines, with the detail in `release-notes/vX.Y.Z.md` |
 | Branch naming | `fix/…` / `feat/…` + short topic (+ date for audit passes) |
 | Issue-tag registry | `EXT/TABS` (file/session), `FIND/GS` (search), `MMV` (mermaid viewer), `SHC` (shortcuts), `NAV/TOC` (navigation), `RLL` (layout), `SET` (settings), `PASTE`, `A11Y`, `ZEN`, `READ` (Reader editing), `DEFAULTS`, `CHROME` (title/status bar), `ZOOM`, `THEME`, `TOUR`, `MODE`, `LIVE` (live preview), `BOOT` |

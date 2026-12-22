@@ -2,9 +2,10 @@ name: Deploy docs to Pages
 
 # Builds the Astro marketing site in docs/ and publishes it to GitHub Pages.
 # Requires repo Settings → Pages → Source = "GitHub Actions" (one-time switch).
-# Also re-runs when a release is published: the site reads the app version
-# from package.json at build time, so every release refreshes the version
-# badge and download claims without a manual docs commit.
+# The site reads the app version from package.json at build time, so the
+# version bump on main refreshes it. There is no "release published" trigger:
+# that event runs on the tag, and the github-pages environment only accepts
+# deployments from main, so publishing a release would end in a failed deploy.
 on:
   push:
     branches: [main]
@@ -13,8 +14,6 @@ on:
       - ".github/workflows/deploy-docs.yml"
       - "package.json"
       - "src/config/keybindings.ts"
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -46,7 +45,7 @@ jobs:
           bun-version: "1.4.0"
 
       - name: Setup Node for output verification
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
 
@@ -63,7 +62,7 @@ jobs:
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
         with:
           path: docs/dist
 
