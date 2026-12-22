@@ -188,6 +188,8 @@ export function useFileSession({
   // The file whose external reload last failed, so a file that stays locked is
   // reported once instead of on every 1.5 s check. EXT-19.
   const failedReloadRef = useRef<string | null>(null);
+  // The last Ctrl+S that failed, so autosave does not repeat its message. SAVE-10.
+  const toldSaveFailedRef = useRef({ key: "", at: 0 });
   // Tracks whether localStorage currently holds a buffer backup so clean tab
   // switches skip redundant saveBufferBackups / localStorage.removeItem work.
   const hadBackupsRef = useRef(false);
@@ -1093,6 +1095,7 @@ export function useFileSession({
       else showToast(t("toast.fileSaved"), "success");
     } catch (error) {
       console.error("Failed to save file:", error);
+      toldSaveFailedRef.current = { key: pathKey(targetPath), at: Date.now() };
       showToast(describeFileError(error, targetPath, "save"), "error");
     }
   }, [commitLive, commitTabs, diskChangedSince, handleSaveAs, onSaved, setConflictPrompt, showToast]);
@@ -1176,6 +1179,8 @@ export function useFileSession({
   const canRetrySave = useCallback((error: unknown) => !needsTheUser(error), []);
   const handleAutosaveError = useCallback(
     (error: unknown, path: string) => {
+      // The save the user asked for has just said why. SAVE-10.
+      if (toldSaveFailedRef.current.key === pathKey(path) && Date.now() - toldSaveFailedRef.current.at < 10_000) return;
       const message = describeFileError(error, path, "save");
       showToast(canRetrySave(error) ? t("toast.autosaveRetry", { message }) : message, "error");
     },

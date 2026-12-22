@@ -37,6 +37,7 @@ describe("describeFileError (ERR-01)", () => {
         const message = "Not saved: \"a.md\" is stored as Windows-1252, which can't hold \"x\"";
         expect(describeFileError(new Error(message), "a.md", "save")).toBe(message);
         expect(needsTheUser(new Error(message))).toBe(true);
+        expect(needsTheUser("Failed to write file: the file is read-only")).toBe(true);
         expect(needsTheUser("Failed to write file: busy")).toBe(false);
     });
 

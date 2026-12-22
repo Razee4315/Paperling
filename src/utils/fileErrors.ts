@@ -56,8 +56,13 @@ export function fileErrorKind(message: string, windows = onWindows()): FileError
  *  shown as it is. ENC-04 / ANDR-02. */
 const READY_MADE = /^(Not saved: |Could not save back )/;
 
-/** Only the user can settle this one, so trying again by itself is pointless. */
-export const needsTheUser = (error: unknown): boolean => /^Not saved: /.test(errMessage(error));
+/** Only the user can settle these, so trying again by itself is pointless, and
+ *  "Paperling keeps trying" under "it is read-only" was a false promise. The next
+ *  edit tries once more anyway. */
+export const needsTheUser = (error: unknown): boolean => {
+    const message = errMessage(error);
+    return /^Not saved: /.test(message) || ["readOnly", "tooLarge"].includes(fileErrorKind(message));
+};
 
 const baseName = (path: string): string => path.replace(/\\/g, "/").split("/").pop() || path;
 

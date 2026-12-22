@@ -1144,6 +1144,22 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
     expect(result.current.collectDirtyTabs()).toEqual([]);
   });
 
+  it("does not repeat a failed Ctrl+S through autosave (SAVE-10)", async () => {
+    vi.useFakeTimers();
+    const showToast = vi.fn();
+    const { result } = renderHook(() => useFileSession(options({ autoSaveEnabled: true, showToast })));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    const answer = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((command, args) =>
+      command === "save_file" ? Promise.reject("Failed to write file: the file is read-only") : answer(command, args),
+    );
+    act(() => result.current.setContent("alpha 1"));
+    await act(() => result.current.handleSaveFile());
+    await pass(8000);
+    expect(showToast.mock.calls).toEqual([[expect.stringMatching(/own-a\.md.*read-only/), "error"]]);
+    expect(result.current.isDirty).toBe(true);
+  });
+
   it("keeps the losing version of a conflict in File history (EXT-20)", async () => {
     clock = 5000; // not an mtime an earlier test's own save left behind
     const record = vi.spyOn(fileHistory, "record").mockResolvedValue();
