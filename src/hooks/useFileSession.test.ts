@@ -4,8 +4,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 
 import { __resetBootForTests, useFileSession, type UseFileSessionOptions } from "./useFileSession";
-import { setReopenSession } from "../utils/persistence";
+import { getSession, setReopenSession } from "../utils/persistence";
 import { saveBufferBackups } from "../utils/bufferBackup";
+import { saveTextFile } from "../utils/fileIO";
 import { makeDownloadsSentinel } from "../utils/nativePicker";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -499,6 +500,27 @@ describe("useFileSession crash recovery (HOT-02/04)", () => {
     expect(result.current.tabs.map((t) => t.filePath)).toEqual(["C:/a.md", "C:/b.md"]);
   });
 
+  it("keeps the saved tabs when none of them can be read at launch, e.g. an offline drive (BOOT-05)", async () => {
+    const session = { tabs: [{ path: "N:/notes/one.md" }, { path: "N:/notes/two.md" }], activeIndex: 1 };
+    localStorage.setItem("paperling:session", JSON.stringify(session));
+    (invoke as Mock).mockImplementation((command: string, args?: { path?: string }) => {
+      if (command === "get_cli_file") return Promise.resolve(null);
+      if (command === "read_file" && args?.path?.startsWith("N:")) return Promise.reject("File not found");
+      if (command === "read_file" && args?.path) return Promise.resolve(files.get(args.path));
+      return Promise.resolve(30);
+    });
+    const { result } = renderHook(() => useFileSession(options({ restoreOnMount: true })));
+    await waitFor(() => expect(result.current.booting).toBe(false));
+    expect(result.current.tabs).toHaveLength(0);
+    expect(getSession()?.tabs.map((tab) => tab.path)).toEqual(["N:/notes/one.md", "N:/notes/two.md"]);
+
+    // Opening something starts a new session, and closing it clears it as usual.
+    await act(() => result.current.loadFile("C:/a.md"));
+    expect(getSession()?.tabs.map((tab) => tab.path)).toEqual(["C:/a.md"]);
+    act(() => result.current.closeTab(result.current.activeTabId!));
+    expect(getSession()).toBeNull();
+  });
+
   it("honors discard of an already-published recovery tab during launch (HOT-08)", async () => {
     localStorage.setItem("paperling:session", JSON.stringify({ tabs: [{ path: "C:/a.md" }, { path: "C:/b.md" }], activeIndex: 0 }));
     seedBackup("alpha");
@@ -869,6 +891,218 @@ describe("useFileSession race safety, batching & compact backups", () => {
     } finally {
       removeItem.mockRestore();
       setItem.mockRestore();
+    }
+  });
+});
+
+// A small disk with mtimes, so each guard sees what the real one would.
+describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  let disk: Map<string, { content: string; modified: number }>;
+  let clock: number;
+  /** Set to hold the reply to save_file after the bytes are on disk. */
+  let holdSave: Promise<void> | null;
+  let readError: string | null;
+
+  beforeEach(() => {
+    localStorage.clear();
+    clock = 1000;
+    holdSave = null;
+    readError = null;
+    disk = new Map([
+      ["C:/own-a.md", { content: "alpha", modified: 100 }],
+      ["C:/own-b.md", { content: "bravo", modified: 200 }],
+    ]);
+    (invoke as Mock).mockReset().mockImplementation(async (command: string, args?: { path: string; content?: string }) => {
+      const entry = args && disk.get(args.path);
+      if (command === "save_file") {
+        const modified = ++clock;
+        disk.set(args!.path, { content: args!.content!, modified });
+        if (holdSave) await holdSave;
+        return modified;
+      }
+      if (command === "get_file_info") {
+        if (!entry) throw "File not found";
+        return { modified: entry.modified };
+      }
+      if (command === "read_file") {
+        if (readError) throw readError;
+        if (!entry) throw "File not found";
+        return { path: args!.path, name: args!.path.split("/").pop(), content: entry.content, size: entry.content.length, line_count: 1, modified: entry.modified };
+      }
+      return null;
+    });
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const hold = () => {
+    let release!: () => void;
+    holdSave = new Promise<void>((r) => { release = r; });
+    return async () => {
+      holdSave = null;
+      await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
+    };
+  };
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const saves = () => (invoke as Mock).mock.calls.filter(([command]) => command === "save_file").map(([, args]) => args.content);
+
+  it("Ctrl+S while autosave is still writing is not a conflict with ourselves (EXT-17)", async () => {
+    vi.useFakeTimers();
+    const showToast = vi.fn();
+    const { result } = renderHook(() => useFileSession(options({ autoSaveEnabled: true, showToast })));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("alpha 1"));
+    const release = hold();
+    await pass(1500);
+    expect(saves()).toEqual(["alpha 1"]);
+
+    let saving: Promise<void> = Promise.resolve();
+    act(() => result.current.setContent("alpha 12"));
+    await act(async () => { saving = result.current.handleSaveFile(); await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current.conflictPrompt).toBeNull();
+    await release();
+    await act(async () => { await saving; });
+
+    expect(result.current.conflictPrompt).toBeNull();
+    expect(disk.get("C:/own-a.md")!.content).toBe("alpha 12");
+    expect(result.current.isDirty).toBe(false);
+  });
+
+  it("still raises the conflict when another program writes after our autosave (EXT-17)", async () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useFileSession(options({ autoSaveEnabled: true })));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("alpha 1"));
+    const release = hold();
+    await pass(1500);
+    act(() => result.current.setContent("alpha 12"));
+    let saving: Promise<void> = Promise.resolve();
+    await act(async () => { saving = result.current.handleSaveFile(); await vi.advanceTimersByTimeAsync(0); });
+    disk.set("C:/own-a.md", { content: "from an agent", modified: ++clock });
+    await release();
+    await act(async () => { await saving; });
+
+    expect(result.current.conflictPrompt?.fileName).toBe("own-a.md");
+    expect(disk.get("C:/own-a.md")!.content).toBe("from an agent");
+  });
+
+  it("still raises the conflict when another part of Paperling replaced the file (EXT-17)", async () => {
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("alpha, unsaved"));
+    // Save As from another tab over this file, or undoing a folder-wide replace.
+    await act(async () => { await saveTextFile("C:/own-a.md", "written from elsewhere"); });
+    await act(() => result.current.handleSaveFile());
+
+    expect(result.current.conflictPrompt?.fileName).toBe("own-a.md");
+    expect(disk.get("C:/own-a.md")!.content).toBe("written from elsewhere");
+  });
+
+  it("a background autosave that lands after its tab came back on screen marks it saved (EXT-18)", async () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useFileSession(options({ autoSaveEnabled: true })));
+    await act(() => result.current.loadFile("C:/own-b.md"));
+    const bId = result.current.activeTabId!;
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    const aId = result.current.activeTabId!;
+    act(() => result.current.setContent("alpha 1"));
+    act(() => result.current.activateTab(bId));
+    const release = hold();
+    await pass(1500);
+    expect(saves()).toEqual(["alpha 1"]);
+    act(() => result.current.activateTab(aId));
+    await release();
+
+    expect(result.current.isDirty).toBe(false);
+    act(() => result.current.setContent("alpha 12"));
+    await pass(3000);
+    expect(result.current.conflictPrompt).toBeNull();
+    expect(disk.get("C:/own-a.md")!.content).toBe("alpha 12");
+  });
+
+  it("an autosave that lands after more typing and a tab switch is still our own write (EXT-18)", async () => {
+    vi.useFakeTimers();
+    const showToast = vi.fn();
+    const { result } = renderHook(() => useFileSession(options({ autoSaveEnabled: true, showToast })));
+    await act(() => result.current.loadFile("C:/own-b.md"));
+    const bId = result.current.activeTabId!;
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("alpha 1"));
+    const release = hold();
+    await pass(1500);
+    expect(saves()).toEqual(["alpha 1"]);
+    act(() => result.current.setContent("alpha 12"));
+    act(() => result.current.activateTab(bId));
+    await release();
+    await pass(6000);
+
+    expect(showToast).not.toHaveBeenCalled();
+    expect(disk.get("C:/own-a.md")!.content).toBe("alpha 12");
+  });
+
+  it("a reload that could not read the file does not make a later save overwrite it (EXT-19)", async () => {
+    const showToast = vi.fn();
+    const { result } = renderHook(() => useFileSession(options({ showToast })));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+
+    // Another program rewrote the file and still holds it open.
+    disk.set("C:/own-a.md", { content: "from an agent", modified: ++clock });
+    readError = "Failed to read file: used by another process";
+    for (let i = 0; i < 3; i++) {
+      await act(async () => { window.dispatchEvent(new Event("focus")); await tick(); });
+    }
+    expect(result.current.content).toBe("alpha");
+    act(() => result.current.setContent("alpha edited"));
+    await act(() => result.current.handleSaveFile());
+    expect(disk.get("C:/own-a.md")!.content).toBe("from an agent");
+    expect(result.current.conflictPrompt?.fileName).toBe("own-a.md");
+    // Said once, not on every check, and never "reloaded".
+    expect(showToast.mock.calls).toEqual([[readError, "error"]]);
+  });
+
+  it("a reload picks the change up once the file can be read again (EXT-19)", async () => {
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    disk.set("C:/own-a.md", { content: "from an agent", modified: ++clock });
+    readError = "Failed to read file: used by another process";
+    await act(async () => { window.dispatchEvent(new Event("focus")); await tick(); });
+    readError = null;
+    await act(async () => { window.dispatchEvent(new Event("focus")); await tick(); });
+    expect(result.current.content).toBe("from an agent");
+    expect(result.current.isDirty).toBe(false);
+  });
+
+  it("text typed while Save all is writing is still reported as unsaved (CLOSE-03)", async () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    const aId = result.current.activeTabId!;
+    act(() => result.current.setContent("alpha 1"));
+    const [dirty] = result.current.collectDirtyTabs();
+    act(() => result.current.setContent("alpha 1, typed during the save"));
+    act(() => result.current.markTabSaved(dirty.id, "C:/own-a.md", dirty.content, 500));
+    expect(result.current.collectDirtyTabs()).toEqual([
+      { id: aId, filePath: "C:/own-a.md", fileName: "own-a.md", content: "alpha 1, typed during the save" },
+    ]);
+  });
+
+  it("reopening a closed tab whose file is gone leaves the caret of the open note alone (TABS-25)", async () => {
+    const onGoto = vi.fn();
+    window.addEventListener("paperling:goto-line", onGoto);
+    try {
+      const { result } = renderHook(() => useFileSession(options({ currentLine: 7 })));
+      await act(() => result.current.loadFile("C:/own-b.md"));
+      await act(() => result.current.loadFile("C:/own-a.md"));
+      act(() => result.current.closeTab(result.current.activeTabId!));
+      await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+      onGoto.mockClear();
+      disk.delete("C:/own-a.md");
+      await act(() => result.current.reopenClosedTab());
+      await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+      expect(result.current.filePath).toBe("C:/own-b.md");
+      expect(onGoto).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("paperling:goto-line", onGoto);
     }
   });
 });

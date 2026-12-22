@@ -31,7 +31,9 @@ export interface UseExternalChangeWatcherOptions {
   /**
    * Reload the file from disk (used when the buffer is clean). Resolves false
    * when it declined because the buffer was edited during the read; the
-   * change is then treated as a conflict. EXT-09.
+   * change is then treated as a conflict. EXT-09. Rejects when the file could
+   * not be read: the known mtime then stays put, so the change is neither
+   * forgotten nor overwritten by the next save. EXT-19.
    * When an mtime-rollback probe already read the changed file, `prefetched`
    * hands that FileData over so the caller doesn't read the file a second time.
    */

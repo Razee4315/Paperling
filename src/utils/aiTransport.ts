@@ -54,8 +54,13 @@ export async function aiFetch(
         markDone = resolve;
     });
 
-    const channel = new Channel<AiEvent>();
-    channel.onmessage = (event) => {
+    // An error thrown by the caller's handler (an SSE `error` event from the
+    // provider) ends inside the Channel, which only logs it: the request then
+    // resolved normally and a reply cut off by "quota exceeded" was shown as a
+    // complete answer. Keep the first one, stop the request, and fail with it.
+    // AI-15.
+    let handlerError: { error: unknown } | null = null;
+    const handle = (event: AiEvent) => {
         if (event.type === "status") {
             status = event.status;
             opts.onStatus?.(event.status);
@@ -65,6 +70,22 @@ export async function aiFetch(
         } else {
             markDone();
         }
+    };
+    const channel = new Channel<AiEvent>();
+    channel.onmessage = (event) => {
+        if (handlerError) {
+            if (event.type === "done") markDone();
+            return;
+        }
+        try {
+            handle(event);
+        } catch (error) {
+            handlerError = { error };
+            void invoke("ai_cancel", { id }).catch(() => {});
+        }
+    };
+    const throwHandlerError = () => {
+        if (handlerError) throw handlerError.error;
     };
 
     const onAbort = () => {
@@ -96,7 +117,9 @@ export async function aiFetch(
         // normally (ai_cancel no-ops) — without this, a stale suggestion could
         // surface in a bubble the user already dismissed.
         if (opts.signal?.aborted) throw abortError();
+        throwHandlerError();
     } catch (e) {
+        if (!opts.signal?.aborted) throwHandlerError();
         // Tauri command rejections are plain strings, not Errors.
         const msg = String(e);
         if (msg === "cancelled" || opts.signal?.aborted) throw abortError();

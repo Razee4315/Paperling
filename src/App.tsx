@@ -987,6 +987,13 @@ function AppContent() {
         return; // don't close on a failed save — the user would lose the buffer
       }
     }
+    // The dialog is gone while the files are written, so a slow disk or a
+    // Save As prompt leaves time to type. Closing now would drop that text and
+    // its crash backup with it; ask again instead. CLOSE-03.
+    if (collectDirtyTabs().length > 0) {
+      setShowUnsavedBeforeClose(true);
+      return;
+    }
     forceCloseWindow();
   }, [checkTabDiskChanged, collectDirtyTabs, conflictPrompt, filePath, forceCloseWindow, isAutosaveParked, markTabSaved, promptForSavePath, showToast]);
 

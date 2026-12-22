@@ -89,4 +89,46 @@ describe("aiFetch", () => {
         rejectRequest("cancelled");
         await expect(p).rejects.toMatchObject({ name: "AbortError" });
     });
+
+    it("fails with the error a chunk handler threw, and stops the request (AI-15)", async () => {
+        // Tauri catches what a channel handler throws and reports it as
+        // uncaught, so the error never reaches the caller by itself.
+        let rejectRequest!: (reason: unknown) => void;
+        const deliver = (args: unknown, event: unknown) => {
+            try { channelOf(args).onmessage(event); } catch { /* as Channel does */ }
+        };
+        mockInvoke.mockImplementation((cmd, args) => {
+            if (cmd === "ai_cancel") {
+                rejectRequest("cancelled");
+                return Promise.resolve(undefined);
+            }
+            queueMicrotask(() => {
+                deliver(args, { type: "status", status: 200 });
+                deliver(args, { type: "chunk", data: "one\n" });
+                deliver(args, { type: "chunk", data: "two\n" });
+            });
+            return new Promise((_resolve, reject) => { rejectRequest = reject; });
+        });
+        const onChunk = vi.fn(() => { throw new Error("quota exceeded"); });
+
+        await expect(
+            aiFetch("https://api.test/v1", "", "{}", { connectTimeoutMs: 1000, onChunk })
+        ).rejects.toThrow(/^quota exceeded$/);
+        expect(onChunk).toHaveBeenCalledTimes(1);
+    });
+
+    it("fails with the handler's error even when the response had already finished (AI-15)", async () => {
+        mockInvoke.mockImplementation(async (cmd, args) => {
+            if (cmd !== "ai_request") return;
+            for (const event of [{ type: "chunk", data: "x\n" }, { type: "done" }]) {
+                try { channelOf(args).onmessage(event); } catch { /* as Channel does */ }
+            }
+        });
+        await expect(
+            aiFetch("https://api.test/v1", "", "{}", {
+                connectTimeoutMs: 1000,
+                onChunk: () => { throw new Error("quota exceeded"); },
+            })
+        ).rejects.toThrow(/^quota exceeded$/);
+    });
 });

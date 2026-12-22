@@ -58,18 +58,21 @@ describe("dictionaries", () => {
     });
 
     it("has no empty strings and produces non-empty output from plural/template functions", () => {
+        // Problems are collected and asserted once: an expect() per string is
+        // thousands of calls and timed out on a busy Windows runner.
+        const problems: string[] = [];
         for (const loc of LOCALES) {
             const dict = DICTS[loc];
             const walk = (node: unknown, path: string): void => {
                 if (typeof node === "string") {
-                    expect(node.trim(), `empty translation at ${loc}.${path}`).not.toBe("");
+                    if (node.trim() === "") problems.push(`empty translation at ${loc}.${path}`);
                     return;
                 }
                 if (typeof node === "function") {
                     const fn = node as (p: Record<string, string | number>) => string;
                     for (const n of [0, 1, 2, 65]) {
                         const out = fn({ count: n, matches: n, files: n, selected: n, total: n, words: n, chars: n, min: n });
-                        expect(typeof out === "string" && out.trim().length > 0, `empty fn output at ${loc}.${path}(${n})`).toBe(true);
+                        if (typeof out !== "string" || out.trim() === "") problems.push(`empty fn output at ${loc}.${path}(${n})`);
                     }
                     return;
                 }
@@ -81,15 +84,17 @@ describe("dictionaries", () => {
             };
             walk(dict, "");
         }
+        expect(problems).toEqual([]);
     });
 
     it("keeps placeholders identical across languages", () => {
         // A dropped {name}/{count} in one language silently loses information.
+        const mismatches: string[] = [];
         const placeholders = (value: unknown): string[] =>
             typeof value === "string" ? [...value.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort() : [];
         const compare = (a: unknown, b: unknown, loc: string, path = ""): void => {
             if (typeof a === "string" && typeof b === "string") {
-                expect(placeholders(b), `placeholder mismatch at ${loc}.${path}`).toEqual(placeholders(a));
+                if (placeholders(b).join() !== placeholders(a).join()) mismatches.push(`${loc}.${path}: "${a}" vs "${b}"`);
                 return;
             }
             if (a && b && typeof a === "object" && typeof b === "object") {
@@ -106,6 +111,7 @@ describe("dictionaries", () => {
         for (const loc of LOCALES) {
             if (loc !== "en") compare(en, DICTS[loc], loc);
         }
+        expect(mismatches).toEqual([]);
     });
 });
 
