@@ -2,8 +2,7 @@ name: Deploy docs to Pages
 
 # Builds the Astro marketing site in docs/ and publishes it to GitHub Pages.
 # Requires repo Settings → Pages → Source = "GitHub Actions" (one-time switch).
-# The site reads the app version from package.json at build time, so the
-# version bump on main refreshes it. There is no "release published" trigger:
+# There is no "release published" trigger:
 # that event runs on the tag, and the github-pages environment only accepts
 # deployments from main, so publishing a release would end in a failed deploy.
 on:

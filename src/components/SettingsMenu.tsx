@@ -44,7 +44,7 @@ function Swatch({ name, colors, selected, onSelect, title }: { name: string; col
             onClick={onSelect}
             aria-pressed={selected}
             title={title ?? name}
-            className="group flex flex-col items-center gap-1.5 py-1.5 rounded-lg outline-none"
+            className="group flex flex-col items-center gap-1.5 py-1.5 rounded-lg min-w-0"
         >
             <span
                 className={`w-9 h-9 rounded-full overflow-hidden flex border transition-shadow ${selected
@@ -52,10 +52,10 @@ function Swatch({ name, colors, selected, onSelect, title }: { name: string; col
                     : 'border-[var(--border)] group-hover:ring-2 group-hover:ring-offset-2 group-hover:ring-[var(--border)] group-hover:ring-offset-[var(--bg-secondary)] group-focus-visible:ring-2 group-focus-visible:ring-[var(--accent)]'
                     }`}
             >
-                <span className="w-1/2 h-full" style={{ backgroundColor: colors[0] }}></span>
-                <span className="w-1/2 h-full" style={{ backgroundColor: colors[1] }}></span>
+                <span className="w-1/2 h-full" data-swatch="" style={{ backgroundColor: colors[0] }}></span>
+                <span className="w-1/2 h-full" data-swatch="" style={{ backgroundColor: colors[1] }}></span>
             </span>
-            <span className={`text-[11px] leading-none ${selected ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>{name}</span>
+            <span className={`w-full truncate text-center text-[11px] leading-tight ${selected ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>{name}</span>
         </button>
     );
 }
@@ -112,11 +112,11 @@ export function SettingsMenu() {
                 aria-label={t("settings.title")}
                 data-tour="settings"
                 aria-expanded={isOpen}
-                aria-haspopup="true"
+                aria-haspopup="dialog"
                 className={`chrome-btn flex items-center justify-center w-9 h-8 ${isOpen ? "chrome-btn-on" : ""}`}
                 title={t("settings.title")}
             >
-                <span className="material-symbols-outlined text-[18px]">settings</span>
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">settings</span>
             </button>
 
             {/* Dropdown Menu. z-[70] keeps it above the floating Reader/Code
@@ -124,7 +124,7 @@ export function SettingsMenu() {
                 ties); the max-height lets the menu scroll on short screens
                 instead of running underneath it. */}
             {isOpen && (
-                <div ref={panelRef} onKeyDown={onMenuKeyDown} role="menu" aria-label={t("settings.title")} className="absolute right-0 top-full mt-2 w-80 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl shadow-2xl overflow-y-auto max-h-[calc(100vh-5rem)] z-[70] animate-fade-in-down">
+                <div ref={panelRef} onKeyDown={onMenuKeyDown} role="dialog" aria-label={t("settings.title")} className="absolute right-0 top-full mt-2 w-80 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl shadow-2xl overflow-y-auto max-h-[calc(100vh-5rem)] z-[70] animate-fade-in-down">
                     {/* Theme */}
                     <div className="px-4 pt-4 pb-3">
                         <div className={`${sectionTitle} mb-2`}>{t("settings.theme")}</div>
@@ -206,7 +206,7 @@ export function SettingsMenu() {
                                 title={`${t("shortcuts.item.zoomOut")} (${formatShortcut('zoomOut')})`}
                                 className="chrome-btn w-7 h-7 flex items-center justify-center disabled:opacity-40"
                             >
-                                <span className="material-symbols-outlined text-[18px]">remove</span>
+                                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">remove</span>
                             </button>
                             <button
                                 onClick={resetZoom}
@@ -223,7 +223,7 @@ export function SettingsMenu() {
                                 title={`${t("shortcuts.item.zoomIn")} (${formatShortcut('zoomIn')})`}
                                 className="chrome-btn w-7 h-7 flex items-center justify-center disabled:opacity-40"
                             >
-                                <span className="material-symbols-outlined text-[18px]">add</span>
+                                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
                             </button>
                         </div>
                     </div>
@@ -234,7 +234,7 @@ export function SettingsMenu() {
                             onClick={() => { setIsOpen(false); window.dispatchEvent(new CustomEvent("paperling:open-settings")); }}
                             className="w-full flex items-center gap-2 px-2.5 h-9 rounded-lg text-sm text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
                         >
-                            <span className="material-symbols-outlined text-[18px] text-[var(--text-secondary)]">tune</span>
+                            <span className="material-symbols-outlined text-[18px] text-[var(--text-secondary)]" aria-hidden="true">tune</span>
                             <span className="flex-1 text-left">{t("settingsMenu.allSettings")}</span>
                             <kbd className="text-[11px] font-mono text-[var(--text-muted)]">{formatShortcut('settings')}</kbd>
                         </button>

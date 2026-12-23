@@ -55,7 +55,7 @@ pub async fn export_pdf(app: tauri::AppHandle, html: String, path: String) -> Re
     let mut staged: Option<std::path::PathBuf> = None;
     let mut stage_err: Option<std::io::Error> = None;
     for attempt in 0u8..3 {
-        let mut candidate = std::env::temp_dir();
+        let mut candidate = crate::store::temp_dir();
         candidate.push(format!(
             "paperling-export-{}-{}-{}-{attempt:x}.html",
             std::process::id(),
@@ -164,7 +164,15 @@ pub async fn export_pdf(app: tauri::AppHandle, html: String, path: String) -> Re
     // AppKit-main-thread only), so do the work inside with_webview and report
     // back.
     let (done_tx, done_rx) = mpsc::channel::<Result<(), String>>();
+    // The print engine writes in its own time on macOS, so it gets a new name:
+    // over an existing PDF, "there is a file and it stopped growing" was true of
+    // the old one, and the export reported success before it had begun. PDF-04.
+    #[cfg(target_os = "macos")]
+    let target = format!("{path}.{}.{seq}.paperling-tmp.pdf", std::process::id());
+    #[cfg(target_os = "windows")]
     let target = path.clone();
+    #[cfg(target_os = "macos")]
+    let written = std::path::PathBuf::from(&target);
     if let Err(e) = window.with_webview(move |platform| {
         let result = unsafe { print_to_pdf(platform, &target) };
         let _ = done_tx.send(result);
@@ -183,9 +191,15 @@ pub async fn export_pdf(app: tauri::AppHandle, html: String, path: String) -> Re
     // declaring success (the frontend shows "Exported" on Ok).
     #[cfg(target_os = "macos")]
     let outcome = match outcome {
-        Ok(()) => wait_for_written_file(std::path::Path::new(&path)).await,
+        Ok(()) => wait_for_written_file(&written)
+            .await
+            .and_then(|()| std::fs::rename(&written, &path).map_err(|e| e.to_string())),
         Err(e) => Err(e),
     };
+    #[cfg(target_os = "macos")]
+    if outcome.is_err() {
+        let _ = std::fs::remove_file(&written);
+    }
 
     cleanup(window, &temp);
     outcome

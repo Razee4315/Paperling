@@ -137,7 +137,7 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                         title={zenShortcut ? t("zen.normalTitle", { shortcut: zenShortcut }) : t("zen.exitZen")}
                         className="flex items-center gap-1 px-2 py-1 rounded-[var(--radius-md)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors text-xs"
                     >
-                        <span className="material-symbols-outlined text-[16px]">web_asset</span>
+                        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">web_asset</span>
                         <span>{t("zen.normal")}</span>
                     </button>
                     {/* Zen still needs the everyday file actions: jump around the
@@ -153,7 +153,7 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                                 ? "bg-[var(--accent)] text-[var(--accent-text)]"
                                 : "hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}
                         >
-                            <span className="material-symbols-outlined text-[18px]">format_list_bulleted</span>
+                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">format_list_bulleted</span>
                         </button>
                     )}
                     {onNewFile && (
@@ -163,7 +163,7 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                             title={formatShortcut("newFile") ? t("titleBar.newFileTitle", { shortcut: formatShortcut("newFile") }) : t("titleBar.newFile")}
                             className="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                         >
-                            <span className="material-symbols-outlined text-[18px]">edit_note</span>
+                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">edit_note</span>
                         </button>
                     )}
                     {onOpenFile && (
@@ -173,7 +173,7 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                             title={formatShortcut("openFile") ? t("titleBar.openFileTitle", { shortcut: formatShortcut("openFile") }) : t("titleBar.openFile")}
                             className="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                         >
-                            <span className="material-symbols-outlined text-[18px]">folder_open</span>
+                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">folder_open</span>
                         </button>
                     )}
                 </div>
@@ -185,7 +185,7 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                             aria-label={t("titleBar.minimize")}
                             className="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                         >
-                            <span className="material-symbols-outlined text-[18px]">remove</span>
+                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">remove</span>
                         </button>
                         <button
                             onClick={handleMaximize}
@@ -193,14 +193,14 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                             title={isFullscreen ? (formatShortcut("fullscreen") ? t("titleBar.exitFullscreenTitle", { shortcut: formatShortcut("fullscreen") }) : t("titleBar.exitFullscreen")) : t("titleBar.maximize")}
                             className="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                         >
-                            <span className="material-symbols-outlined text-[16px]">{isFullscreen ? "fullscreen_exit" : "crop_square"}</span>
+                            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">{isFullscreen ? "fullscreen_exit" : "crop_square"}</span>
                         </button>
                         <button
                             onClick={handleClose}
                             aria-label={t("titleBar.close")}
                             className="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-[var(--danger)] text-[var(--text-secondary)] hover:text-[var(--accent-text)] transition-colors"
                         >
-                            <span className="material-symbols-outlined text-[18px]">close</span>
+                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
                         </button>
                     </div>
                 )}

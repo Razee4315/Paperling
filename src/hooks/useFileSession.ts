@@ -566,6 +566,8 @@ export function useFileSession({
       const nextId = nextActiveAfterClose(tabsRef.current, id);
       const remaining = tabsRef.current.filter((tab) => tab.id !== id);
       commitTabs(remaining);
+      // Reopened, it gets a new id: its undo history can never be reached again.
+      window.dispatchEvent(new CustomEvent("paperling:tab-closed", { detail: { id } }));
       if (!isActive) return;
       const target = nextId ? remaining.find((tab) => tab.id === nextId) : undefined;
       if (target) {
@@ -635,7 +637,8 @@ export function useFileSession({
         return null;
       }
       const disk = await readTextFile<{ content: string }>(path, { recordHistory: false }).catch(() => null);
-      if (disk === null || typeof disk.content !== "string") return null;
+      // Not readable is not the same as unchanged: ask before writing over it. EXT-24.
+      if (disk === null || typeof disk.content !== "string") return info.modified;
       return disk.content === original ? null : info.modified;
     } catch {
       return null;
@@ -699,17 +702,23 @@ export function useFileSession({
 
   // Ask where an untitled buffer should live: the injected strategy when the
   // shell provides one (mobile name prompt), otherwise the OS save panel.
+  const promptOpenRef = useRef(false);
   const promptForPath = useCallback(
     (defaultName: string | null, defaultDir?: string | null): Promise<string | null> => {
-      if (promptSavePath) return promptSavePath(defaultName, defaultDir);
-      return save({
+      // One at a time: Ctrl+S pressed twice opened two Save dialogs. SAVE-10.
+      if (promptOpenRef.current) return Promise.resolve(null);
+      promptOpenRef.current = true;
+      const answer = promptSavePath ? promptSavePath(defaultName, defaultDir) : save({
         // An HTML page keeps its type: a Markdown-only filter made Save As of
         // page.html offer page.html.md. #295.
         filters: isHtmlPath(defaultName)
           ? [{ name: "HTML", extensions: ["html", "htm"] }]
-          : [{ name: "Markdown", extensions: ["md"] }],
+          : /\.txt$/i.test(defaultName ?? "")
+            ? [{ name: "Text", extensions: ["txt"] }]
+            : [{ name: "Markdown", extensions: ["md"] }],
         defaultPath: defaultName && defaultDir ? joinPath(defaultDir, defaultName) : defaultName ?? undefined,
       }).then((selected) => (typeof selected === "string" ? selected : null));
+      return answer.finally(() => { promptOpenRef.current = false; });
     },
     [promptSavePath],
   );
@@ -747,10 +756,13 @@ export function useFileSession({
     // conflict dialog up) must not be written from here either: "Save" would
     // silently overwrite the external version the user hasn't reviewed.
     // CLOSE-02.
-    const isActive = prompt.id === activeTabIdRef.current;
+    // Asked again after every await: the user may be on another tab by then. A
+    // conflict was shown over that one, and answering it changed the wrong note.
+    // CLOSE-05.
+    const isActive = () => prompt.id === activeTabIdRef.current;
     if (
       data.filePath &&
-      (parkedAutosavePathsRef.current.has(pathKey(data.filePath)) || (isActive && conflictPromptRef.current))
+      (parkedAutosavePathsRef.current.has(pathKey(data.filePath)) || (isActive() && conflictPromptRef.current))
     ) {
       setCloseTabPrompt(null);
       showToast(
@@ -766,7 +778,7 @@ export function useFileSession({
       if (newer !== null) {
         parkedAutosavePathsRef.current.set(pathKey(path), newer);
         setCloseTabPrompt(null);
-        if (isActive) setConflictPrompt({ fileName: data.fileName, diskMtime: newer });
+        if (isActive()) setConflictPrompt({ fileName: data.fileName, diskMtime: newer });
         showToast(t("toast.conflictBeforeSave", { name: data.fileName }), "error");
         return;
       }
@@ -1289,7 +1301,7 @@ export function useFileSession({
             } else {
               const disk = await readTextFile<{ content: string }>(path, { recordHistory: false }).catch(() => null);
               if (cancelled) return;
-              if (disk !== null && typeof disk.content === "string" && disk.content !== tab.originalContent) {
+              if (disk === null || typeof disk.content !== "string" || disk.content !== tab.originalContent) {
                 const alreadyParked = parkedAutosavePathsRef.current.has(key);
                 parkedAutosavePathsRef.current.set(key, info.modified);
                 if (!alreadyParked) {
@@ -1525,9 +1537,23 @@ export function useFileSession({
     if (!booting) persistSession();
   }, [activeTabId, booting, persistSession, tabs]);
 
+  // Reading on without switching tabs changed nothing above, so the last note
+  // reopened where the previous one had been left. TABS-12.
+  useEffect(() => {
+    if (booting) return;
+    const id = window.setTimeout(persistSession, 1000);
+    return () => window.clearTimeout(id);
+  }, [booting, currentLine, persistSession]);
+
   /** Write every unsaved buffer to the crash-recovery store right now. */
   const backUpUnsaved = useCallback((booting = bootingRef.current) => {
-    const liveBackups = collectBufferBackups(tabsRef.current, activeTabIdRef.current, liveRef.current, currentLineRef.current);
+    const liveBackups = collectBufferBackups(tabsRef.current, activeTabIdRef.current, liveRef.current, currentLineRef.current)
+      .map((backup) => {
+        // The open note's question is the prompt itself, that of others is parked.
+        const asked = !!backup.filePath && (parkedAutosavePathsRef.current.has(pathKey(backup.filePath))
+          || (!!conflictPromptRef.current && samePath(backup.filePath, liveRef.current.filePath)));
+        return asked ? { ...backup, conflict: true } : backup;
+      });
     // HOT-08 (#228): the first note is editable before every disk read
     // finishes. Back it up immediately while retaining unread recovery
     // records. Distinct versions of a same-path note need separate targets
@@ -1571,7 +1597,8 @@ export function useFileSession({
     }
     const id = window.setTimeout(() => backUpUnsaved(booting), 800);
     return () => window.clearTimeout(id);
-  }, [backUpUnsaved, booting, tabs, content, originalContent]);
+    // An answered conflict changes the backup too, or it is asked again. EXT-23.
+  }, [backUpUnsaved, booting, tabs, content, originalContent, conflictPrompt]);
 
   // Resolve the launch file once on app start. PULL model: ask the backend for
   // an OS-opened file when the UI is ready instead of racing a pushed event

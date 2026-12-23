@@ -5,63 +5,168 @@ import { SITE } from "../lib/site";
 ---
 
 <Base
-  title="Privacy & Local Files: How Paperling Works"
-  description="Understand Paperling's local files, optional AI connections, remote content, update checks, and GitHub Pages hosting."
+  title="Privacy Policy: What Paperling Stores and Sends"
+  description="Paperling's privacy policy: what stays on your device, what is sent and to whom, how to delete it, and how to contact the developer."
   path="privacy/"
-  crumbs={[{ label: "Privacy & your files", path: "privacy/" }]}
+  crumbs={[{ label: "Privacy policy", path: "privacy/" }]}
 >
   <div class="wrap">
     <header class="page-heading">
       <h1>
-        Local by nature.
+        Privacy policy.
         <br />
-        <em>Clear about connections.</em>
+        <em>Your notes stay yours.</em>
       </h1>
       <p>
-        Paperling is a local Markdown editor. That describes where you write and
-        save; it does not mean every feature is unable to use the network.
+        Paperling has no account, no ads, no tracking and no server of its own.
+        This page says what the app keeps on your device, what it sends and to
+        whom, and how you stay in control. It covers every version of the app
+        and this website.
       </p>
+      <p>Last changed: 23 December 2026.</p>
     </header>
     <div class="article-layout">
       <article class="prose">
-        <h2>Your documents</h2>
+        <h2>Who is responsible</h2>
         <p>
-          Reading and editing local Markdown files work offline. Paperling does
-          not require an account or provide a hosted note-sync service. You
-          choose the folders, backups, and external storage tools you use.
+          Paperling is made by Saqlain Abbas, an independent developer. Write to{" "}
+          <a href="mailto:saqlainrazee@gmail.com">saqlainrazee@gmail.com</a>{" "}
+          with any question about this policy or your data.
         </p>
-        <h2>Optional AI</h2>
+
+        <h2>What stays on your device</h2>
+        <p>The developer never receives any of this.</p>
+        <ul>
+          <li>
+            <strong>Your notes</strong> stay in the files and folders you choose.
+            On Android, notes made in the app are in its private storage until
+            you save or share them elsewhere.
+          </li>
+          <li>
+            <strong>Settings</strong>, your own CSS and shortcuts, open tabs, and
+            the paths of recent files and folders.
+          </li>
+          <li>
+            <strong>Unsaved text</strong>, so it comes back after a crash. It is
+            removed once you save or discard it.
+          </li>
+          <li>
+            <strong>File history</strong>: earlier versions of files you opened or
+            saved, for up to 30 days.
+          </li>
+          <li>
+            <strong>AI chats and your AI key</strong>, only if you use the AI
+            assistant. On Windows, macOS and Linux the key is in the system's own
+            password store (Windows Credential Manager, macOS Keychain, or Secret
+            Service).
+          </li>
+          <li>
+            <strong>Notes you delete</strong> in the app's file list. They move to
+            a folder named <code>.trash</code> next to them and stay there until
+            you delete that folder.
+          </li>
+        </ul>
+
+        <h2>What is sent, and to whom</h2>
+        <h3>AI assistant: only if you turn it on</h3>
         <p>
-          If you configure a remote AI endpoint, that provider receives the
-          document context and prompts you send. Its data practices and charges
-          apply. A compatible local model server is another option, with its own
-          setup requirements. Keep credentials private and avoid including them
-          in bug reports.
+          The assistant is off by default and exists on Windows, macOS and Linux.
+          After you turn it on and enter an AI service, your request goes straight
+          from your device to that service:
         </p>
-        <h2>Other network activity</h2>
+        <ul>
+          <li>
+            from the AI panel: your question, the whole open note, the selected
+            text, and your recent chat (you set how much);
+          </li>
+          <li>
+            from the selection toolbar: only the selected text, and what to do with
+            it;
+          </li>
+          <li>from "Test connection" in the settings: a fixed test sentence;</li>
+          <li>with each request: the model name and your API key.</li>
+        </ul>
         <p>
-          Update checks and downloads connect to the release service. Remote
-          images or other online content referenced by a document may contact
-          their host. Following external links opens the destination site under
-          its own privacy practices.
+          You choose the service, for example Google Gemini, OpenAI, or a model on
+          your own computer. Its privacy policy applies to what it receives. The
+          key is only sent over an encrypted connection or to your own computer.
+          The developer of Paperling sees neither your requests nor the answers.
         </p>
+        <h3>Pictures from the web in your notes</h3>
+        <p>
+          If a note contains a picture with a web address, showing the note loads
+          it from that website, which then sees your IP address. Turn this off
+          under <strong>Settings → Editor → Load remote images</strong>. With it on,
+          an export loads these pictures too. Pictures in AI answers load only when
+          you ask. If you write your own CSS with web addresses in it, those load
+          as well.
+        </p>
+        <h3>Looking for updates</h3>
+        <p>
+          The desktop versions from this website ask GitHub for a newer version
+          shortly after they start. GitHub sees your IP address, as with any
+          download. Versions from an app store, and the Android app, do not do
+          this.
+        </p>
+        <h3>Links you open</h3>
+        <p>
+          Links, including "Report" under an AI answer, open in your browser. The
+          report form starts empty; nothing from your note or the answer is put
+          into it. What you send there is public on GitHub. For a private report,
+          write to the address above; it is used only to deal with your report.
+        </p>
+        <p>
+          Paperling sends nothing else. There are no usage statistics and no crash
+          reports. Data is never sold or shared for advertising.
+        </p>
+
+        <h2>Your controls</h2>
+        <ul>
+          <li>
+            <strong>Stop using AI:</strong> Settings → AI → Enable AI. There you
+            can also empty the API key field, which deletes the key, and delete
+            all chats.
+          </li>
+          <li>
+            <strong>File history:</strong> Settings → Editor lets you turn it off
+            and clear it.
+          </li>
+          <li>
+            <strong>Delete everything:</strong> uninstall the app. The Microsoft
+            Store version and the Android app remove their data with them. The
+            Windows installer from this website asks whether to delete it. If you
+            used that version before the Microsoft Store one, its own copy stays
+            until you uninstall it too.
+            Uninstalling does not empty the system's password store, so clear the
+            API key first. Your note files are never deleted.
+          </li>
+        </ul>
+        <p>
+          The developer holds no data about you, so there is nothing to request,
+          correct or erase on our side.
+        </p>
+
+        <h2>Children</h2>
+        <p>
+          Paperling is a general tool, not aimed at children, and collects nothing
+          from anyone. AI services have their own age limits.
+        </p>
+
         <h2>This website</h2>
         <p>
-          This site is hosted on GitHub Pages. It does not add advertising
-          trackers or an analytics script. Fonts and artwork are served with the
-          site. GitHub can process request information as the hosting provider;
-          see its{" "}
+          This site has no analytics, no ads and no cookies of its own. It is
+          hosted on GitHub Pages; see{" "}
           <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">
-            privacy statement
+            GitHub's privacy statement
           </a>
           .
         </p>
-        <h2>Check the implementation</h2>
+
+        <h2>Changes and checking</h2>
         <p>
-          Paperling is open source. You can inspect the{" "}
-          <a href={SITE.repo}>repository</a> or{" "}
-          <a href={SITE.repo + "/issues"}>report a problem</a>. Remove private
-          notes, tokens, and API keys before posting publicly.
+          If this policy changes, the date above changes with it. Earlier versions
+          are in the <a href={SITE.repo}>public source code</a>, where you can also
+          check everything said here.
         </p>
       </article>
       <Aside />

@@ -62,6 +62,18 @@ describe("expandReplacement", () => {
         return m;
     };
 
+    it("reads every template the way JavaScript's own replace does (FIND-13)", () => {
+        const cases: Array<[string, string]> = [["(abc)", "x abc"], ["(?<w>a)(b)?", "ab a"], ["abc", "abc"]];
+        for (const [pattern, input] of cases) {
+            for (const template of ["$1", "$12", "$01", "$0", "$00", "$2", "$21", "$<w>", "$<no>", "$$1", "$&$&", "$`|$'", "$", "$<w"]) {
+                const re = new RegExp(pattern);
+                const m = re.exec(input)!;
+                const mine = input.slice(0, m.index) + expandReplacement(m, template) + input.slice(m.index + m[0].length);
+                expect(mine, `${pattern} ${template}`).toBe(input.replace(re, template));
+            }
+        }
+    });
+
     it("expands numbered capture groups", () => {
         const m = exec("(\\w+)@(\\w+)", "user@host");
         expect(expandReplacement(m, "$2/$1")).toBe("host/user");
@@ -200,4 +212,21 @@ describe("isValidPattern", () => {
         const all = replaceAllMatches(doc, hits.map((h) => h.from), "café", "tea", false, false);
         expect(all?.content).toBe("tea — it’s a tea 🚀 and tea!");
     });
+});
+
+describe("replaceAllMatches replaces what the bar counts (FIND-12)", () => {
+    it("leaves empty matches alone", () => {
+        expect(replaceAllMatches("id 42", [3], "\\d*", "N", false, true)?.content).toBe("id N");
+    });
+    it("expands groups and does not stop at the list limit", () => {
+        expect(replaceAllMatches("a1 b2", [0], "([a-z])(\\d)", "$2$1", false, true)?.content).toBe("1a 2b");
+        expect(replaceAllMatches("a".repeat(10_050), [0], "a", "aa", true, false)?.content).toHaveLength(20_100);
+    });
+});
+
+it("replaces a million matches without listing them first (FIND-13)", () => {
+    const text = "a ".repeat(1_000_000);
+    const result = replaceAllMatches(text, [0], "a", "bb", false, false)!;
+    expect(result.content.length).toBe(3_000_000);
+    expect(result.content.startsWith("bb bb ")).toBe(true);
 });

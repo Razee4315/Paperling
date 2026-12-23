@@ -94,6 +94,8 @@ Write a full markdown report, but **not in the repo**: post it as a GitHub issue
 | Tests | `node node_modules/vitest/vitest.mjs run` (or `bun run test`) — suite must be green before every commit |
 | Typecheck | `node node_modules/typescript/bin/tsc --noEmit` |
 | Build CI | GitHub Actions **Test Build** (`.github/workflows/test-build.yml`, `workflow_dispatch`, branch ref) → Windows msi/exe/portable-zip artifacts, 14-day retention. Windows only by default; add `-f macos=true` for the macOS dmg, and only when the owner asks for it |
+| Store package | Test Build with `-f store=true`, or the **Store Package** workflow: builds the Microsoft Store MSIX, then installs, uses, updates and removes it on a clean runner. The identity comes from repository variables, see `store-msix.yml`. Agents never submit it |
+| Licence notices | After changing a dependency run `node scripts/make-notices.mjs`; `notices.test.ts` fails when one is missing |
 | Release CI | `release.yml` — owner-triggered only; agents never cut releases. A run builds a hidden **draft**. Test those files, then publish with `gh release edit vX.Y.Z --draft=false --latest` (steps in the workflow header) |
 | Release notes | The top `CHANGELOG.md` section becomes the release page and the in-app update dialog: keep it to a few lines, with the detail in `release-notes/vX.Y.Z.md` |
 | Branch naming | `fix/…` / `feat/…` + short topic (+ date for audit passes) |

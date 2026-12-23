@@ -47,6 +47,12 @@
     "active": true,
     "targets": "all",
     "createUpdaterArtifacts": true,
+    "copyright": "Copyright 2025 Saqlain Abbas",
+    "license": "Apache-2.0",
+    "homepage": "https://razee4315.github.io/Paperling/",
+    "category": "Productivity",
+    "shortDescription": "A no-setup Markdown reader and editor",
+    "longDescription": "Paperling opens Markdown files and lets you read or edit them right away, with live preview, math, diagrams, folder search and file history. No vault, no plugins, no account.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

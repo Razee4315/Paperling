@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { check, type Update } from "@tauri-apps/plugin-updater";
+import type { Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { getSkippedUpdateVersion, setSkippedUpdateVersion } from "../utils/persistence";
+import { setSkippedUpdateVersion } from "../utils/persistence";
 import { attachFocusTrap } from "../utils/focusTrap";
 import { useI18n } from "../i18n";
 
@@ -62,7 +62,7 @@ const NOTES_COMPONENTS: Components = {
         <button
             type="button"
             onClick={() => { if (href) openUrl(href).catch(() => {/* opener unavailable */}); }}
-            className="text-[var(--accent)] hover:underline"
+            className="text-[var(--accent-ink)] hover:underline"
         >
             {children}
         </button>
@@ -72,15 +72,11 @@ const NOTES_COMPONENTS: Components = {
 const NOTES_REMARK_PLUGINS = [remarkGfm];
 
 /**
- * Checks GitHub Releases (latest.json) once on startup and, if a newer signed
- * build exists, offers Update / Skip-this-version / Later. "Skip" is remembered
- * per version; "Later" just dismisses until the next launch. The check is
- * silent on failure — dev builds and offline machines must never see an error
- * popup they can't act on.
- *
- * When `initialUpdate` is supplied by the parent's lightweight startup check
- * (PERF-BOOT), this component skips its own timer so `UpdateDialog` and its
- * `react-markdown` dependency are only ever loaded when an update exists.
+ * Offers the newer signed build that App's startup check found: Update /
+ * Skip-this-version / Later. "Skip" is remembered per version; "Later" just
+ * dismisses until the next launch. The check lives in App (PERF-BOOT), so this
+ * component and its `react-markdown` dependency load only when there is one,
+ * and a store copy never gets here at all (STORE-01).
  */
 export function UpdateDialog({ initialUpdate, portable = false, hidden = false, onDismiss, readyToInstall, onInstalling }: {
     initialUpdate?: Update | null;
@@ -101,6 +97,8 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
     const [progress, setProgress] = useState(0);
     const [error, setError] = useState("");
     const dialogRef = useRef<HTMLDivElement>(null);
+    /** Set when the user gives up on a download that is still running. UPD-07. */
+    const cancelledRef = useRef(false);
 
     const busy = phase === "preparing" || phase === "downloading" || phase === "installed";
 
@@ -113,12 +111,30 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
         if (initialUpdate !== undefined) setUpdate(initialUpdate);
     }, [initialUpdate]);
 
-    // Escape dismisses like "Later", and Tab stays inside the dialog — the
-    // same keyboard contract as the Settings modal. Disabled while busy: a
-    // download/install in flight can't be cancelled, so dismissal would only
-    // hide a process the user still has to wait out.
+    // Tab stays inside the dialog for as long as it is on screen, a running
+    // download included: letting go then sent Tab into the editor behind it.
+    // The trap is attached BEFORE focus moves in, so closing gives focus back to
+    // the note and not to a button that no longer exists. It lands on the dialog,
+    // not on "Update now": this appears by itself while someone may be typing,
+    // and the next Space started the update and restarted the app. UPD-07.
+    const open = !!update && !hidden;
     useEffect(() => {
-        if (!update || busy || hidden) return;
+        if (!open) return;
+        const detach = attachFocusTrap(dialogRef.current);
+        dialogRef.current?.focus();
+        return detach;
+    }, [open]);
+
+    // The buttons change with the phase, and the focused one may be gone.
+    useEffect(() => {
+        const dialog = dialogRef.current;
+        if (open && dialog && !dialog.contains(document.activeElement)) dialog.focus();
+    }, [open, phase]);
+
+    // Escape dismisses like "Later". Not while the installer is about to run or
+    // files are being saved; a download has its own Cancel.
+    useEffect(() => {
+        if (!open || busy) return;
         const onKey = (e: KeyboardEvent) => {
             if (e.key === "Escape") {
                 e.preventDefault();
@@ -127,34 +143,8 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
             }
         };
         document.addEventListener("keydown", onKey);
-        const detach = attachFocusTrap(dialogRef.current);
-        return () => {
-            document.removeEventListener("keydown", onKey);
-            detach();
-        };
-    }, [update, busy, hidden, onDismiss]);
-
-    useEffect(() => {
-        if (initialUpdate !== undefined) return;
-        let cancelled = false;
-        const timer = window.setTimeout(() => {
-            if (cancelled) return;
-            void (async () => {
-                try {
-                    const upd = await check();
-                    if (cancelled || !upd) return;
-                    if (getSkippedUpdateVersion() === upd.version) return;
-                    setUpdate(upd);
-                } catch {
-                    /* offline / dev build without updater config — stay silent */
-                }
-            })();
-        }, 4000);
-        return () => {
-            cancelled = true;
-            window.clearTimeout(timer);
-        };
-    }, [initialUpdate]);
+        return () => document.removeEventListener("keydown", onKey);
+    }, [open, busy, onDismiss]);
 
     if (!update || hidden) return null;
 
@@ -175,6 +165,14 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
         });
     };
 
+    // The updater can't stop a transfer, but nobody has to wait for it: the app
+    // is usable again at once and the finished file is simply never installed.
+    // A stalled download used to lock the whole window. UPD-07.
+    const cancelDownload = () => {
+        cancelledRef.current = true;
+        dismiss();
+    };
+
     const askAboutUnsaved = async (): Promise<boolean> => {
         if (!readyToInstall || (await readyToInstall())) return true;
         // Cancelled, or a save failed: back to the notes, where the message is.
@@ -187,6 +185,7 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
         let total = 0;
         let received = 0;
         let installing = false;
+        cancelledRef.current = false;
         try {
             // Busy from the first click: with files still being saved, "Later" only
             // hid the dialog and the update went ahead, and a second click
@@ -197,6 +196,7 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
             if (!(await askAboutUnsaved())) return;
             setPhase("downloading");
             await update.download((event) => {
+                if (cancelledRef.current) return;
                 if (event.event === "Started") {
                     total = event.data.contentLength ?? 0;
                     setProgress(total ? 0 : -1);
@@ -207,6 +207,7 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
                     setProgress(1);
                 }
             });
+            if (cancelledRef.current) return;
             if (!(await askAboutUnsaved())) return;
             setPhase("installed");
             installing = true;
@@ -214,6 +215,7 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
             await update.install();
             await relaunch();
         } catch (e) {
+            if (cancelledRef.current) return;
             if (installing) onInstalling?.(false);
             setError(e instanceof Error ? e.message : String(e));
             setPhase("error");
@@ -224,11 +226,11 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
         <div className="fixed inset-0 z-[120] flex items-center justify-center" role="dialog" aria-modal="true" aria-label={t("dialog.updateTitle")}>
             <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={busy ? undefined : dismiss} aria-hidden="true" />
 
-            <div ref={dialogRef} className="relative z-10 w-[440px] max-w-[92vw] max-h-[90vh] overflow-y-auto bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl animate-fade-in">
+            <div ref={dialogRef} tabIndex={-1} className="outline-none relative z-10 w-[440px] max-w-[92vw] max-h-[90vh] overflow-y-auto bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl animate-fade-in">
                 <div className="px-5 pt-5 pb-4">
                     <div className="flex items-start gap-3">
                         <div className="w-10 h-10 shrink-0 rounded-[var(--radius-md)] bg-[var(--bg-hover)] flex items-center justify-center">
-                            <span className="material-symbols-outlined text-[22px] text-[var(--accent)]">system_update_alt</span>
+                            <span className="material-symbols-outlined text-[22px] text-[var(--accent-ink)]" aria-hidden="true">system_update_alt</span>
                         </div>
                         <div className="min-w-0">
                             <h2 className="text-base font-semibold text-[var(--text-primary)]">{t("dialog.updateTitle")}</h2>
@@ -241,7 +243,7 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
                     {notes && phase === "available" && (
                         <div className="mt-4">
                             <div className="flex items-center gap-1.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                <span className="material-symbols-outlined text-[14px] text-[var(--accent)]">auto_awesome</span>
+                                <span className="material-symbols-outlined text-[14px] text-[var(--accent-ink)]" aria-hidden="true">auto_awesome</span>
                                 {t("dialog.whatsNew")}
                             </div>
                             <div className="max-h-52 overflow-y-auto pr-1 -mr-1">
@@ -260,7 +262,7 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
                                     style={progress >= 0 && phase !== "preparing" ? { width: `${Math.round(progress * 100)}%` } : undefined}
                                 />
                             </div>
-                            <p className="mt-2 text-[12px] text-[var(--text-muted)]">
+                            <p role="status" className="mt-2 text-[12px] text-[var(--text-muted)]">
                                 {phase === "preparing"
                                     ? t("common.loading")
                                     : phase === "installed"
@@ -292,8 +294,17 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
                     )}
                 </div>
 
-                {!busy && (
+                {(!busy || phase === "downloading") && (
                 <div className="flex flex-wrap items-center justify-end gap-2 px-5 py-3 [&>button]:whitespace-nowrap bg-[var(--bg-secondary)] border-t border-[var(--border)]">
+                    {phase === "downloading" && (
+                        <button
+                            type="button"
+                            onClick={cancelDownload}
+                            className="px-3 py-1.5 text-sm rounded-[var(--radius-md)] border border-[var(--border)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+                        >
+                            {t("common.cancel")}
+                        </button>
+                    )}
                     {phase === "available" && (
                         <>
                             <button
@@ -313,11 +324,6 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
                             <button
                                 type="button"
                                 onClick={portable ? openDownloadPage : install}
-                                // Landing focus here engages the focus trap and lets
-                                // Enter accept / Tab reach Skip & Later — the dialog
-                                // appears unprompted at launch, so without this the
-                                // keyboard is still in the editor behind it.
-                                autoFocus
                                 className="px-3.5 py-1.5 text-sm font-medium rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 transition-opacity"
                             >
                                 {portable ? t("dialog.openDownloadPage") : t("dialog.updateNow")}

@@ -237,13 +237,13 @@ export function ShortcutCheatsheet({ isOpen, onClose }: ShortcutCheatsheetProps)
                         aria-label={t("shortcuts.close")}
                         className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
                     >
-                        <span className="material-symbols-outlined text-[18px]">close</span>
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
                     </button>
                 </div>
 
-                <div className="flex-1 overflow-y-auto px-5 py-4 grid grid-cols-2 gap-x-6 gap-y-5">
+                <div className="flex-1 overflow-y-auto px-5 py-4 grid grid-cols-1 min-[700px]:grid-cols-2 gap-x-6 gap-y-5">
                     {filtered.length === 0 ? (
-                        <div className="col-span-2 text-center text-[var(--text-secondary)] py-8 text-sm">
+                        <div className="col-span-full text-center text-[var(--text-secondary)] py-8 text-sm">
                             {t("shortcuts.noMatches", { query: filter })}
                         </div>
                     ) : filtered.map((g) => (

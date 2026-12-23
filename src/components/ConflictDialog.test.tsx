@@ -34,6 +34,13 @@ describe("ConflictDialog", () => {
         expect(h.onKeepMine).toHaveBeenCalledTimes(1);
     });
 
+    it("does not put focus on an answer, or the next Space while typing picks it (EXT-21)", () => {
+        setup();
+        const dialog = screen.getByRole("alertdialog");
+        expect(dialog).toHaveFocus();
+        expect(dialog).toHaveAccessibleDescription();
+    });
+
     it("does NOT resolve via Escape — dismissal must never arm an overwrite (EXT-02)", () => {
         const h = setup();
 

@@ -102,3 +102,24 @@ describe("Reader block edits (READ-02)", () => {
         expect(before).toEqual(after);
     });
 });
+
+describe("nothing gets lost in a Reader edit", () => {
+    it("leaves a block with an address the page can't show to the editor (READ-06)", () => {
+        for (const link of ["obsidian://open?vault=x", "tel:+123", "file:///a.md", "C:/a.md"]) {
+            expect(readerEditRange(`see [here](${link}) now`, 1, 1, "P")).toBeNull();
+        }
+        expect(readerEditRange("see [here](https://a.b/c) and [this](note.md)", 1, 1, "P")).not.toBeNull();
+    });
+
+    it("keeps text that looks like HTML or math as text, with both converters (READ-07)", async () => {
+        const page = "<p>Vec&lt;String&gt; &amp;lt; costs $5 to $10, a &lt; b</p><ol start=\"0\"><li>zero</li></ol>";
+        const expected = "Vec\\<String> \\&lt; costs \\$5 to \\$10, a < b\n\n0. zero";
+        const before = readerHtmlToMarkdown(page, false);
+        await preloadReaderConverter();
+        expect(readerHtmlToMarkdown(page, false)).toBe(expected);
+        expect([expected]).toContain(before);
+        // Counted over the whole block: the second sign is in bold (READ-08).
+        expect(readerHtmlToMarkdown("<p>$5 and <strong>$10</strong></p>", false)).toBe("\\$5 and **\\$10**");
+        expect(readerHtmlToMarkdown("<p>only $5</p>", false)).toBe("only $5");
+    });
+});

@@ -12,6 +12,8 @@ name: Test Build
 #   -f macos=true   the macOS dmg
 #   -f arm64=true   the Windows on ARM installers, plus a check that they refuse
 #                   to install on an Intel/AMD PC (INST-01)
+#   -f store=true   the Microsoft Store package instead, installed and tried on a
+#                   clean runner (store-msix.yml)
 on:
   workflow_dispatch:
     inputs:
@@ -23,9 +25,21 @@ on:
         description: "Also build Windows on ARM and test its wrong-PC check"
         type: boolean
         default: false
+      store:
+        description: "Build and try the Microsoft Store package instead"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
+  store:
+    if: ${{ inputs.store }}
+    uses: ./.github/workflows/store-msix.yml
+
   build:
+    if: ${{ !inputs.store }}
     runs-on: windows-latest
     steps:
       - name: Checkout repository

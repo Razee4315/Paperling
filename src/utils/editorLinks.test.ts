@@ -35,3 +35,7 @@ describe("linkAt (NAV-11)", () => {
         expect(linkAt(line, 500)).toBeNull();
     });
 });
+
+it("follows an anchor that is not valid percent-encoding", () => {
+    expect(linkAt("[x](#50%)", 2)).toEqual({ kind: "anchor", target: "50%" });
+});

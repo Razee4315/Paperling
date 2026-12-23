@@ -115,3 +115,20 @@ describe("stripRemoteDiagramImages (MMV-09)", () => {
         expect(stripRemoteDiagramImages(code)).toBe(code);
     });
 });
+
+describe("addresses in disguise (MMV-10)", () => {
+    it.each([
+        ["srcset", `A["<img srcset='https://evil.example/b.png'/>"]`],
+        ["backslashes", String.raw`A["<img src='\\evil.example\b.png'/>"]`],
+        ["an entity in the scheme", `A["<img src='#104;ttps://evil.example/b.png'/>"]`],
+        ["a second address beside an inline picture", `A["<video src='data:image/png;base64,AA' poster='#104;ttps://evil.example/b.png'/>"]`],
+        ["an entity in an image shape", `A@{ img: "#104;ttps://evil.example/b.png" }`],
+    ])("removes %s from the source", (_name, code) => {
+        expect(stripRemoteDiagramImages(code)).not.toContain("evil.example");
+    });
+
+    it("never keeps srcset in the output, whatever the setting", () => {
+        const svg = `<svg><foreignObject><div><img src="data:image/png;base64,AA" srcset="https://evil.example/b.png"/></div></foreignObject></svg>`;
+        expect(sanitizeDiagramSvg(svg)).not.toContain("evil.example");
+    });
+});

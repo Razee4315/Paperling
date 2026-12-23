@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { runAIAction, type AIAction, type AIConfig } from "../utils/aiAssist";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { REPORT_AI_URL } from "../config/links";
+import { aiDestination } from "../utils/aiConfig";
 import { attachFocusTrap } from "../utils/focusTrap";
 import { AISetupError } from "../utils/aiErrors";
 import { useI18n, type TKey } from "../i18n";
@@ -165,7 +168,7 @@ export function AIBubble({ anchor, selectedText, config, onReplace, onInsert, on
             style={{
                 left: adjusted?.left ?? anchor.x,
                 top: adjusted?.top ?? anchor.y,
-                maxWidth: 440,
+                maxWidth: "min(440px, calc(100vw - 16px))",
                 // Hide flicker on first measure: if we haven't adjusted yet,
                 // render off-screen-but-painted so the layout pass can size us.
                 visibility: adjusted ? "visible" : "hidden",
@@ -183,7 +186,7 @@ export function AIBubble({ anchor, selectedText, config, onReplace, onInsert, on
                         aria-label={label}
                         className={`flex items-center gap-1 px-2 py-1 text-xs rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors disabled:opacity-50 ${busy === a.id ? "bg-[var(--bg-hover)]" : ""}`}
                     >
-                        <span className={`material-symbols-outlined text-[14px] ${busy === a.id ? "animate-spin" : ""}`}>
+                        <span className={`material-symbols-outlined text-[14px] ${busy === a.id ? "animate-spin" : ""}`} aria-hidden="true">
                             {busy === a.id ? "progress_activity" : a.icon}
                         </span>
                         <span>{label}</span>
@@ -210,13 +213,14 @@ export function AIBubble({ anchor, selectedText, config, onReplace, onInsert, on
                     aria-label={t("aiBubble.close")}
                     className="ml-auto w-6 h-6 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center"
                 >
-                    <span className="material-symbols-outlined text-[14px]">close</span>
+                    <span className="material-symbols-outlined text-[14px]" aria-hidden="true">close</span>
                 </button>
             </div>
 
+            <p className="px-3 py-1 text-[11px] text-[var(--text-secondary)]">{aiDestination(config.endpoint)}</p>
             {busy && <button onClick={() => abortRef.current?.abort()} aria-label={t("aiBubble.stop")} className="px-3 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">{t("aiBubble.stop")}</button>}
             {error && (
-                <div className="px-3 py-2 max-w-[440px] text-xs text-[var(--danger)] bg-[var(--danger)]/10 whitespace-pre-wrap">
+                <div role="alert" className="px-3 py-2 max-w-[440px] text-xs text-[var(--danger)] bg-[var(--danger)]/10 whitespace-pre-wrap">
                     {error.message}
                     {error.setup && (
                         <button
@@ -236,6 +240,16 @@ export function AIBubble({ anchor, selectedText, config, onReplace, onInsert, on
                         {result}
                     </div>
                     <div className="flex gap-1 mt-2 justify-end">
+                        <button
+                            type="button"
+                            disabled={busy !== null}
+                            onClick={() => { openUrl(REPORT_AI_URL).catch(() => { /* opener unavailable */ }); }}
+                            title={t("aiPanel.reportHint")}
+                            aria-label={t("aiPanel.reportHint")}
+                            className="mr-auto px-2 py-1 text-xs rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-muted)]"
+                        >
+                            {t("aiPanel.report")}
+                        </button>
                         <button
                             disabled={busy !== null}
                             onClick={() => onInsert(result)}

@@ -53,7 +53,10 @@ function VersionDiff({ original, current }: { original: string; current: string 
 export function FileHistoryDialog({ isOpen, path, fileName, current, onRestore, onClose }: FileHistoryDialogProps) {
     const { t, locale } = useI18n();
     const [snapshots, setSnapshots] = useState<Snapshot[] | null>(null);
+    const [failed, setFailed] = useState(false);
     const [selectedId, setSelectedId] = useState<number | null>(null);
+
+    const lines = useMemo(() => new Map(snapshots?.map((snapshot) => [snapshot, lineCount(snapshot.content)])), [snapshots]);
 
     // Dates follow the UI language, not just the operating system's locale.
     const whenFormat = useMemo(
@@ -70,13 +73,14 @@ export function FileHistoryDialog({ isOpen, path, fileName, current, onRestore, 
         if (!isOpen) return;
         let cancelled = false;
         setSnapshots(null);
+        setFailed(false);
         fileHistory.list(path).then(
             (list) => {
                 if (cancelled) return;
                 setSnapshots(list);
                 setSelectedId(list.find((s) => s.content !== current)?.id ?? list[0]?.id ?? null);
             },
-            () => { if (!cancelled) setSnapshots([]); },
+            () => { if (!cancelled) { setSnapshots([]); setFailed(true); } },
         );
         return () => { cancelled = true; };
         // `current` only picks the first selection; the list doesn't depend on it.
@@ -97,14 +101,14 @@ export function FileHistoryDialog({ isOpen, path, fileName, current, onRestore, 
                 <p className="text-[11px] text-[var(--text-muted)] mt-0.5">{t("history.hint")}</p>
             </div>
 
-            {snapshots !== null && snapshots.length === 0 ? (
-                <div className="flex-1 flex items-center justify-center px-8 text-center text-sm text-[var(--text-secondary)]">
-                    {t("history.empty")}
+            {!snapshots?.length ? (
+                <div role="status" className="flex-1 flex items-center justify-center px-8 text-center text-sm text-[var(--text-secondary)]">
+                    {snapshots === null ? t("common.loading") : failed ? t("history.failed") : t("history.empty")}
                 </div>
             ) : (
                 <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
                     <ul aria-label={t("history.versions")} className="sm:w-56 max-h-36 sm:max-h-none shrink-0 overflow-y-auto border-b sm:border-b-0 sm:border-r border-[var(--border)]">
-                        {snapshots?.map((snapshot) => (
+                        {snapshots.map((snapshot) => (
                             <li key={snapshot.id}>
                                 <button
                                     type="button"
@@ -114,7 +118,7 @@ export function FileHistoryDialog({ isOpen, path, fileName, current, onRestore, 
                                 >
                                     <span className="block text-xs text-[var(--text-primary)]">{whenFormat.format(snapshot.savedAt)}</span>
                                     <span className="block text-[11px] text-[var(--text-muted)]">
-                                        {reasonLabel(snapshot.reason)} · {t("history.lines", { count: lineCount(snapshot.content) })}{snapshot.content === current ? ` · ${t("history.current")}` : ""}
+                                        {reasonLabel(snapshot.reason)} · {t("history.lines", { count: lines.get(snapshot) ?? 0 })}{snapshot.content === current ? ` · ${t("history.current")}` : ""}
                                     </span>
                                 </button>
                             </li>

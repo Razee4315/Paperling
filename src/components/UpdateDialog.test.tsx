@@ -56,6 +56,25 @@ describe("UpdateDialog and unsaved text (UPD-05)", () => {
         await waitFor(() => expect(update.download).toHaveBeenCalledTimes(1));
     });
 
+    it("lets go of a stalled download, and never installs it afterwards (UPD-07)", async () => {
+        const note = document.body.appendChild(document.createElement("button"));
+        note.focus();
+        const update = makeUpdate();
+        let finish!: () => void;
+        update.download.mockImplementation(() => new Promise<void>((r) => { finish = r; }));
+        const onDismiss = vi.fn();
+        render(<UpdateDialog initialUpdate={asUpdate(update)} onDismiss={onDismiss} />);
+        fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+        fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+        expect(onDismiss).toHaveBeenCalledTimes(1);
+        // Focus is back where it was before the dialog appeared on its own.
+        expect(note).toHaveFocus();
+        finish();
+        await new Promise((r) => setTimeout(r));
+        expect(update.install).not.toHaveBeenCalled();
+        note.remove();
+    });
+
     it("installs and restarts once everything is saved", async () => {
         const update = makeUpdate();
         render(<UpdateDialog initialUpdate={asUpdate(update)} readyToInstall={async () => true} />);

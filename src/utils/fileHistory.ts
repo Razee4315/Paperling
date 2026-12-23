@@ -75,12 +75,14 @@ export function createFileHistory(backend: () => HistoryBackend | null) {
     // One write at a time: the plan reads the latest entry, so two overlapping
     // records of one file could both replace it.
     let queue: Promise<unknown> = Promise.resolve();
-    let pruned = false;
+    let counted = false;
+    let expiredAt = -Infinity;
 
     const write = async (path: string, content: string, reason: SnapshotReason, now: number) => {
         const store = backend();
         if (!store) return;
         const key = pathKey(path);
+        await expire(store, now);
         const plan = planSnapshot(await store.latest(key), content, reason, now);
         if (!plan) return;
         await store.put({
@@ -95,18 +97,31 @@ export function createFileHistory(backend: () => HistoryBackend | null) {
             const excess = ids.slice(MAX_SNAPSHOTS_PER_FILE);
             if (excess.length > 0) await store.remove(excess);
         }
-        if (!pruned) {
-            pruned = true;
-            await store.removeOlderThan(now - MAX_AGE_MS);
+        if (!counted) {
+            counted = true;
             await store.pruneGlobal?.(MAX_TOTAL_SNAPSHOTS);
         }
+    };
+
+    /** 30 days is a promise (privacy policy), so it can't depend on a new version
+     *  being stored: not with the history switched off, nor for a file that is
+     *  only read. HIST-03. */
+    const expire = async (store: HistoryBackend, now: number) => {
+        if (now - expiredAt < 24 * 60 * 60 * 1000) return;
+        await store.removeOlderThan(now - MAX_AGE_MS);
+        expiredAt = now;
     };
 
     return {
         /** Never rejects: a history failure must not fail the read or save. */
         record(path: string, content: string, reason: SnapshotReason, now = Date.now()): Promise<void> {
-            if (!getFileHistory()) return Promise.resolve();
-            const run = queue.then(() => write(path, content, reason, now)).catch((err) => {
+            const keep = getFileHistory();
+            if (!keep && now - expiredAt < 24 * 60 * 60 * 1000) return Promise.resolve();
+            const run = queue.then(async () => {
+                const store = backend();
+                if (keep) await write(path, content, reason, now);
+                else if (store) await expire(store, now);
+            }).catch((err) => {
                 console.error("Could not record file history:", err);
             });
             queue = run;

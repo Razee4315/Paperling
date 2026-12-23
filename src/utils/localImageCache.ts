@@ -50,6 +50,8 @@ export interface LocalImageCache {
     release: (url: string) => void;
 }
 
+const HANDOVER_MS = 5000;
+
 export function createLocalImageCache({
     stat,
     read,
@@ -74,22 +76,38 @@ export function createLocalImageCache({
         }
     }
 
-    function evictOne(excludeKey: string) {
+    const justHandedOut = (entry: { url: string; checkedAt: number }) =>
+        (refCounts.get(entry.url) ?? 0) === 0 && now() - entry.checkedAt < HANDOVER_MS;
+
+    let trimTimer: ReturnType<typeof setTimeout> | undefined;
+    /** Back to the limit. What was just handed out waits for a later try. */
+    function trim(excludeKey: string) {
+        while (entries.size > cap && evictOne(excludeKey)) { /* one more */ }
+        if (entries.size <= cap || trimTimer !== undefined) return;
+        trimTimer = setTimeout(() => { trimTimer = undefined; trim(""); }, HANDOVER_MS + 100);
+    }
+
+    function evictOne(excludeKey: string): boolean {
         if (preferEvictUnretained) {
             for (const [candidateKey, candidate] of entries) {
                 if (candidateKey === excludeKey) continue;
+                // Just handed out: its <img> has not claimed it yet. IMG-08.
+                if (justHandedOut(candidate)) continue;
                 if ((refCounts.get(candidate.url) ?? 0) === 0) {
                     retireUrl(candidate.url);
                     entries.delete(candidateKey);
-                    return;
+                    return true;
                 }
             }
         }
-        const oldestKey = entries.keys().next().value;
-        if (oldestKey !== undefined) {
-            retireUrl(entries.get(oldestKey)!.url);
+        // Better a few entries over the limit than a picture revoked before it shows.
+        for (const [oldestKey, oldest] of entries) {
+            if (oldestKey === excludeKey || (preferEvictUnretained && justHandedOut(oldest))) continue;
+            retireUrl(oldest.url);
             entries.delete(oldestKey);
+            return true;
         }
+        return false;
     }
 
     const getLocalImageUrl = function getLocalImageUrl(baseDir: string, relPath: string, mimeType: string): Promise<string> {
@@ -146,9 +164,7 @@ export function createLocalImageCache({
         const buf = await read(baseDir, relPath);
         const url = createUrl(new Blob([buf], { type: mimeType }));
         entries.set(key, { url, mtime, checkedAt });
-        if (entries.size > cap) {
-            evictOne(key);
-        }
+        trim(key);
         return url;
     }
 

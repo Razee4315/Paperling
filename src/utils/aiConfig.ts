@@ -1,3 +1,5 @@
+import { t } from "../i18n";
+
 export interface AIConfig {
     endpoint: string;
     model: string;
@@ -22,4 +24,12 @@ export function endpointLeaksKey(endpoint: string, apiKey: string | undefined | 
         const url = new URL(endpoint);
         return url.protocol === "http:" && !isLoopbackHost(url.hostname);
     } catch { return false; }
+}
+
+/** Who gets the text, shown where it is sent from. AI-18. */
+export function aiDestination(endpoint: string): string {
+    try {
+        const url = new URL(endpoint);
+        return isLoopbackHost(url.hostname) ? t("aiPanel.staysLocal") : t("aiPanel.sentTo", { host: url.host });
+    } catch { return ""; }
 }

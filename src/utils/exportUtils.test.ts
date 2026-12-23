@@ -60,7 +60,7 @@ describe("generateHTML", () => {
         const out = generateHTML("<p>x</p>", "t", "dark", "inter", "medium");
         expect(out).toMatch(/mark \{[^}]*background: rgba\(255, 196, 0, 0\.35\)/);
         expect(out).toMatch(/dt \{[^}]*font-weight: 600/);
-        expect(out).toMatch(/dd \{[^}]*margin: 0 0 0\.25rem 1\.5rem/);
+        expect(out).toMatch(/dd \{[^}]*margin-inline-start: 1\.5rem/); // the side the text starts on
         // Each theme picks its own amber-ish highlight.
         expect(generateHTML("<p>x</p>", "t", "light", "inter", "medium")).toContain("#ffe28a");
         expect(generateHTML("<p>x</p>", "t", "paper", "inter", "medium")).toContain("#efd489");

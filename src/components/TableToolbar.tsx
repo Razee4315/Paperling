@@ -70,7 +70,7 @@ export const TableToolbar = memo(function TableToolbar({ anchor, activeAlign, on
             onMouseDown={hold}
             onClick={() => onOp(b.op)}
             className={`w-7 h-7 flex items-center justify-center rounded-[var(--radius-sm)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${
-                active ? "bg-[var(--bg-hover)] text-[var(--accent)]" : "text-[var(--text-secondary)]"
+                active ? "bg-[var(--bg-hover)] text-[var(--accent-ink)]" : "text-[var(--text-secondary)]"
             }`}
         >
             <span aria-hidden="true" className="material-symbols-outlined text-[16px]">{b.icon}</span>
@@ -87,7 +87,7 @@ export const TableToolbar = memo(function TableToolbar({ anchor, activeAlign, on
             ref={ref}
             role="toolbar"
             aria-label={t("tableToolbar.ariaLabel")}
-            className="fixed z-[85] flex items-center gap-0.5 px-1.5 py-1 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-[var(--radius-md)] shadow-2xl animate-fade-in"
+            className="fixed z-[85] flex flex-wrap max-w-[calc(100vw-16px)] items-center gap-0.5 px-1.5 py-1 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-[var(--radius-md)] shadow-2xl animate-fade-in"
             style={{
                 left: adjusted?.left ?? anchor.x,
                 top: adjusted?.top ?? anchor.y,

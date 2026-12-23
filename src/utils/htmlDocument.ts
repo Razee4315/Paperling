@@ -68,7 +68,8 @@ export function localAssetPath(ref: string | null): string | null {
     const path = value.replace(/[?#].*$/, "").replace(/^(\.\/)+/, "");
     let decoded = path;
     try { decoded = decodeURIComponent(path); } catch { /* keep the raw path */ }
-    return isUnsafeRelativePath(decoded) ? null : decoded;
+    // One spelling per file: `a/./b.png` and `a//b.png` are the same picture.
+    return isUnsafeRelativePath(decoded) ? null : decoded.split("/").filter((part) => part !== "" && part !== ".").join("/");
 }
 
 function bytesToDataUrl(bytes: ArrayBuffer, mime: string): string {
@@ -112,32 +113,41 @@ async function inlineLocalAssets(doc: Document, baseDir: string, assets: HtmlAss
         } catch { /* a missing stylesheet leaves the page unstyled, as in a browser */ }
     }));
 
-    const imagePromises = new Map<string, Promise<{ byteLength: number; dataUrl: string }>>();
-    const readImageOnce = (rel: string, mime: string): Promise<{ byteLength: number; dataUrl: string }> => {
+    const imagePromises = new Map<string, Promise<{ byteLength: number; dataUrl: string } | null>>();
+    let tooLarge = 0;
+    /** Null when it doesn't fit any more; then nothing of it is kept. */
+    const readImageOnce = (rel: string, mime: string): Promise<{ byteLength: number; dataUrl: string } | null> => {
         let p = imagePromises.get(rel);
         if (!p) {
-            p = assets.readImage(baseDir, rel).then((bytes) => ({
-                byteLength: bytes.byteLength,
-                dataUrl: bytesToDataUrl(bytes, mime),
-            }));
+            p = assets.readImage(baseDir, rel).then((bytes) => {
+                if (bytes.byteLength > budget) { tooLarge++; return null; }
+                return { byteLength: bytes.byteLength, dataUrl: bytesToDataUrl(bytes, mime) };
+            });
             imagePromises.set(rel, p);
         }
         return p;
     };
 
     const images = [...doc.querySelectorAll<HTMLImageElement>("img[src]")].slice(0, MAX_LOCAL_IMAGES);
-    await Promise.all(images.map(async (img) => {
+    // A few at a time, and none once the budget is gone: a photo page read every
+    // file into memory before the limit was looked at. HTML-06.
+    const queue = images.values();
+    await Promise.all(Array.from({ length: 6 }, async () => { for (const img of queue) await inlineImage(img); }));
+
+    async function inlineImage(img: HTMLImageElement): Promise<void> {
+        // Nearly full: stop reading files only to put them away again. HTML-07.
+        if (budget <= 0 || tooLarge >= 6) return;
         const rel = localAssetPath(img.getAttribute("src"));
         if (!rel) return;
         const mime = IMAGE_MIME[rel.split(".").pop()?.toLowerCase() ?? ""];
         if (!mime) return;
         try {
-            const { byteLength, dataUrl } = await readImageOnce(rel, mime);
-            if (byteLength > budget) return;
-            budget -= byteLength;
-            img.setAttribute("src", dataUrl);
+            const image = await readImageOnce(rel, mime);
+            if (!image || image.byteLength > budget) return;
+            budget -= image.byteLength;
+            img.setAttribute("src", image.dataUrl);
         } catch { /* the broken-image icon is the honest result */ }
-    }));
+    }
 }
 
 function doctypeOf(doc: Document): string {
@@ -159,6 +169,8 @@ export async function buildHtmlDocument(html: string, options: HtmlDocumentOptio
     if (options.baseDir && options.assets) {
         await inlineLocalAssets(doc, options.baseDir, options.assets);
     }
+    // What is left can load nothing here, but `preconnect` still calls its host.
+    doc.querySelectorAll("link").forEach((el) => el.remove());
 
     // Without a popup grant, a `_blank` link does nothing: following a link
     // would otherwise replace the page with an error, since the frame can't

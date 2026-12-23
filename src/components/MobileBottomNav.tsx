@@ -72,7 +72,7 @@ export const MobileBottomNav = memo(function MobileBottomNav({ hasFile, mode, on
                     aria-pressed={b.active}
                     className={`flex-1 flex flex-col items-center justify-center gap-0.5 pt-2 pb-1 min-h-[56px] transition-colors ${
                         b.active
-                            ? "text-[var(--accent)]"
+                            ? "text-[var(--accent-ink)]"
                             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:bg-[var(--bg-hover)]"
                     }`}
                 >

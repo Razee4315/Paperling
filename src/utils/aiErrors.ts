@@ -51,6 +51,7 @@ export function aiTransportError(error: unknown, cfg: AIConfig, timeoutSeconds: 
     const { message } = error;
     if (message.includes("timed out")) return new Error(t("aiError.timeout", { seconds: timeoutSeconds }));
     if (message.startsWith("AI response stream failed")) return new Error(t("aiError.dropped"));
+    if (message.startsWith("AI response exceeded")) return new Error(t("aiError.tooLong"));
     if (!message.startsWith("Could not reach the AI endpoint")) return error;
     const host = hostOf(cfg.endpoint);
     let local = false;

@@ -74,3 +74,9 @@ describe("serializeFrontmatter round-trip", () => {
         expect(next).toContain("published: true");
     });
 });
+
+it("keeps the comments and blank lines after the changed value (FM-06)", () => {
+    const note = "---\ntitle: Old\n# about status\n\nstatus: draft\ntags:\n  - a\n\n  - b\n# end\n---\nBody";
+    expect(updateFrontmatterKey(note, "title", "New")).toBe(note.replace("Old", "New"));
+    expect(updateFrontmatterKey(note, "tags", ["c"])).toBe("---\ntitle: Old\n# about status\n\nstatus: draft\ntags: [c]\n# end\n---\nBody");
+});

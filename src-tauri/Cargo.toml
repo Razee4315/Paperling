@@ -1,8 +1,10 @@
 [package]
 name = "paperling"
 version = "1.5.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "A no-setup Markdown reader and editor"
+authors = ["Saqlain Abbas"]
+license = "Apache-2.0"
+repository = "https://github.com/Razee4315/Paperling"
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -71,7 +73,17 @@ tauri-plugin-window-state = "2"
 # already resolve so we don't pull a second copy of the Windows bindings.
 [target."cfg(windows)".dependencies]
 webview2-com = "0.39"
-windows = "0.62"
+windows = { version = "0.62", features = [
+    # store.rs: package identity and folders, the single-instance lock, and the
+    # message shown when WebView2 is missing.
+    "Storage",
+    "Storage_Search", # StorageFolder is behind this one
+    "Win32_Foundation",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # Same silent PDF export on macOS: an NSPrintOperation on the hidden WKWebView
 # with a save-to-URL job disposition writes the PDF with no dialogs. Versions

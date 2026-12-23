@@ -177,3 +177,11 @@ describe("createFileHistory", () => {
         expect(rows.filter((r) => r.key === "/a.md")).toHaveLength(MAX_SNAPSHOTS_PER_FILE);
     });
 });
+
+it("forgets versions after 30 days even when no new one is stored (HIST-03)", async () => {
+    const { backend, rows } = memoryBackend();
+    await createFileHistory(() => backend).record("/a.md", "old", "saved", 1000);
+    setFileHistory(false); // switched off, and the app is started again later
+    await createFileHistory(() => backend).record("/b.md", "text", "opened", 1001 + MAX_AGE_MS);
+    expect(rows).toEqual([]);
+});

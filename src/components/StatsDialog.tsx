@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { computeStats } from "../utils/documentStats";
 import { attachFocusTrap } from "../utils/focusTrap";
 import iconClock from "../assets/mascot/icon-clock.png";
-import { useI18n } from "../i18n";
+import { formatNumber, useI18n } from "../i18n";
 
 interface StatsDialogProps {
     isOpen: boolean;
@@ -45,16 +45,16 @@ export function StatsDialog({ isOpen, content, onClose }: StatsDialogProps) {
     if (!isOpen || !stats) return null;
 
     const rows: Array<[string, string]> = [
-        [t("stats.words"), stats.words.toLocaleString()],
-        [t("stats.characters"), stats.chars.toLocaleString()],
-        [t("stats.charactersNoSpaces"), stats.charsNoSpaces.toLocaleString()],
-        [t("stats.sentences"), stats.sentences.toLocaleString()],
-        [t("stats.paragraphs"), stats.paragraphs.toLocaleString()],
-        [t("stats.lines"), stats.lines.toLocaleString()],
-        [t("stats.headings"), stats.headings.toLocaleString()],
-        [t("stats.links"), stats.links.toLocaleString()],
-        [t("stats.images"), stats.images.toLocaleString()],
-        [t("stats.codeBlocks"), stats.codeBlocks.toLocaleString()],
+        [t("stats.words"), formatNumber(stats.words)],
+        [t("stats.characters"), formatNumber(stats.chars)],
+        [t("stats.charactersNoSpaces"), formatNumber(stats.charsNoSpaces)],
+        [t("stats.sentences"), formatNumber(stats.sentences)],
+        [t("stats.paragraphs"), formatNumber(stats.paragraphs)],
+        [t("stats.lines"), formatNumber(stats.lines)],
+        [t("stats.headings"), formatNumber(stats.headings)],
+        [t("stats.links"), formatNumber(stats.links)],
+        [t("stats.images"), formatNumber(stats.images)],
+        [t("stats.codeBlocks"), formatNumber(stats.codeBlocks)],
         [t("stats.readingTime"), formatReadingTime(stats.readingTimeMin, t)],
     ];
 
@@ -63,7 +63,7 @@ export function StatsDialog({ isOpen, content, onClose }: StatsDialogProps) {
             <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} aria-hidden="true" />
             <div
                 ref={dialogRef}
-                className="relative z-10 w-[420px] max-w-[92vw] bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl overflow-hidden animate-fade-in"
+                className="relative z-10 w-[420px] max-w-[92vw] max-h-[calc(100dvh-1rem)] overflow-y-auto bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl animate-fade-in"
             >
                 <header className="flex items-center justify-between px-5 py-3 border-b border-[var(--border)]">
                     <div className="flex items-center gap-3">
@@ -77,7 +77,7 @@ export function StatsDialog({ isOpen, content, onClose }: StatsDialogProps) {
                         aria-label={t("stats.close")}
                         className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
                     >
-                        <span className="material-symbols-outlined text-[18px]">close</span>
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
                     </button>
                 </header>
                 <dl className="px-5 py-4 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">

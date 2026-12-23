@@ -160,7 +160,7 @@ export function ShortcutSettings({ filter }: { filter: string }) {
                                                     type="button"
                                                     onClick={() => { setBindingOverride(id, null); setError(null); }}
                                                     title={t("shortcuts.restoreDefault")}
-                                                    className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent)]"
+                                                    className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent-ink)]"
                                                 >
                                                     {t("shortcuts.reset")}
                                                 </button>
@@ -186,7 +186,7 @@ export function ShortcutSettings({ filter }: { filter: string }) {
                                                 aria-pressed={isRecording}
                                                 className={`min-w-[110px] px-2 py-1 rounded-[var(--radius-sm)] border text-xs font-mono text-center transition-colors ${
                                                     isRecording
-                                                        ? "border-[var(--accent)] text-[var(--accent)] animate-pulse"
+                                                        ? "border-[var(--accent)] text-[var(--accent-ink)] animate-pulse"
                                                         : disabled
                                                             ? "border-dashed border-[var(--border)] text-[var(--text-muted)] italic hover:border-[var(--accent)]"
                                                             : "border-[var(--border)] text-[var(--text-primary)] hover:border-[var(--accent)]"

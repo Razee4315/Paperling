@@ -19,12 +19,21 @@ const MD_LINK = /!?\[(?:[^\]\n]|\](?!\())*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"\n]*")?
 const AUTOLINK = /<((?:https?|mailto):[^>\s]+)>/g;
 const BARE_URL = /\b(?:https?:\/\/|www\.)[^\s<>()[\]]*[^\s<>()[\].,;:!?'"]/g;
 
+/** `#50%` is not valid percent-encoding: take it as written instead of failing. */
+function decodeAnchor(anchor: string): string {
+    try {
+        return decodeURIComponent(anchor);
+    } catch {
+        return anchor;
+    }
+}
+
 function classify(href: string): EditorLink | null {
     const h = href.trim();
     if (!h) return null;
     if (/^(https?:|mailto:)/i.test(h)) return { kind: "url", target: h };
     if (/^www\./i.test(h)) return { kind: "url", target: `https://${h}` };
-    if (h.startsWith("#")) return h.length > 1 ? { kind: "anchor", target: decodeURIComponent(h.slice(1)) } : null;
+    if (h.startsWith("#")) return h.length > 1 ? { kind: "anchor", target: decodeAnchor(h.slice(1)) } : null;
     // Any other scheme (javascript:, file:, data:) is never followed.
     if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return null;
     return { kind: "relative", target: h };

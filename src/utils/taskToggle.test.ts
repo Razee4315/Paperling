@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { setTaskAtLine } from "./taskToggle";
+import { setShownTask, setTaskAtLine } from "./taskToggle";
 
 describe("setTaskAtLine (TASK-02)", () => {
     it.each([
@@ -28,5 +28,28 @@ describe("setTaskAtLine (TASK-02)", () => {
     it("refuses a line outside the document", () => {
         expect(setTaskAtLine("- [ ] a", 2, true)).toBeNull();
         expect(setTaskAtLine("- [ ] a", 0, true)).toBeNull();
+    });
+});
+
+describe("setShownTask (TASK-04)", () => {
+    it("takes a tick back before the preview has caught up", () => {
+        expect(setShownTask("- [ ] a\n- [ ] b", "- [x] a\n- [ ] b", 1, false)).toBe("- [ ] a\n- [ ] b");
+    });
+
+    it("writes nothing when another task moved into that line", () => {
+        expect(setShownTask("- [ ] a", "- [x] new\n- [ ] a", 1, false)).toBeNull();
+    });
+
+    it("ticks the task that was clicked, not a new one above or below it (TASK-05)", () => {
+        expect(setShownTask("- [ ] A", "- [ ] B\n- [ ] A", 1, true)).toBe("- [ ] B\n- [x] A");
+        expect(setShownTask("- [ ] A\n- [ ] C", "- [ ] A\n- [ ] B\n- [ ] C", 2, true)).toBe("- [ ] A\n- [ ] B\n- [x] C");
+        expect(setShownTask("- [ ] A\n- [ ] C", "- [ ] A\n- [ ] B\n- [ ] C", 1, true)).toBe("- [x] A\n- [ ] B\n- [ ] C");
+        expect(setShownTask("- [ ] A", "- [ ] A and more", 1, true)).toBe("- [x] A and more");
+        // The clicked one was deleted, its neighbour looks alike.
+        expect(setShownTask("- [ ] A\n- [ ] B", "- [ ] B", 1, true)).toBeNull();
+    });
+
+    it("keeps what was typed elsewhere in the meantime", () => {
+        expect(setShownTask("- [ ] a\n\ntext", "- [ ] a\n\ntext and more", 1, true)).toBe("- [x] a\n\ntext and more");
     });
 });

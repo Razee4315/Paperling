@@ -247,7 +247,7 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                                 title={t("welcome.settingsTitle", { shortcut: formatShortcut("settings") })}
                                 className="btn-press flex items-center justify-center w-11 h-11 rounded-[var(--radius-md)] bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border)] transition-all duration-200"
                             >
-                                <span className="material-symbols-outlined text-[20px]">settings</span>
+                                <span className="material-symbols-outlined text-[20px]" aria-hidden="true">settings</span>
                             </button>
                         )}
                     </div>
@@ -336,7 +336,7 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                                             className={`btn-press w-full flex items-center gap-3 px-3 pr-9 py-2 rounded-[var(--radius-md)] transition-colors text-left ${isMissing ? "opacity-50 cursor-not-allowed" : "hover:bg-[var(--bg-hover)] group-hover:bg-[var(--bg-hover)]"}`}
                                             title={isMissing ? t("welcome.missingTitle", { path: f.path }) : f.path}
                                         >
-                                            <span className={`material-symbols-outlined text-[18px] shrink-0 ${f.pinned ? "text-[var(--accent)]" : "text-[var(--text-secondary)]"}`}>
+                                            <span className={`material-symbols-outlined text-[18px] shrink-0 ${f.pinned ? "text-[var(--accent-ink)]" : "text-[var(--text-secondary)]"}`} aria-hidden="true">
                                                 {isMissing ? "broken_image" : f.pinned ? "push_pin" : "description"}
                                             </span>
                                             <div className="flex-1 min-w-0">
@@ -364,7 +364,7 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                                                 IS_MOBILE ? "opacity-100" : "opacity-0 group-hover:opacity-100"
                                             }`}
                                         >
-                                            <span className="material-symbols-outlined text-[16px]">close</span>
+                                            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
                                         </button>
                                     </li>
                                     );

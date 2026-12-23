@@ -30,6 +30,7 @@ const assets: HtmlAssetReader = {
 export function HtmlPreview({ content, fileName, filePath }: HtmlPreviewProps) {
     const { t } = useI18n();
     const [srcDoc, setSrcDoc] = useState<string | null>(null);
+    const [failed, setFailed] = useState(false);
     const [remoteImages, setRemoteImages] = useState(getRemoteImages);
 
     useEffect(() => {
@@ -41,14 +42,20 @@ export function HtmlPreview({ content, fileName, filePath }: HtmlPreviewProps) {
     useEffect(() => {
         let cancelled = false;
         buildHtmlDocument(content, { baseDir: parentDirectory(filePath), allowRemoteImages: remoteImages, assets })
-            .then((doc) => { if (!cancelled) setSrcDoc(doc); })
-            .catch((err) => console.error("Failed to prepare HTML view:", err));
+            .then((doc) => { if (!cancelled) { setSrcDoc(doc); setFailed(false); } })
+            .catch((err) => {
+                console.error("Failed to prepare HTML view:", err);
+                if (!cancelled) setFailed(true);
+            });
         return () => { cancelled = true; };
     }, [content, filePath, remoteImages]);
 
     return (
         <main className="flex-1 min-h-0 flex flex-col bg-white" data-html-preview>
-            {srcDoc !== null && (
+            {(failed || srcDoc === null) && (
+                <p role="status" className="p-6 text-sm text-neutral-600">{failed ? t("htmlPreview.failed") : t("common.loading")}</p>
+            )}
+            {srcDoc !== null && !failed && (
                 <iframe
                     title={t("htmlPreview.renderedTitle", { name: fileName })}
                     sandbox=""

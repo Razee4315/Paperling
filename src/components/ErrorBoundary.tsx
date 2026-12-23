@@ -31,8 +31,11 @@ export class ErrorBoundary extends Component<Props, State> {
         revealMainWindow();
     }
 
+    // A real reload, not just clearing the error: the app restores its tabs and
+    // unsaved text once per page load, so a remount stayed on the spinner for
+    // good, and typing there replaced the crash backups. BOOT-09.
     handleReload = () => {
-        this.setState({ hasError: false, error: null });
+        window.location.reload();
     };
 
     render() {
@@ -40,7 +43,7 @@ export class ErrorBoundary extends Component<Props, State> {
             return (
                 <div className="h-screen flex flex-col items-center justify-center bg-[var(--bg-primary)] text-[var(--text-primary)] p-8">
                     <div className="flex flex-col items-center gap-6 max-w-md text-center">
-                        <span className="material-symbols-outlined text-[48px] text-[var(--danger)]">
+                        <span className="material-symbols-outlined text-[48px] text-[var(--danger)]" aria-hidden="true">
                             error
                         </span>
                         <h1 className="text-xl font-bold">{t("dialog.errorTitle")}</h1>
@@ -56,7 +59,7 @@ export class ErrorBoundary extends Component<Props, State> {
                             onClick={this.handleReload}
                             className="flex items-center gap-2 bg-[var(--accent)] text-[var(--accent-text)] font-medium text-sm px-6 py-2.5 rounded-lg hover:opacity-90 transition-opacity"
                         >
-                            <span className="material-symbols-outlined text-[20px]">refresh</span>
+                            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">refresh</span>
                             {t("dialog.tryAgain")}
                         </button>
                     </div>

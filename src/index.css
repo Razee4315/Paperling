@@ -9,7 +9,7 @@
 }
 
 .reader-editing-block:empty::before {
-  content: "Type here…";
+  content: attr(data-placeholder);
   color: var(--text-muted);
   pointer-events: none;
 }
@@ -39,6 +39,9 @@
 }
 
 :root {
+  /* The accent as text; ThemeContext darkens or lightens a custom one. THEME-08. */
+  --accent-ink: var(--accent);
+
   /* RLL-10 (#226): leave a readable center even with both docks at 600px. */
   --sidebar-width: min(288px, max(140px, calc((100vw - 320px) / 2)));
 }
@@ -58,7 +61,7 @@
 
   --text-primary: #ffffff;
   --text-secondary: #a3a3a3;
-  --text-muted: #858585;
+  --text-muted: #878787;
 
   --accent: #ffffff;
   --accent-hover: rgba(255, 255, 255, 0.9);
@@ -79,11 +82,11 @@
   --syntax-list: #a3a3a3;
   --syntax-number: #a3a3a3;
   --syntax-quote: #7a7a7a;
-  --syntax-code: #737373;
+  --syntax-code: #808080;
 
   --status-saved: #22c55e;
   --status-unsaved: #f59e0b;
-  --danger: #ef4444;
+  --danger: #f04b4b;
 
   --scrollbar-track: #0a0a0a;
   --scrollbar-thumb: #262626;
@@ -107,7 +110,7 @@
 
   --text-primary: #171717;
   --text-secondary: #525252;
-  --text-muted: #6e6e6e;
+  --text-muted: #6a6a6a;
 
   --accent: #171717;
   --accent-hover: rgba(23, 23, 23, 0.9);
@@ -128,11 +131,11 @@
   --syntax-list: #525252;
   --syntax-number: #525252;
   --syntax-quote: #737373;
-  --syntax-code: #737373;
+  --syntax-code: #6e6e6e;
 
   --status-saved: #16a34a;
   --status-unsaved: #d97706;
-  --danger: #dc2626;
+  --danger: #c22323;
 
   --scrollbar-track: #fafafa;
   --scrollbar-thumb: #d4d4d4;
@@ -158,7 +161,7 @@
 
   --text-primary: #3d3d3d;
   --text-secondary: #554e3c;
-  --text-muted: #675e4e;
+  --text-muted: #645c4d;
 
   --accent: #5c4033;
   --accent-hover: rgba(92, 64, 51, 0.9);
@@ -183,7 +186,7 @@
 
   --status-saved: #5a7d5a;
   --status-unsaved: #b8860b;
-  --danger: #b84343;
+  --danger: #a33333;
 
   --scrollbar-track: #ebe5d8;
   --scrollbar-thumb: #c9c0ae;
@@ -207,7 +210,7 @@
 
   --text-primary: #f8f8f2;
   --text-secondary: #d6d6d6;
-  --text-muted: #9da9cf;
+  --text-muted: #adb7d5;
 
   --accent: #bd93f9;
   --accent-hover: #a679f7;
@@ -234,7 +237,7 @@
 
   --status-saved: #50fa7b;
   --status-unsaved: #ffb86c;
-  --danger: #ff5555;
+  --danger: #fe9c9b;
 
   --scrollbar-track: #21222c;
   --scrollbar-thumb: #44475a;
@@ -283,7 +286,7 @@
 
   --status-saved: #22c55e;
   --status-unsaved: #f59e0b;
-  --danger: #ef4444;
+  --danger: #f87171;
 
   --scrollbar-track: #1c1917;
   --scrollbar-thumb: #3a342e;
@@ -307,7 +310,7 @@
 
   --text-primary: #eceff4;
   --text-secondary: #c8d0de;
-  --text-muted: #a5b1c5;
+  --text-muted: #b3bdce;
 
   --accent: #88c0d0;
   --accent-hover: rgba(136, 192, 208, 0.85);
@@ -332,7 +335,7 @@
 
   --status-saved: #a3be8c;
   --status-unsaved: #ebcb8b;
-  --danger: #bf616a;
+  --danger: #efabb3;
 
   --scrollbar-track: #2e3440;
   --scrollbar-thumb: #434c5e;
@@ -356,7 +359,7 @@
 
   --text-primary: #e2e8f0;
   --text-secondary: #cbd5e1;
-  --text-muted: #8c9db5;
+  --text-muted: #8d9eb6;
 
   --accent: #38bdf8;
   --accent-hover: rgba(56, 189, 248, 0.85);
@@ -381,7 +384,7 @@
 
   --status-saved: #4ade80;
   --status-unsaved: #fbbf24;
-  --danger: #f87171;
+  --danger: #f87272;
 
   --scrollbar-track: #0f172a;
   --scrollbar-thumb: #334155;
@@ -829,8 +832,8 @@ html.mobile .preview-column {
 }
 
 html.mobile .preview-column button {
-  min-width: 40px;
-  min-height: 40px;
+  min-width: 44px;
+  min-height: 44px;
 }
 
 /* Settings: the fixed 820×600 two-pane modal becomes a full-screen sheet —
@@ -930,10 +933,6 @@ html.touch ::-webkit-scrollbar {
   50% {
     opacity: 0;
   }
-}
-
-.blinking-cursor {
-  animation: blink 1s step-end infinite;
 }
 
 /* ===== Micro-Animations ===== */
@@ -1068,16 +1067,8 @@ html.touch ::-webkit-scrollbar {
   animation: fadeInDown 0.2s ease-out forwards;
 }
 
-.animate-scale-in {
-  animation: scaleIn 0.2s ease-out forwards;
-}
-
 .animate-pulse {
   animation: pulse 2s ease-in-out infinite;
-}
-
-.animate-glow-pulse {
-  animation: glowPulse 2s ease-in-out infinite;
 }
 
 /* Button press effect */
@@ -1131,15 +1122,7 @@ html.touch ::-webkit-scrollbar {
 }
 
 /* Smooth content transitions */
-.content-fade {
-  transition: opacity 0.15s ease-out;
-}
-
 /* Status dot animations */
-.status-dot-saved {
-  animation: none;
-}
-
 .status-dot-unsaved {
   animation: pulse 1.5s ease-in-out infinite;
 }
@@ -1468,6 +1451,8 @@ html.touch ::-webkit-scrollbar {
   transition: transform 0.15s ease;
 }
 .markdown-body details.callout:not([open]) > summary.callout-title::after { transform: rotate(-90deg); }
+[dir="rtl"] .markdown-body details.callout:not([open]) > summary.callout-title::after,
+.markdown-body[dir="rtl"] details.callout:not([open]) > summary.callout-title::after { transform: rotate(90deg); }
 .markdown-body .callout-title::before {
   font-family: "Material Symbols Outlined";
   font-weight: normal;
@@ -1494,7 +1479,7 @@ html.touch ::-webkit-scrollbar {
   padding: 0 0.45em;
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: 0.9em;
   cursor: pointer;
 }
@@ -1594,7 +1579,8 @@ html:not(.mobile) [data-panel="left"] > .h-10 > :last-child {
 }
 
 .markdown-body dd {
-  margin: 0 0 0.25rem 1.5rem;
+  margin: 0 0 0.25rem;
+  margin-inline-start: 1.5rem;
 }
 
 .markdown-body table {
@@ -1843,4 +1829,85 @@ html:not(.mobile) [data-panel="left"] > .h-10 > :last-child {
 
 @media (prefers-reduced-motion: reduce) {
   .save-pulse { animation: none; }
+}
+
+/* The tab and recent-file menus are drawn outside the sheets above. 44px is what
+   a thumb hits. A11Y-07. */
+html.mobile [role="menuitem"] {
+  min-height: 44px;
+}
+
+/* Windows contrast themes. The system replaces colours and drops backgrounds and
+   shadows, and those were all that showed a switch, a selected row or a found
+   word. Borders and system colours take over. A11Y-05. */
+@media (forced-colors: active) {
+  [role="switch"] > span:last-child,
+  .frontmatter-switch {
+    border: 1px solid ButtonText;
+  }
+  .frontmatter-switch > span {
+    forced-color-adjust: none;
+    background: ButtonText !important;
+  }
+  [role="switch"] > span:last-child > span {
+    forced-color-adjust: none;
+    background: ButtonText !important;
+  }
+  [role="switch"][aria-checked="true"] > span:last-child {
+    forced-color-adjust: none;
+    background: Highlight !important;
+  }
+  [role="switch"][aria-checked="true"] > span:last-child > span {
+    background: HighlightText !important;
+  }
+
+  [aria-selected="true"],
+  [aria-pressed="true"],
+  [aria-checked="true"]:not([role="switch"]),
+  [aria-current]:not([aria-current="false"]) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  :focus-visible,
+  .ai-composer:focus-within {
+    outline: 3px solid CanvasText;
+    outline-offset: -1px;
+  }
+
+  .ai-shimmer {
+    background: none !important;
+    color: ButtonText !important;
+    -webkit-text-fill-color: ButtonText !important;
+  }
+
+  .cm-find-match,
+  .cm-changedLine,
+  .cm-changedText {
+    outline: 1px solid Highlight;
+  }
+  .cm-find-match-active {
+    forced-color-adjust: none;
+    background: Highlight !important;
+    color: HighlightText !important;
+  }
+  ::highlight(paperling-find) {
+    background-color: Mark;
+    color: MarkText;
+  }
+  ::highlight(paperling-find-active) {
+    background-color: Highlight;
+    color: HighlightText;
+  }
+
+  .cm-deletedChunk,
+  .cm-deletedLine {
+    outline: 1px dashed GrayText;
+  }
+
+  /* Dots that only a background colour draws, and colour samples. */
+  [data-dot],
+  [data-swatch] {
+    forced-color-adjust: none;
+  }
 }

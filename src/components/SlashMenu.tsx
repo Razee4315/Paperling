@@ -92,6 +92,11 @@ export const SlashMenu = memo(function SlashMenu({ isOpen, position, query, onSe
         if (!isOpen || !position || filtered.length === 0) return;
         const handler = (e: KeyboardEvent) => {
             if (e.isComposing || e.keyCode === 229) return;
+            // Only keys typed into the note. The menu stays up while the command
+            // palette or a search is open, and Enter there also turned the "/"
+            // into a heading. SLASH-03.
+            if (e.ctrlKey || e.altKey || e.metaKey) return;
+            if (e.target instanceof Element && !e.target.closest(".cm-content")) return;
             if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setActiveIdx((i) => (i + 1) % filtered.length);
@@ -108,8 +113,15 @@ export const SlashMenu = memo(function SlashMenu({ isOpen, position, query, onSe
                 onClose();
             }
         };
+        const onFocus = (e: FocusEvent) => {
+            if (e.target instanceof Element && !e.target.closest(".cm-content")) onClose();
+        };
         document.addEventListener("keydown", handler, true);
-        return () => document.removeEventListener("keydown", handler, true);
+        document.addEventListener("focusin", onFocus);
+        return () => {
+            document.removeEventListener("keydown", handler, true);
+            document.removeEventListener("focusin", onFocus);
+        };
     }, [isOpen, position, activeIdx, filtered, onSelect, onClose]);
 
     if (!isOpen || !position || filtered.length === 0) return null;
@@ -150,7 +162,7 @@ export const SlashMenu = memo(function SlashMenu({ isOpen, position, query, onSe
                                 onMouseEnter={() => setActiveIdx(i)}
                                 className={`w-full flex items-center gap-3 px-3 py-2 text-left transition-colors ${active ? "bg-[var(--bg-hover)]" : ""}`}
                             >
-                                <span aria-hidden="true" className={`material-symbols-outlined text-[18px] shrink-0 ${active ? "text-[var(--accent)]" : "text-[var(--text-secondary)]"}`}>
+                                <span aria-hidden="true" className={`material-symbols-outlined text-[18px] shrink-0 ${active ? "text-[var(--accent-ink)]" : "text-[var(--text-secondary)]"}`}>
                                     {cmd.icon}
                                 </span>
                                 <span className="flex-1 min-w-0">

@@ -152,6 +152,12 @@ export function useReaderEditor(options: Options) {
         if (options.enabled) void preloadReaderConverter().catch(() => {});
     }, [options.enabled]);
 
+    useEffect(() => {
+        const forget = (e: Event) => { histories.current.delete((e as CustomEvent<{ id: string }>).detail.id); };
+        window.addEventListener("paperling:tab-closed", forget);
+        return () => window.removeEventListener("paperling:tab-closed", forget);
+    }, []);
+
     function history(): History {
         const key = latest.current.docKey;
         let h = histories.current.get(key);
@@ -308,6 +314,7 @@ export function useReaderEditor(options: Options) {
         element.setAttribute("aria-label", t("preview.readerBlock"));
         element.setAttribute("aria-multiline", "true");
         element.classList.add("reader-editing-block");
+        element.dataset.placeholder = t("preview.typeHere");
         active.current = { element, range, original: range.source, html: cleanHtml(element), selection: { start: range.start, anchor: position?.anchor ?? 0, focus: position?.focus ?? position?.anchor ?? 0 } };
         selectText(element, active.current.selection.anchor, active.current.selection.focus);
         const caretNode = window.getSelection()?.focusNode;

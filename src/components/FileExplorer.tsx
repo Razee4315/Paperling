@@ -429,11 +429,11 @@ function FileExplorerImpl({
                         title={t("explorer.upTitle")}
                         className="btn-press flex items-center justify-center w-6 h-6 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] transition-colors mr-1 disabled:opacity-40 disabled:pointer-events-none"
                     >
-                        <span className="material-symbols-outlined text-[18px]">
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                             arrow_upward
                         </span>
                     </button>
-                    <span className="material-symbols-outlined text-[18px]">
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                         folder_open
                     </span>
                     <span className="truncate max-w-[140px]" title={directoryName}>{directoryName}</span>
@@ -446,7 +446,7 @@ function FileExplorerImpl({
                         title={t("explorer.newNoteTitle")}
                         className="btn-press flex items-center justify-center w-7 h-7 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors disabled:opacity-40"
                     >
-                        <span className="material-symbols-outlined text-[18px]">note_add</span>
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">note_add</span>
                     </button>
                     <button
                         onClick={() => setNameEdit({ mode: "folder", value: "" })}
@@ -455,7 +455,7 @@ function FileExplorerImpl({
                         title={t("explorer.newFolder")}
                         className="btn-press flex items-center justify-center w-7 h-7 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors disabled:opacity-40"
                     >
-                        <span className="material-symbols-outlined text-[18px]">create_new_folder</span>
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">create_new_folder</span>
                     </button>
                     <button
                         onClick={() => currentViewDir && void refreshViewAndExpanded(currentViewDir)}
@@ -463,7 +463,7 @@ function FileExplorerImpl({
                         title={t("explorer.refreshTitle")}
                         className="btn-press flex items-center justify-center w-7 h-7 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                     >
-                        <span className="material-symbols-outlined text-[18px]">
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                             refresh
                         </span>
                     </button>
@@ -472,7 +472,7 @@ function FileExplorerImpl({
                         aria-label={t("explorer.close")}
                         className="btn-press flex items-center justify-center w-7 h-7 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                     >
-                        <span className="material-symbols-outlined text-[18px]">
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                             close
                         </span>
                     </button>
@@ -487,6 +487,7 @@ function FileExplorerImpl({
                         value={filter}
                         onChange={(e) => setFilter(e.target.value)}
                         onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                             if (e.key === "Enter") {
                                 const first = visibleFiles.find((entry) => !entry.is_dir) ?? visibleFiles[0];
                                 if (first) handleEntryClick(first);
@@ -518,7 +519,7 @@ function FileExplorerImpl({
                         onClick={handleOpenFromDevice}
                         className="btn-press w-full flex items-center gap-3 px-4 py-2.5 text-left text-sm text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] border-b border-[var(--border-subtle)] transition-colors"
                     >
-                        <span className="material-symbols-outlined text-[18px]">drive_file_move</span>
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">drive_file_move</span>
                         {t("explorer.openFromDevice")}
                     </button>
                 )}
@@ -540,11 +541,19 @@ function FileExplorerImpl({
                     <div className="flex flex-col items-center justify-center gap-3 py-10 text-sm" role="alert">
                         <img src={mascotShrug} alt="" aria-hidden="true" draggable={false} className="w-20 h-20 object-contain select-none opacity-90" />
                         <span className="text-[var(--danger)]">{error}</span>
+                        <button type="button" onClick={() => currentViewDir && void refreshViewAndExpanded(currentViewDir)} className="px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]">
+                            {t("dialog.tryAgain")}
+                        </button>
                     </div>
                 ) : files.length === 0 ? (
                     <div className="flex flex-col items-center justify-center gap-3 py-10 text-sm text-[var(--text-secondary)]">
                         <img src={mascotCarry} alt="" aria-hidden="true" draggable={false} className="w-20 h-20 object-contain select-none opacity-90" />
-                        <span>{t("explorer.empty")}</span>
+                        {currentViewDir || IS_MOBILE || !onOpenFolder ? <span>{t("explorer.empty")}</span> : (
+                            // Nothing is empty here: no folder has been chosen yet.
+                            <button type="button" onClick={() => onOpenFolder()} className="px-3 py-1.5 rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90">
+                                {t("welcome.openFolder")}
+                            </button>
+                        )}
                     </div>
                 ) : visibleFiles.length === 0 ? (
                     <div className="py-8 text-center text-sm text-[var(--text-secondary)]">{t("explorer.noMatches", { query: filter.trim() })}</div>
@@ -594,7 +603,7 @@ function FileExplorerImpl({
                                                         }}
                                                         className="ml-1 w-5 h-6 shrink-0 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
                                                     >
-                                                        <span className="material-symbols-outlined text-[16px]">
+                                                        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
                                                             {isExpanded ? "expand_more" : "chevron_right"}
                                                         </span>
                                                     </button>
@@ -618,7 +627,7 @@ function FileExplorerImpl({
                                                             : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                                     }`}
                                                 >
-                                                    <span className="material-symbols-outlined text-[16px]">
+                                                    <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
                                                         {file.is_dir ? "folder" : "description"}
                                                     </span>
                                                     <span className="truncate">{file.name}</span>
@@ -632,7 +641,7 @@ function FileExplorerImpl({
                                                     }}
                                                     className={`absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded ${IS_MOBILE ? "opacity-100" : "opacity-0 group-hover/entry:opacity-100 focus:opacity-100"} ${isActive ? "text-[var(--accent-text)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}
                                                 >
-                                                    <span className="material-symbols-outlined text-[16px]">more_horiz</span>
+                                                    <span className="material-symbols-outlined text-[16px]" aria-hidden="true">more_horiz</span>
                                                 </button>
                                             </div>
                                             {isExpanded && !filter.trim() && (
@@ -653,7 +662,7 @@ function FileExplorerImpl({
                     <span role="status" className="flex-1 min-w-0 truncate" title={trashed.name}>{t("explorer.trashed", { name: trashed.name })}</span>
                     <button
                         onClick={() => void undoTrash()}
-                        className="btn-press shrink-0 px-2 py-1 rounded-[var(--radius-sm)] font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                        className="btn-press shrink-0 px-2 py-1 rounded-[var(--radius-sm)] font-medium text-[var(--accent-ink)] hover:bg-[var(--bg-hover)]"
                     >
                         {t("explorer.undoTrash")}
                     </button>
@@ -662,7 +671,7 @@ function FileExplorerImpl({
                         aria-label={t("explorer.undoTrashDismiss")}
                         className="btn-press shrink-0 w-6 h-6 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
                     >
-                        <span className="material-symbols-outlined text-[16px]">close</span>
+                        <span className="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
                     </button>
                 </div>
             )}
@@ -738,7 +747,7 @@ function NameInput({
     }, []);
     return (
         <div className="px-3 py-1.5 flex items-center gap-2">
-            <span className="material-symbols-outlined text-[16px] text-[var(--text-secondary)]">{icon}</span>
+            <span className="material-symbols-outlined text-[16px] text-[var(--text-secondary)]" aria-hidden="true">{icon}</span>
             <input
                 ref={ref}
                 value={value}
@@ -746,6 +755,8 @@ function NameInput({
                 aria-label={placeholder}
                 onChange={(e) => onChange(e.target.value)}
                 onKeyDown={(e) => {
+                    // Enter that accepts a Japanese or Chinese word is not done yet.
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === "Enter") { e.preventDefault(); onCommit(); }
                     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); e.nativeEvent.stopImmediatePropagation(); onCancel(); }
                 }}

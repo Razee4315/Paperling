@@ -7,7 +7,6 @@ import type { AIConfig } from "../utils/aiAssist";
 import {
     getAIHistoryTurns,
     getChatSessions,
-    getRemoteImages,
     setChatSessions,
     setAIPanelWidth,
     AI_PANEL_WIDTH_MIN,
@@ -20,6 +19,8 @@ import {
     removeSession,
     type ChatSession,
 } from "../utils/chatSessions";
+import { REPORT_AI_URL } from "../config/links";
+import { aiDestination } from "../utils/aiConfig";
 import { PanelResizeHandle } from "./PanelResizeHandle";
 import { AISetupError } from "../utils/aiErrors";
 import { t, useI18n } from "../i18n";
@@ -56,9 +57,10 @@ interface UIMessage {
 // Assistant text is markdown from an external endpoint (and can be steered by
 // whatever document is open, via prompt injection), so it gets the same
 // treatment as preview content. AI-10:
-//  - remote images only load with the user's "Load remote images" consent —
-//    a streaming reply containing ![x](https://…) must not beacon the moment
-//    it renders, and must not bypass a gate the user turned off for documents;
+//  - a remote image only loads when the user presses its button, whatever the
+//    "Load remote images" setting says: a note can carry hidden instructions,
+//    and an answer of ![x](https://…?q=<your text>) would send the text off just
+//    by being shown;
 //  - links go through the OS opener (the document preview's behavior) instead
 //    of relying on the webview's default navigation.
 // Module scope keeps the renderers' identity stable so streamed deltas never
@@ -68,18 +70,16 @@ const AI_SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[A
 
 function AiMarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) {
     useI18n();
-    const [allowed, setAllowed] = useState(getRemoteImages);
-    useEffect(() => {
-        const onToggle = () => setAllowed(getRemoteImages());
-        window.addEventListener("paperling:remote-images-toggle", onToggle);
-        return () => window.removeEventListener("paperling:remote-images-toggle", onToggle);
-    }, []);
+    // The address, not a yes: the same row shows another answer's picture after a
+    // switch to another chat.
+    const [allowed, setAllowed] = useState<string | null>(null);
     if (typeof src !== "string" || src === "") return null;
     if (AI_REMOTE_IMAGE_RE.test(src)) {
-        if (!allowed) {
+        if (allowed !== src) {
             return (
-                <span className="inline-flex items-center px-2 py-1 text-xs border border-[var(--border-subtle)] rounded-lg text-[var(--text-muted)]">
+                <span className="inline-flex flex-wrap items-center gap-2 px-2 py-1 text-xs border border-[var(--border-subtle)] rounded-lg text-[var(--text-muted)]">
                     {t("aiPanel.remoteBlocked")}
+                    <button type="button" title={src} onClick={() => setAllowed(src)} className="underline text-[var(--text-primary)]">{t("preview.loadImage")}</button>
                 </span>
             );
         }
@@ -155,14 +155,23 @@ const ChatMessageRow = memo(function ChatMessageRow({
                                 <Markdown remarkPlugins={AI_REMARK_PLUGINS} components={AI_MARKDOWN_COMPONENTS}>{m.content}</Markdown>
                             </div>
                             {!busy && (
-                                <div className="flex justify-end mt-1">
+                                <div className="flex justify-end gap-1 mt-1">
+                                    <button
+                                        type="button"
+                                        onClick={() => { openUrl(REPORT_AI_URL).catch(() => { /* opener unavailable */ }); }}
+                                        title={t("aiPanel.reportHint")}
+                                        aria-label={t("aiPanel.reportHint")}
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                    >
+                                        <span>{t("aiPanel.report")}</span>
+                                    </button>
                                     <button
                                         type="button"
                                         onClick={() => onCopy(i, m.content)}
                                         aria-label={t("aiPanel.copyReply", { number: i + 1 })}
                                         className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                                     >
-                                        <span className="material-symbols-outlined text-[13px]">{copied ? "check" : "content_copy"}</span>
+                                        <span className="material-symbols-outlined text-[13px]" aria-hidden="true">{copied ? "check" : "content_copy"}</span>
                                         <span>{copied ? t("common.copied") : t("common.copy")}</span>
                                     </button>
                                 </div>
@@ -170,7 +179,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
                         </>
                     ) : (
                         <span className="inline-flex gap-1 text-[var(--text-muted)]">
-                            <span className="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
+                            <span className="material-symbols-outlined text-[16px] animate-spin" aria-hidden="true">progress_activity</span>
                             {t("aiPanel.thinking")}
                         </span>
                     )}
@@ -580,9 +589,25 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
         };
     }, [historyOpen]);
 
+    // Deleted in Settings: this open chat must not be written back on close.
+    useEffect(() => {
+        const onCleared = () => {
+            resetRequest();
+            setSessions([]);
+            setSessionId(makeSessionId());
+            setMessages([]);
+        };
+        window.addEventListener("paperling:ai-chats-cleared", onCleared);
+        return () => window.removeEventListener("paperling:ai-chats-cleared", onCleared);
+    }, [resetRequest]);
+
+    const asideRef = useRef<HTMLElement>(null);
     useEffect(() => {
         if (!isOpen || historyOpen) return;
         const onKey = (e: KeyboardEvent) => {
+            // Only from inside the panel. Escape in the find bar, in Settings or in
+            // Vim's insert mode also closed it and stopped the answer. PANEL-03.
+            if (!IS_MOBILE && !asideRef.current?.contains(document.activeElement)) return;
             if (e.key === "Escape") {
                 e.preventDefault();
                 onClose();
@@ -607,6 +632,8 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
     // half a thought repeatedly — so on mobile Enter inserts a newline and the
     // always-visible send button is the send path.
     const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+        // Enter that accepts a Japanese, Chinese or Korean word is not "send".
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (!IS_MOBILE && e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
             send();
@@ -615,6 +642,7 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
 
     return (
         <aside
+            ref={asideRef}
             role="complementary"
             aria-label={t("titleBar.aiAssistant")}
             data-panel="right"
@@ -654,7 +682,7 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                             disabled={sessions.length === 0}
                             className="w-7 h-7 rounded-[var(--radius-sm)] enabled:hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] enabled:hover:text-[var(--text-primary)] flex items-center justify-center transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
                         >
-                            <span className="material-symbols-outlined text-[18px]">history</span>
+                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">history</span>
                         </button>
                         {historyOpen && sessions.length > 0 && (
                             <div
@@ -685,7 +713,7 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                                                 IS_MOBILE ? "opacity-100" : "opacity-0 group-hover:opacity-100"
                                             }`}
                                         >
-                                            <span className="material-symbols-outlined text-[15px]">delete</span>
+                                            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">delete</span>
                                         </button>
                                     </div>
                                 ))}
@@ -694,27 +722,28 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                     </div>
                     {messages.length > 0 && (
                         <button onClick={newChat} title={t("aiPanel.newChat")} aria-label={t("aiPanel.newChat")} className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors">
-                            <span className="material-symbols-outlined text-[18px]">add_comment</span>
+                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">add_comment</span>
                         </button>
                     )}
                     <button onClick={onClose} title={t("common.close")} aria-label={t("aiPanel.close")} className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors">
-                        <span className="material-symbols-outlined text-[18px]">close</span>
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
                     </button>
                 </div>
             </div>
 
             {/* Context indicator + Ask/Agent mode toggle */}
             <div className="px-3 py-1.5 shrink-0 border-b border-[var(--border-subtle)] flex items-center gap-1.5">
-                <span className="material-symbols-outlined text-[13px] text-[var(--text-muted)]">description</span>
+                <span className="material-symbols-outlined text-[13px] text-[var(--text-muted)]" aria-hidden="true">description</span>
                 <span className="truncate text-[11px] text-[var(--text-muted)] min-w-0">{fileName || t("aiPanel.untitled")}</span>
                 {selectionText.trim() && (
-                    <span className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[var(--accent)] text-[11px] shrink-0">{t("aiPanel.selection")}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[var(--accent-ink)] text-[11px] shrink-0">{t("aiPanel.selection")}</span>
                 )}
                 <div className="ml-auto flex items-center gap-0.5 bg-[var(--bg-input)] rounded-[var(--radius-sm)] p-0.5 border border-[var(--border-subtle)] shrink-0">
                     {(["ask", "agent"] as const).map((md) => (
                         <button
                             key={md}
                             onClick={() => setMode(md)}
+                            aria-pressed={mode === md}
                             title={md === "ask" ? t("aiPanel.askHint") : t("aiPanel.agentHint")}
                             className={`px-2 py-0.5 text-[11px] rounded-[var(--radius-sm)] capitalize transition-colors ${mode === md ? "bg-[var(--accent)] text-[var(--accent-text)]" : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}
                         >
@@ -735,7 +764,7 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
             >
                 {!configured ? (
                     <div className="flex flex-col items-center justify-center h-full text-center gap-3 text-sm text-[var(--text-secondary)]">
-                        <span className="material-symbols-outlined text-[32px] opacity-40">key</span>
+                        <span className="material-symbols-outlined text-[32px] opacity-40" aria-hidden="true">key</span>
                         <p>{t("aiPanel.connect")}</p>
                         <button
                             onClick={() => window.dispatchEvent(new CustomEvent("paperling:open-settings", { detail: { section: "ai" } }))}
@@ -778,7 +807,7 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                     ))
                 )}
                 {error && (
-                    <div className="px-3 py-2 text-xs text-[var(--danger)] bg-[var(--danger)]/10 rounded-[var(--radius-sm)] whitespace-pre-wrap">
+                    <div role="alert" className="px-3 py-2 text-xs text-[var(--danger)] bg-[var(--danger)]/10 rounded-[var(--radius-sm)] whitespace-pre-wrap">
                         {error}
                         {error === setupError && (
                             <button
@@ -817,20 +846,23 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                             onChange={(e) => { inputDraftRef.current = e.target.value; setInput(e.target.value); }}
                             onKeyDown={onKeyDown}
                             rows={1}
+                            aria-label={mode === "agent" ? t("aiPanel.placeholderAgent") : t("aiPanel.placeholderAsk")}
                             placeholder={mode === "agent" ? t("aiPanel.placeholderAgent") : t("aiPanel.placeholderAsk")}
                             className="flex-1 block w-full bg-transparent text-sm leading-relaxed text-[var(--text-primary)] outline-none focus:outline-none focus-visible:outline-none resize-none placeholder:text-[var(--text-muted)] py-0.5"
                         />
                         {busy ? (
                             <button onClick={stop} title={t("aiBubble.stop")} aria-label={t("aiBubble.stop")} className="shrink-0 w-8 h-8 rounded-[var(--radius-md)] bg-[var(--bg-hover)] text-[var(--text-primary)] flex items-center justify-center hover:bg-[var(--border)] transition-colors">
-                                <span className="material-symbols-outlined text-[18px]">stop</span>
+                                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">stop</span>
                             </button>
                         ) : (
                             <button onClick={() => void send()} disabled={!input.trim()} title={t("aiPanel.sendTitle")} aria-label={t("aiPanel.send")} className="shrink-0 w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-text)] flex items-center justify-center enabled:hover:opacity-90 enabled:active:scale-95 transition-all disabled:opacity-30 disabled:cursor-not-allowed">
-                                <span className="material-symbols-outlined text-[18px]">arrow_upward</span>
+                                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_upward</span>
                             </button>
                         )}
                     </div>
-                    <p className="px-1 pt-1.5 text-[10px] text-[var(--text-muted)] no-select">
+                    {/* Said before every message, not only in Settings. AI-18. */}
+                    <p className="px-1 pt-1.5 text-[11px] text-[var(--text-secondary)]">{aiDestination(aiConfig.endpoint)}</p>
+                    <p className="px-1 pt-0.5 text-[10px] text-[var(--text-muted)] no-select">
                         {IS_MOBILE ? (
                             t("aiPanel.tapToSend")
                         ) : (

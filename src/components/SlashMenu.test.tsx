@@ -35,3 +35,12 @@ describe("SlashMenu", () => {
         expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "h2" }));
     });
 });
+
+it("takes no keys meant for another field, or for a shortcut (SLASH-03)", () => {
+    const onSelect = open("heading");
+    const field = document.body.appendChild(document.createElement("input"));
+    fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.keyDown(document, { key: "Tab", ctrlKey: true });
+    expect(onSelect).not.toHaveBeenCalled();
+    field.remove();
+});

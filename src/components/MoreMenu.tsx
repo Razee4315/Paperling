@@ -276,7 +276,7 @@ export function MoreMenu({
                 className="chrome-btn flex items-center justify-center w-8 h-8"
                 title={t('moreMenu.optionsTitle')}
             >
-                <span className="material-symbols-outlined text-[18px]">more_horiz</span>
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">more_horiz</span>
             </button>
 
             {isOpen && (
@@ -358,7 +358,7 @@ export function MoreMenu({
                                         >
                                             <span
                                                 className={`material-symbols-outlined text-[18px] w-5 text-center shrink-0 ${
-                                                    file.pinned ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'
+                                                    file.pinned ? 'text-[var(--accent-ink)]' : 'text-[var(--text-secondary)]'
                                                 }`}
                                                 aria-hidden="true"
                                             >

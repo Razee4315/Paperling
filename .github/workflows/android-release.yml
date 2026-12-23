@@ -51,6 +51,36 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
+          fetch-depth: 0
+
+      # ANDR-REL-01: this builds main but uploads to the release that was typed.
+      # For an older release that put newer code under its name, also over the
+      # file of a release that people already have.
+      - name: Check that main is what this release was built from
+        env:
+          VERSION: ${{ inputs.version }}
+          UPLOAD: ${{ inputs.upload }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          HERE="$(jq -r .version src-tauri/tauri.conf.json)"
+          if [ "$HERE" != "$VERSION" ]; then
+            echo "::error::main is version $HERE, not $VERSION."
+            exit 1
+          fi
+          TAGGED="$(git rev-parse -q --verify "refs/tags/v$VERSION^{commit}" || true)"
+          # A draft has no tag yet, but it knows what it was built from.
+          if [ -z "$TAGGED" ]; then
+            TAGGED="$(gh release view "v$VERSION" --json targetCommitish --jq .targetCommitish 2>/dev/null || true)"
+            case "$TAGGED" in *[!0-9a-f]*) TAGGED="$(git rev-parse -q --verify "origin/$TAGGED^{commit}" || true)" ;; esac
+          fi
+          if [ -z "$TAGGED" ] && [ "$UPLOAD" = "true" ]; then
+            echo "::error::Can't tell which commit v$VERSION was built from."
+            exit 1
+          fi
+          if [ -n "$TAGGED" ] && [ "$TAGGED" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::v$VERSION was released from $TAGGED, and main has moved on since."
+            exit 1
+          fi
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable

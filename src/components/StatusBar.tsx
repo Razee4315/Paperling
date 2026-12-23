@@ -94,7 +94,9 @@ function StatusBarImpl({
                 <PanelToggle icon="format_list_bulleted" label={t("toc.title")} title={tocShortcut ? t("statusBar.tocTitle", { shortcut: tocShortcut }) : t("toc.title")} active={showTOC} onClick={onToggleTOC} />
                 <PanelToggle icon="link" label={t("backlinks.title")} title={t("statusBar.backlinksTitle")} active={showBacklinks} onClick={onToggleBacklinks} />
             </div>
-            <div className="flex items-center gap-4">
+            {/* At the smallest window the reading time goes first; nothing may push
+                the rest past the edge. RLL-13. */}
+            <div className="flex min-w-0 items-center gap-4 overflow-hidden px-1">
                 <button
                     type="button"
                     data-tour="save"
@@ -109,6 +111,7 @@ function StatusBarImpl({
                     aria-label={isSaved ? t("statusBar.fileSaved") : t("statusBar.fileUnsavedSaveNow")}
                 >
                     <span
+                        data-dot=""
                         className={`w-2 h-2 rounded-full transition-all ${isSaved
                             ? "bg-[var(--status-saved)] shadow-[0_0_4px_rgba(80,250,123,0.4)]"
                             : "bg-[var(--status-unsaved)] shadow-[0_0_4px_rgba(255,184,108,0.4)] status-dot-unsaved"
@@ -135,7 +138,7 @@ function StatusBarImpl({
                 )}
                 {wordCount !== undefined && (
                     <div
-                        className={`flex items-center gap-1 cursor-default transition-colors ${hasSelection ? "text-[var(--accent)]" : "hover:text-[var(--text-primary)]"}`}
+                        className={`flex items-center gap-1 cursor-default transition-colors ${hasSelection ? "text-[var(--accent-ink)]" : "hover:text-[var(--text-primary)]"}`}
                         // The visible text is a WORD count, so the accessible
                         // name must say words too — the character detail stays
                         // as a hover title only (it used to leak into the
@@ -160,7 +163,7 @@ function StatusBarImpl({
                 )}
                 {readingTimeMin !== undefined && readingTimeMin > 0 && (
                     <div
-                        className="flex items-center gap-1 hover:text-[var(--text-primary)] cursor-default transition-colors"
+                        className="hidden md:flex items-center gap-1 hover:text-[var(--text-primary)] cursor-default transition-colors"
                         title={t("statusBar.readingTimeTitle")}
                     >
                         <span className="material-symbols-outlined text-[14px] opacity-70" aria-hidden="true">schedule</span>

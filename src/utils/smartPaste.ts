@@ -44,6 +44,9 @@ export function pasteTsvAsTable(state: EditorState, pasted: string): EditorResul
     if (cols < 2) return null;
     // Leading-tab code indentation puts an empty cell in column 0 of every line.
     if (cells.every((r) => r[0] === "")) return null;
+    // A spreadsheet puts the same number of tabs in every row. Code doesn't: a
+    // function with an indented body came out as a broken table. PASTE-06.
+    if (cells.some((r) => r.length !== cols)) return null;
 
     // Pad short rows so every row has the same number of columns
     const padded = cells.map((r) => {

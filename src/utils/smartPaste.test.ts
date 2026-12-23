@@ -45,3 +45,8 @@ describe("pasteTsvAsTable", () => {
         expect(pasteTsvAsTable(st("", 0), "\tif (ok) {\n\t\treturn;\n")).toBeNull();
     });
 });
+
+it("leaves code with an indented body alone (PASTE-06)", () => {
+    expect(pasteTsvAsTable(st("", 0), "func main() {\n\tfmt.Println()\n}")).toBeNull();
+    expect(pasteTsvAsTable(st("", 0), "all: build\n\tgo build")).toBeNull();
+});

@@ -223,3 +223,16 @@ describe("toggleTask (TASK-01)", () => {
         expect(wrapSelection(st(twoItalics, 0, twoItalics.length), "*").text).toBe("**a* and *b**");
     });
 });
+
+describe("list slips (LIST-08)", () => {
+    it("Tab on whole lines leaves the line after the selection alone", () => {
+        const text = "a\nb\nc";
+        expect(handleTab({ text, selStart: 0, selEnd: 4 }, false)?.text).toBe("  a\n  b\nc");
+    });
+    it("Enter after a rule does not start a list", () => {
+        for (const rule of ["* * *", "- - -"]) {
+            expect(handleEnter({ text: rule, selStart: rule.length, selEnd: rule.length })?.text ?? "").not.toContain("\n*");
+            expect(handleEnter({ text: rule, selStart: rule.length, selEnd: rule.length })?.text ?? "").not.toContain("\n-");
+        }
+    });
+});

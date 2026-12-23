@@ -28,9 +28,20 @@ import DOMPurify from "dompurify";
 const BLANK_IMAGE = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 const QUOTE = `["']|#quot;|#34;|&quot;|&#34;`;
 const REMOTE_IMAGE_REF = new RegExp(
-    `(\\bimg\\s*:\\s*|\\b(?:src|(?:xlink:)?href)\\s*=\\s*|url\\(\\s*)(${QUOTE})?(?:https?:)?//(?:(?!${QUOTE})[^\\s<>)])+`,
+    `(\\bimg\\s*:\\s*|\\b(?:src|(?:xlink:)?href)\\s*=\\s*|url\\(\\s*)(${QUOTE})?(?:https?:)?[\\\\/]{2}(?:(?!${QUOTE})[^\\s<>)])+`,
     "gi",
 );
+// After the replacement above, whatever still loads something is spelled in a way
+// that hides the address: `srcset`, a backslash, an entity inside the scheme.
+// Only inline pictures are let through. MMV-10.
+const IMAGE_TAG = /<\s*(?:img|image|source|picture|video|audio|input|object|embed|iframe)\b[^>]*>?/gi;
+const IMAGE_ADDRESS = new RegExp(`\\b(?:src|srcset|poster|(?:xlink:)?href)\\s*=\\s*(?:${QUOTE})?(.{0,11})`, "gi");
+/** An `<img>` or `<image>` whose every address is an inline picture. */
+function isInlineImage(tag: string): boolean {
+    const addresses = [...tag.matchAll(IMAGE_ADDRESS)].map((match) => match[1].toLowerCase());
+    return /^<\s*(?:img|image)\b/i.test(tag) && addresses.length > 0 && addresses.every((address) => address === "data:image/");
+}
+const IMAGE_SHAPE = new RegExp(`(\\bimg\\s*:\\s*)(["'])(?!data:image/)[^"'\\n]*\\2`, "gi");
 const REMOTE_CSS_IMPORT = new RegExp(
     `@import\\s+(?:url\\(\\s*)?(?:${QUOTE})?(?:https?:)?//[^;}\\n]+;?`,
     "gi",
@@ -47,7 +58,9 @@ const REMOTE_CSS_URL = /url\(\s*(["']?)\s*(?:https?:)?\/\/[^)]+\)/gi;
 export function stripRemoteDiagramImages(code: string): string {
     return code
         .replace(REMOTE_CSS_IMPORT, "")
-        .replace(REMOTE_IMAGE_REF, (_match, prefix: string, quote = "") => `${prefix}${quote}${BLANK_IMAGE}`);
+        .replace(REMOTE_IMAGE_REF, (_match, prefix: string, quote = "") => `${prefix}${quote}${BLANK_IMAGE}`)
+        .replace(IMAGE_SHAPE, (_match, prefix: string, quote: string) => `${prefix}${quote}${BLANK_IMAGE}${quote}`)
+        .replace(IMAGE_TAG, (tag) => (isInlineImage(tag) ? tag : ""));
 }
 
 export function sanitizeDiagramSvg(svg: string, opts: { allowRemoteImages?: boolean } = {}): string {
@@ -63,8 +76,8 @@ export function sanitizeDiagramSvg(svg: string, opts: { allowRemoteImages?: bool
             }
             const tag = el.tagName?.toLowerCase();
             if (tag !== "image" && tag !== "img") return;
-            const ref = el.getAttribute("src") ?? el.getAttribute("href") ?? el.getAttribute("xlink:href");
-            if (ref && !/^(#|data:image\/)/i.test(ref)) el.remove();
+            const refs = ["src", "href", "xlink:href"].map((name) => el.getAttribute(name));
+            if (refs.some((ref) => ref && !/^(#|data:image\/)/i.test(ref))) el.remove();
         };
         DOMPurify.addHook("afterSanitizeAttributes", dropRemoteImage);
         try {
@@ -80,6 +93,9 @@ function sanitize(svg: string): string {
     return DOMPurify.sanitize(svg, {
         ADD_TAGS: ["foreignobject"],
         ADD_ATTR: ["dominant-baseline"],
+        // They pick an image of their own, past the checks on `src`.
+        FORBID_TAGS: ["picture", "source"],
+        FORBID_ATTR: ["srcset"],
         HTML_INTEGRATION_POINTS: { foreignobject: true },
     });
 }

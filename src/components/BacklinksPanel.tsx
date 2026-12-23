@@ -108,7 +108,7 @@ function BacklinksPanelImpl({
         >
             <div className="h-10 shrink-0 px-4 flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-titlebar)]">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)] no-select">
-                    <span className="material-symbols-outlined text-[18px]">link</span>
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">link</span>
                     <span>{t("backlinks.title")}</span>
                     {!isLoading && !error && (
                         <span className="text-[10px] text-[var(--text-muted)]">{matchCount}</span>
@@ -120,14 +120,14 @@ function BacklinksPanelImpl({
                         aria-label={t("backlinks.refresh")}
                         className="btn-press flex items-center justify-center w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                     >
-                        <span className="material-symbols-outlined text-[18px]">refresh</span>
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span>
                     </button>
                     <button
                         onClick={onClose}
                         aria-label={t("backlinks.close")}
                         className="btn-press flex items-center justify-center w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                     >
-                        <span className="material-symbols-outlined text-[18px]">close</span>
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
                     </button>
                 </div>
             </div>
@@ -139,6 +139,9 @@ function BacklinksPanelImpl({
                     <div className="flex flex-col items-center justify-center gap-3 py-8 px-4 text-center text-sm" role="alert">
                         <img src={mascotMagnify} alt="" aria-hidden="true" draggable={false} className="w-20 h-20 object-contain select-none opacity-90" />
                         <span className="text-[var(--danger)]">{error}</span>
+                        <button type="button" onClick={() => void loadBacklinks()} className="px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]">
+                            {t("dialog.tryAgain")}
+                        </button>
                     </div>
                 ) : results.length === 0 ? (
                     <div className="flex flex-col items-center justify-center gap-3 py-8 px-4 text-center text-sm text-[var(--text-secondary)]">
@@ -150,7 +153,7 @@ function BacklinksPanelImpl({
                         {results.map((result) => (
                             <li key={result.path} className="border-b border-[var(--border-subtle)] last:border-b-0">
                                 <div className="px-4 pt-2 pb-1 flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-                                    <span className="material-symbols-outlined text-[14px]">description</span>
+                                    <span className="material-symbols-outlined text-[14px]" aria-hidden="true">description</span>
                                     <span className="truncate">{result.name}</span>
                                 </div>
                                 <ul className="pb-2">

@@ -239,7 +239,10 @@ async function performWrite(
     // the original URI BEFORE updating the cache copy so a write failure or
     // read-only source never clears isDirty or leaves cache ahead of disk.
     if (!skipExternalSync && (IS_MOBILE || syncToSourceAvailable()) && isAndroidCachePath(args.path)) {
-        const synced = await syncToSource(args.path, args.content);
+        // Refused here (a letter its encoding can't hold, too large), the original
+        // is still whole. It used to be emptied and rewritten first. ENC-05.
+        const bytes = await invoke<number[] | null>("encode_document", args);
+        const synced = await syncToSource(args.path, args.content, Array.isArray(bytes) ? bytes : null);
         if (!synced.ok) {
             if (!synced.error || synced.error === "not-available") throw new ReadyMadeError(t("fileError.writeBackUnavailable"));
             throw synced.readyMade ? new ReadyMadeError(synced.error) : new Error(synced.error);

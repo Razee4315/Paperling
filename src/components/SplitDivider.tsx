@@ -89,6 +89,8 @@ export const SplitDivider = memo(function SplitDivider({ onDrag, containerRef }:
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
+            // A touch the system takes over ends here, not in pointerup. SPLIT-03.
+            onPointerCancel={onPointerUp}
             onKeyDown={onKeyDown}
             // Double-click resets to an even split (VS Code's sash). SPLIT-02.
             onDoubleClick={() => onDrag(0.5)}

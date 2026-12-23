@@ -11,6 +11,26 @@ dialog show, so keep it to a handful of lines and link to the full notes in
 
 ## [Unreleased]
 
+**New**
+
+- Ready for the Microsoft Store: a store copy is updated by the Store, keeps its data in its own folder, and brings your settings over from the website version once.
+- AI: the switch and the panel say where your text goes, and every answer has a Report button. **Settings → AI** can delete all chats.
+- **Settings → About** has the privacy policy and the open-source licences.
+
+**Fixed**
+
+- A link in a diagram could replace the whole app with a web page. It opens in your browser now.
+- "Load remote images" off is now off everywhere, also for `srcset`. AI answers never load an image on their own.
+- AI edits you never accepted could end up in the note. Opening Settings could delete the saved API key.
+- Replace in folder dropped spaces around the search text, and could not be stopped. A slow regular expression in Find no longer freezes the app.
+- "File changed on disk" can't be answered by the next key you type. After a crash, "Try Again" really recovers.
+- A conflict you had not answered yet is asked again after a crash, and a file Paperling can't read any more is never overwritten without asking.
+- An API key is no longer sent to another service when you switch the provider.
+- Android: saving keeps the encoding and line endings of the original file.
+- Exports include images and diagrams you have not scrolled to, and math keeps its letters.
+- Editing in Reader keeps `obsidian:` and similar links, and text like `Vec<String>`.
+- Windows contrast themes, keyboard use, small windows, right-to-left lists and readable colours for every accent.
+
 ## [1.5.0] - 2026-12-23
 
 **Save your work before you update.** The version you have now installs updates without asking about unsaved text. From 1.5 on, Paperling asks first. Using the portable zip? Don't press "Update now". Download the new zip instead.

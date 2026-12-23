@@ -4,7 +4,9 @@ name: Refresh Cargo lockfile
 # Rust toolchain is available. Updates the named crates to the newest version
 # their dependency ranges allow, re-runs cargo-deny in the same job so the
 # advisories' status is visible immediately, then pushes the lockfile back to
-# the branch the run was dispatched from (PR CI re-verifies the compile).
+# the branch the run was dispatched from. GitHub starts no other workflow for a
+# push made by a workflow, so nothing has compiled the result yet: push something
+# yourself or re-run CI before merging. It refuses to run on main for that reason.
 # Collaborator-triggered only; no secrets involved.
 on:
   workflow_dispatch:
@@ -20,6 +22,12 @@ jobs:
   update:
     runs-on: ubuntu-24.04
     steps:
+      - name: Refuse to change main directly
+        if: github.ref == 'refs/heads/main'
+        run: |
+          echo "::error::Start this on a branch. Its push is not checked by CI, so it must not land on main."
+          exit 1
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -60,6 +68,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "Lockfile unchanged — nothing to push."
           else
-            git commit -m "chore(deps): refresh Cargo.lock for open RustSec advisories" -m "cargo update for cookie, url, async-executor, tokio, rustls-webpki and webpki roots, resolving the advisory set cargo-deny flagged on the current lock (RUSTSEC-2026-0594 cookie nonces across fork, RUSTSEC-2026-0592 url nested blob origin stack overflow, yanked async-executor). Ran from the Refresh Cargo lockfile workflow; PR CI compile-verifies the result."
+            git commit -m "chore(deps): refresh Cargo.lock for open RustSec advisories" -m "cargo update for cookie, url, async-executor, tokio, rustls-webpki and webpki roots, resolving the advisory set cargo-deny flagged on the current lock (RUSTSEC-2026-0594 cookie nonces across fork, RUSTSEC-2026-0592 url nested blob origin stack overflow, yanked async-executor). Ran from the Refresh Cargo lockfile workflow; not compiled yet."
             git push
           fi
