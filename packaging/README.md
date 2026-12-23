@@ -4,8 +4,8 @@ Package manager files for Paperling, and how to publish them.
 
 | Channel | Files | Status (2026-12-23) |
 | --- | --- | --- |
-| Scoop (Windows) | [`scoop/`](scoop/) | Ready. Needs the public `Razee4315/scoop-bucket` repository (#327) |
-| winget (Windows) | [`winget/`](winget/) | Ready, `winget validate` passes. Not submitted yet |
+| Scoop (Windows) | [`scoop/`](scoop/) | Live in [`Razee4315/scoop-bucket`](https://github.com/Razee4315/scoop-bucket) |
+| winget (Windows) | [`winget/`](winget/) | 1.5.0 [submitted](https://github.com/microsoft/winget-pkgs/pull/515050), waiting for review |
 | Homebrew (macOS) | [`homebrew/paperling.rb`](homebrew/paperling.rb) | Ready. Needs the public `Razee4315/homebrew-tap` repository |
 | Nix (x86_64 Linux) | [`flake.nix`](../flake.nix) | Works from this repository, built in CI |
 
@@ -29,9 +29,8 @@ each channel as described below.
 `bucket/paperling.json`. It installs the portable zip that `release.yml` builds
 with `scripts/make-portable-zip.ps1`.
 
-First time: create the public repository `Razee4315/scoop-bucket` and copy
-everything in `packaging/scoop/` to its root. After a release, copy the updated
-`bucket/paperling.json` over. People then install with:
+The public repository is [`Razee4315/scoop-bucket`](https://github.com/Razee4315/scoop-bucket).
+After a release, copy the updated `bucket/paperling.json` over. People install with:
 
 ```powershell
 scoop bucket add paperling https://github.com/Razee4315/scoop-bucket
