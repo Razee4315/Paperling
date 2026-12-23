@@ -66,13 +66,14 @@ export const TableToolbar = memo(function TableToolbar({ anchor, activeAlign, on
             type="button"
             title={t(b.titleKey)}
             aria-label={t(b.titleKey)}
+            aria-pressed={b.op.kind === "align" ? active : undefined}
             onMouseDown={hold}
             onClick={() => onOp(b.op)}
             className={`w-7 h-7 flex items-center justify-center rounded-[var(--radius-sm)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${
                 active ? "bg-[var(--bg-hover)] text-[var(--accent)]" : "text-[var(--text-secondary)]"
             }`}
         >
-            <span className="material-symbols-outlined text-[16px]">{b.icon}</span>
+            <span aria-hidden="true" className="material-symbols-outlined text-[16px]">{b.icon}</span>
         </button>
     );
 

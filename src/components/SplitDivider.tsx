@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useRef } from "react";
+import { useI18n } from "../i18n";
 
 interface SplitDividerProps {
     onDrag: (ratio: number) => void;
@@ -23,6 +24,7 @@ export function contentBox(el: HTMLElement): { left: number; width: number } {
 }
 
 export const SplitDivider = memo(function SplitDivider({ onDrag, containerRef }: SplitDividerProps) {
+    const { t } = useI18n();
     const draggingRef = useRef(false);
 
     const computeRatio = useCallback((clientX: number) => {
@@ -81,7 +83,7 @@ export const SplitDivider = memo(function SplitDivider({ onDrag, containerRef }:
     return (
         <div
             role="separator"
-            aria-label="Resize editor and preview panes"
+            aria-label={t("editor.splitAria")}
             aria-orientation="vertical"
             tabIndex={0}
             onPointerDown={onPointerDown}
@@ -90,7 +92,7 @@ export const SplitDivider = memo(function SplitDivider({ onDrag, containerRef }:
             onKeyDown={onKeyDown}
             // Double-click resets to an even split (VS Code's sash). SPLIT-02.
             onDoubleClick={() => onDrag(0.5)}
-            title="Drag to resize · double-click to reset"
+            title={t("editor.splitTitle")}
             className="w-1 shrink-0 bg-[var(--border)] hover:bg-[var(--accent)] active:bg-[var(--accent)] cursor-col-resize transition-colors relative group"
         >
             <div className="absolute inset-y-0 -left-1 -right-1 group-hover:bg-[var(--accent)]/10" />

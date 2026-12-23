@@ -21,7 +21,7 @@ export const comparisons = [
       ],
       [
         "Links",
-        "Same-folder wikilinks and backlinks",
+        "Wikilinks across subfolders, and backlinks",
         "Linked notes, graph view, and an extensible ecosystem",
       ],
       ["Sync", "No built-in sync service", "Optional Obsidian Sync service"],
@@ -64,7 +64,7 @@ export const comparisons = [
       ],
       [
         "Focus tools",
-        "Focus, typewriter, and Zen modes",
+        "Typewriter and Zen modes",
         "Focus and typewriter modes",
       ],
       [
@@ -147,7 +147,7 @@ export const comparisons = [
       ["Math", "KaTeX math and mhchem chemistry", "KaTeX math"],
       [
         "Writing tools",
-        "Focus, typewriter, slash commands, and table tools",
+        "Typewriter and Zen modes, slash commands, and table tools",
         "Focus, typewriter, and table editing",
       ],
       ["Export", "HTML, PDF, and Word with rendering caveats", "HTML and PDF"],

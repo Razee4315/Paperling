@@ -23,6 +23,8 @@
  *    inside the block are unaffected.
  */
 
+import { isLargeTable } from "./largeTables";
+
 export interface MarkdownBlock {
     /** Stable React key: text hash + occurrence, so unchanged blocks keep
      *  their identity (and skip re-rendering) when blocks above them change. */
@@ -85,7 +87,10 @@ function groupRanges(ranges: { start: number; end: number }[], lines: string[], 
         let chars = 0;
         for (let i = r.start; i < r.end; i++) chars += lines[i].length + 1;
         const last = groups[groups.length - 1];
-        if (last && !HEADING_LINE.test(lines[r.start]) && last.chars < chunkChars) {
+        // On its own, so the preview can parse it in batches. PERF-D2.
+        if (isLargeTable(lines, r.start, r.end)) {
+            groups.push({ start: r.start, end: r.end, chars: Infinity });
+        } else if (last && !HEADING_LINE.test(lines[r.start]) && last.chars < chunkChars) {
             last.end = r.end;
             last.chars += chars;
         } else {

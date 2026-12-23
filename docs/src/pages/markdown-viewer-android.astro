@@ -1,0 +1,93 @@
+---
+import Base from "../layouts/Base.astro";
+import Aside from "../components/Aside.astro";
+import { Image } from "astro:assets";
+import mobile from "../assets/screenshots/mobile-reader.png";
+import { SITE, url } from "../lib/site";
+---
+
+<Base
+  title="Markdown Viewer & Editor for Android | Paperling"
+  description="Read and edit .md files on an Android phone with Paperling: a free, open-source app with no account, and saving back to the file you opened."
+  path="markdown-viewer-android/"
+  crumbs={[
+    { label: "Markdown on Android", path: "markdown-viewer-android/" },
+  ]}
+>
+  <div class="wrap">
+    <header class="page-heading">
+      <h1>Read Markdown on your Android phone</h1>
+      <p>
+        Tap a .md file and read it as a page. Fix a line while you are there.
+      </p>
+    </header>
+    <div class="article-layout">
+      <article class="prose">
+        <h2>What it does</h2>
+        <ul>
+          <li>
+            Shows headings, tables, task lists, code, math, and diagrams as a
+            finished page.
+          </li>
+          <li>
+            Opens .md files, plain-text files, and saved .html pages from your
+            file manager.
+          </li>
+          <li>
+            Saves edits back to the file you opened, when the app that shared it
+            allows changes.
+          </li>
+          <li>Works offline, with no account and no ads.</li>
+        </ul>
+        <Image
+          src={mobile}
+          alt="A field note with a task list and an equation in Paperling’s Android Reader"
+          widths={[320, 640]}
+          sizes="320px"
+          style="max-height:640px;width:auto;margin-block:26px;border-radius:10px"
+        />
+        <h2>What you need</h2>
+        <p>
+          Android 10 or newer on an arm64 phone or tablet, which covers most
+          devices from recent years. Paperling is not on Google Play. The app is
+          an .apk file on the project's GitHub releases page.
+        </p>
+        <h2>Install it</h2>
+        <ol>
+          <li>
+            Open the <a href={SITE.releases}>latest release</a> on your phone.
+          </li>
+          <li>Under Assets, tap the file that ends in aarch64.apk.</li>
+          <li>
+            Open the download. Android asks once whether your browser may install
+            apps. You can turn that permission off again afterwards.
+          </li>
+        </ol>
+        <p>
+          The <a href={url("download/")}>download page</a> has a note for people
+          who still have the very first Android version.
+        </p>
+        <h2>Open a file</h2>
+        <p>
+          In your file manager, tap a .md file and choose Paperling. If your
+          phone does not offer it, open Paperling and use Open from device.
+        </p>
+        <h2>Good to know</h2>
+        <p>
+          Paperling has no sync service of its own. To use the same notes on a
+          computer, keep them in a folder that a sync app of your choice looks
+          after, and avoid editing one file in two places at once. PDF and Word
+          export are desktop features; on the phone you can export HTML.
+        </p>
+        <p>
+          On a computer?{" "}
+          <a href={url("open-md-files/")}>
+            See how to open .md files on Windows, Mac, and Linux
+          </a>
+          .
+        </p>
+      </article>
+      <Aside />
+    </div>
+  </div>
+</Base>

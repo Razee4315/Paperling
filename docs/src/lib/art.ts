@@ -18,6 +18,8 @@ import iconBook from "../assets/mascot/icon-book.png";
 import iconCheckBadge from "../assets/mascot/icon-check-badge.png";
 import iconKeyboard from "../assets/mascot/icon-keyboard.png";
 import iconLock from "../assets/mascot/icon-lock.png";
+import iconClock from "../assets/mascot/icon-clock.png";
+import iconMagnifier from "../assets/mascot/icon-magnifier.png";
 
 export { default as mascotWave } from "../assets/mascot/mascot-wave.png";
 export { default as mascotRocket } from "../assets/mascot/mascot-rocket.png";
@@ -66,6 +68,16 @@ export const toolkit: { icon: ImageMetadata; name: string; text: string }[] = [
     icon: iconLinkPages,
     name: "Wikilinks & backlinks",
     text: "Link notes with [[double brackets]] and see what points back.",
+  },
+  {
+    icon: iconClock,
+    name: "File history",
+    text: "Look back at earlier versions of a file and restore one.",
+  },
+  {
+    icon: iconMagnifier,
+    name: "Folder search",
+    text: "Find and replace text across every note in a folder.",
   },
   {
     icon: iconThemeSwatches,
