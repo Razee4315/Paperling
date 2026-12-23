@@ -1,382 +1,263 @@
 ---
 import { url } from "../lib/site";
-import { sample } from "../lib/note";
-import Mascot from "./Mascot.astro";
+import Mark from "./Mark.astro";
+import Paperling from "./Paperling.astro";
 import Icon from "./Icon.astro";
 ---
 
-<section class="hero wrap" id="top">
-  <div class="opening">
-    <div class="pitch">
-      <h1>
-        Plain text.
-        <br />
-        Beautifully{" "}
-        <span>
-          read.
-          <svg
-            viewBox="0 0 184 18"
-            preserveAspectRatio="none"
-            aria-hidden="true"
-          >
-            <path
-              fill="var(--orange)"
-              d="M2 11Q65 -3 179 5Q189 8 178 12Q73 9 7 17Q-3 17 2 11Z"
-            />
-          </svg>
-        </span>
-      </h1>
-      <p>
-        Paperling is a free, open-source Markdown editor with live preview.{" "}
-        <span>Open a file and start writing, even offline.</span>
-      </p>
-      <div class="actions">
-        <a class="button" href={url("download/")}>
-          <Icon name="download" />
-          Download Paperling
-        </a>
-        <a class="try" href="#note">
-          Try it here
-          <svg
-            width="66"
-            height="48"
-            viewBox="0 0 66 48"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2.4"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M3 6C42 0 62 32 40 26S54 -2 58 44M48 35l10 9 6-12" />
-          </svg>
-        </a>
-      </div>
-    </div>
-    <Mascot pose="flight" class="plane" eager />
+<section class="hero" id="top" data-field="#fffbf2" data-here>
+  <div class="say">
+    <h1>
+      <i class="m gap">
+        <Mark name="hash" tone="ember" />
+      </i>
+      Just the{" "}
+      <i class="m">
+        <Mark name="bold" tone="cyan" />
+      </i>
+      page
+      <i class="m">
+        <Mark name="bold" />
+      </i>
+      .
+    </h1>
+    <p>Paperling opens Markdown files without the mess of symbols.</p>
+    <a class="button" href={url("download/")}>
+      <Icon name="download" />
+      <span id="get">Download Paperling</span>
+    </a>
   </div>
-  <div class="notebook" id="demo">
-    <div class="pane source">
-      <div class="tools">
-        <label for="note">
-          <Icon name="edit" />
-          Markdown
-        </label>
-        <button id="reset" type="button">
-          <Icon name="reset" />
-          <span>Reset</span>
-        </button>
-      </div>
-      <textarea
-        id="note"
-        spellcheck="false"
-        maxlength="5000"
-        autocomplete="off"
-        aria-describedby="local"
-        placeholder="Write some Markdown…"
-      >{sample}</textarea>
-    </div>
-    <div class="pane">
-      <div class="tools">
-        <span id="preview-label">
-          <Icon name="eye" />
-          Preview
-        </span>
-        <small>Live</small>
-      </div>
-      <div
-        class="rendered"
-        id="preview"
-        role="region"
-        aria-labelledby="preview-label"
-        tabindex="0"
-      >
-        <noscript>Enable JavaScript to see your Markdown as you type.</noscript>
-      </div>
-    </div>
-  </div>
-  <p class="fine" id="local">
-    5,000 characters max. Edits clear on reload.
-  </p>
+  <div class="floor" aria-hidden="true"></div>
+  <Paperling class="buddy" />
 </section>
-<style>
-  .hero {
-    padding-bottom: 12px;
+<script>
+  import { calm, gsap, startPage } from "../scripts/motion";
+  import { createPile } from "../scripts/pile";
+  import { wake } from "../scripts/mascot";
+  import type { Tone } from "../scripts/pile";
+  import type { MarkName } from "../lib/symbols";
+
+  const root = document.documentElement;
+  const hero = document.querySelector<HTMLElement>("#top")!;
+  const h1 = hero.querySelector("h1")!;
+  const host = hero.querySelector<HTMLElement>(".floor")!;
+  const buddy = hero.querySelector<SVGSVGElement>(".buddy")!;
+  startPage();
+
+  // The download page covers every system. Naming the visitor's own is a promise
+  // that they are in the right place. Apple tablets call themselves Macs.
+  const agent = navigator.userAgent;
+  const system = /android/i.test(agent)
+    ? "Android"
+    : /windows/i.test(agent)
+      ? "Windows"
+      : /macintosh/i.test(agent) && navigator.maxTouchPoints < 2
+        ? "macOS"
+        : /linux/i.test(agent)
+          ? "Linux"
+          : "";
+  if (system)
+    hero.querySelector("#get")!.textContent = "Download for " + system;
+
+  // WEB-38: only the headline moves. The line and the button are there from the
+  // first frame, so a slow phone never waits for the show to say what this is.
+  async function play() {
+    const pal = wake(buddy);
+    gsap.set(buddy, { yPercent: 104 });
+    const [pile] = await Promise.all([
+      createPile(host),
+      Promise.race([
+        document.fonts.ready,
+        new Promise((done) => setTimeout(done, 1500)),
+      ]),
+    ]);
+    // Its resting place, not where it is now: it may still be climbing up.
+    const width =
+      buddy.clientWidth || parseFloat(getComputedStyle(buddy).width);
+    const height = parseFloat(getComputedStyle(buddy).height);
+    const head = {
+      x: host.clientWidth / 2 - width * 0.35,
+      y: host.clientHeight - height * 0.935,
+      w: width * 0.7,
+      h: height,
+    };
+    pile.obstacle(head, pal.bonk);
+    const inline = [...h1.querySelectorAll<SVGSVGElement>(".mark")];
+    // Give the raw line long enough to be read as Markdown.
+    const wait = Math.max(0, 1.1 - performance.now() / 1000);
+    gsap
+      .timeline({ delay: wait })
+      .to(buddy, { yPercent: 0, duration: 0.8, ease: "back.out(1.2)" }, 0)
+      .to(
+        inline,
+        {
+          rotation: (i) => (i % 2 ? -10 : 10),
+          duration: 0.07,
+          repeat: 5,
+          yoyo: true,
+          ease: "sine.inOut",
+        },
+        0.25,
+      )
+      .add(() => {
+        const origin = host.getBoundingClientRect();
+        const size = parseFloat(getComputedStyle(h1).fontSize);
+        inline.forEach((el, i) => {
+          const box = el.getBoundingClientRect();
+          pile.add({
+            mark: el.dataset.mark as MarkName,
+            tone: el.dataset.tone as Tone,
+            size,
+            x: box.left - origin.left + box.width / 2,
+            y: box.top - origin.top + box.height / 2,
+            spin: [-0.05, 0, 0.06][i],
+            push: [-0.9, 0, 0.7][i],
+            // The middle one always ends up on its head.
+            aim:
+              i === 1
+                ? { x: head.x + head.w / 2, y: head.y - box.height / 2 }
+                : undefined,
+          });
+          el.style.visibility = "hidden";
+        });
+        root.classList.add("clean");
+      }, 0.7)
+      .to(h1, { "--raw": 0, duration: 1.2, ease: "expo.out" }, 0.74)
+      .add(pal.wave, 2.3);
+    gsap.to(".hero .say", {
+      yPercent: -22,
+      autoAlpha: 0,
+      ease: "none",
+      scrollTrigger: {
+        trigger: hero,
+        start: "top top",
+        end: "70% top",
+        scrub: true,
+      },
+    });
   }
-  .opening {
-    display: grid;
-    grid-template-columns: 1.12fr 1fr;
-    align-items: center;
-    gap: 2%;
-    padding-block: clamp(18px, 5.5vh, 64px);
+  if (!calm)
+    play().catch(() => {
+      // No physics, no show. Go straight to the finished headline.
+      root.classList.add("clean");
+      gsap.set([h1, buddy], { clearProps: "all" });
+      gsap.set(h1, { "--raw": 0 });
+      gsap.set(".hero .m .mark", { autoAlpha: 0 });
+    });
+</script>
+<style>
+  @property --raw {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 0;
+  }
+  .hero {
+    --h: min(9.6vw, 17svh, 180px);
+    --shrink: 0.34;
+    position: relative;
+    height: calc(100svh - var(--nav-h) - 1px);
+    min-height: 520px;
+    max-height: 1200px;
+    background: var(--paper);
+    border-bottom: 2px solid var(--ink);
+    overflow: hidden;
+    isolation: isolate;
+    text-align: center;
+  }
+  .say {
+    position: relative;
+    z-index: 1;
+    padding-top: clamp(28px, 13svh, 150px);
   }
   h1 {
-    font-size: clamp(42px, 5.15vw, 78px);
-    letter-spacing: -0.057em;
-    word-spacing: 0.03em;
-    line-height: 1.03;
+    --m: var(--raw);
+    --c: calc(1 - var(--raw));
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 1.1em;
+    height: calc(var(--h) * 1.1);
+    white-space: pre;
+    font-size: calc(var(--h) * (1 - var(--shrink) * var(--raw)));
+    font-weight: calc(900 - 400 * var(--raw));
+    letter-spacing: calc(-0.03em * (1 - var(--raw)));
+    line-height: 1;
   }
-  h1 span {
-    position: relative;
-    white-space: nowrap;
+  /* A Markdown mark holds its place in the line only while the line is raw. */
+  .m {
+    display: inline-flex;
+    justify-content: center;
+    font-style: normal;
+    width: calc(1.2em * var(--raw));
   }
-  h1 svg {
+  .m.gap {
+    justify-content: flex-start;
+  }
+  .m :global(.mark) {
+    flex: none;
+    visibility: hidden;
+  }
+  :global(.motion) .m :global(.mark) {
+    visibility: visible;
+  }
+  :global(.motion:not(.clean)) h1 {
+    --raw: 1;
+  }
+  .say p {
+    margin: clamp(14px, 2.4svh, 26px) auto clamp(24px, 4svh, 40px);
+    padding-inline: 24px;
+    font-size: clamp(18px, 1.6vw, 24px);
+    line-height: 1.4;
+    color: var(--muted);
+    text-wrap: balance;
+  }
+  .say .button {
+    min-height: 58px;
+    padding-inline: 28px;
+    border-radius: 99px;
+    background: var(--ink);
+    color: #fffbf2;
+    box-shadow: none;
+    font-size: 18px;
+  }
+  .say .button:hover {
+    background: #ff981a;
+    color: var(--ink);
+    transform: translateY(-2px);
+  }
+  .say .button:active {
+    transform: scale(0.97);
+  }
+  .floor {
     position: absolute;
+    inset: 0;
+  }
+  .floor :global(.piece) {
+    position: absolute;
+    top: 0;
     left: 0;
-    width: 101%;
-    height: 0.22em;
-    bottom: -0.03em;
-    z-index: -1;
+    cursor: grab;
+    will-change: transform;
   }
-  .pitch p {
-    margin: 24px 0 26px;
-    max-width: 45ch;
-    font-size: clamp(17px, 1.33vw, 20px);
-    line-height: 1.55;
-    color: #41434b;
+  .floor[data-held],
+  .floor[data-held] :global(.piece) {
+    cursor: grabbing;
   }
-  .opening :global(.plane) {
-    width: 100%;
-    max-height: 35vh;
-    object-fit: contain;
-  }
-  .try {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font: 700 27px var(--hand);
-    transform: rotate(-5deg);
-  }
-  .try:hover {
-    text-decoration: underline;
-    text-decoration-color: #cc6200;
-  }
-  .try svg {
-    position: relative;
-    top: 21px;
-    transform: rotate(6deg);
-  }
-  .notebook {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    border: 2px solid;
-    border-radius: 18px;
-    overflow: hidden;
-    background: white;
-    box-shadow: 4px 5px 0 var(--ink);
-  }
-  .source {
-    background: #fffdf8;
-    border-right: 1px solid #cac8c0;
-  }
-  .tools,
-  .tools > * {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-  }
-  .tools {
-    height: 54px;
-    padding: 0 26px;
-    border-bottom: 1px solid var(--line);
-    justify-content: space-between;
-    font: 800 16px var(--display);
-  }
-  .tools label {
-    cursor: text;
-  }
-  .tools label :global(svg) {
-    fill: var(--orange);
-  }
-  .tools span :global(svg) {
-    fill: var(--blue);
-  }
-  .tools button {
-    padding: 9px 0;
-    font: 550 14px var(--sans);
-    color: var(--muted);
-    gap: 6px;
-  }
-  .tools button:hover {
-    text-decoration: underline;
-  }
-  .tools button :global(svg) {
-    width: 16px;
-  }
-  .tools small {
-    font: 600 13px var(--sans);
-    gap: 7px;
-    color: #18654e;
-  }
-  .tools small::before {
-    content: "";
-    width: 8px;
-    height: 8px;
-    background: #17956c;
-    border-radius: 50%;
-  }
-  textarea,
-  #preview {
-    display: block;
-    width: 100%;
-    height: clamp(225px, 31vh, 300px);
-    padding: 23px 28px;
-    overflow: auto;
-    outline-offset: -4px;
-  }
-  textarea {
-    font: 16px/1.66 var(--mono);
-    /* Keep the heading in view when either link focuses the live demo. */
-    scroll-margin-top: 60dvh;
-    resize: none;
-    color: #233346;
-    background: transparent;
-    border: 0;
-  }
-  textarea::placeholder {
-    color: var(--muted);
-  }
-  #local {
-    text-align: center;
-    margin: 21px 0 0;
-  }
-  @media (min-width: 761px) and (max-height: 880px) {
-    .opening {
-      padding-block: 4vh;
-    }
-    h1 {
-      font-size: min(5.15vw, 8.4vh);
-    }
-    .pitch p {
-      margin: 16px 0;
-      font-size: 17px;
-    }
-    .actions {
-      margin-top: 16px;
-    }
-    textarea,
-    #preview {
-      padding: 14px 22px;
-    }
-    textarea {
-      line-height: 1.48;
-    }
-    .tools {
-      height: 46px;
-    }
-    #local {
-      margin-top: 14px;
-    }
-  }
-  @media (max-width: 960px) {
-    .opening {
-      grid-template-columns: 1.25fr 1fr;
-    }
-    h1 {
-      font-size: 5.9vw;
-    }
-    .try svg {
-      width: 42px;
-    }
-    .pitch p {
-      font-size: 16px;
-    }
-    .try {
-      font-size: 24px;
-    }
+  .hero :global(.buddy) {
+    position: absolute;
+    left: 50%;
+    bottom: -3px;
+    height: min(28svh, 250px);
+    margin-left: calc(min(28svh, 250px) * -0.372);
+    pointer-events: none;
   }
   @media (max-width: 760px) {
-    .opening {
-      display: flex;
-      flex-direction: column-reverse;
-      text-align: center;
-      padding: 12px 0 16px;
-      gap: 10px;
+    .hero {
+      --h: min(12.6vw, 13svh);
+      --shrink: 0.43;
     }
-    .opening :global(.plane) {
-      width: min(64%, 260px, 24vh);
-    }
-    h1 {
-      font-size: min(10.8vw, 4.8vh);
-    }
-    .pitch p {
-      margin: 10px auto 0;
-      font-size: 15px;
-      line-height: 1.4;
-    }
-    /* The mobile header keeps Download visible beside the menu. */
-    .pitch p span,
-    .actions {
-      display: none;
-    }
-    .notebook {
-      grid-template-columns: 100%;
-      border-radius: 14px;
-      box-shadow: 3px 4px var(--ink);
-    }
-    .source {
-      border-right: 0;
-      border-bottom: 1px solid #b7b4ad;
-    }
-    .tools {
-      height: 40px;
-      padding: 0 16px;
-      font-size: 15px;
-    }
-    textarea {
-      height: 180px;
-      padding: 10px 14px;
-      font: 16px/1.25 var(--mono);
-    }
-    #preview {
-      padding: 9px 14px;
-      height: 166px;
-      font-size: 15px;
-      line-height: 1.35;
-    }
-    #preview :global(h2) {
-      font-size: 24px;
-    }
-    #preview > :global(* + *) {
-      margin-top: 7px;
-    }
-    #local {
-      margin-top: 12px;
-      font-size: 13px;
-    }
-  }
-  @media (max-width: 760px) and (max-height: 830px) {
-    .opening {
-      display: grid;
-      grid-template-columns: 65% 1fr;
-      text-align: left;
-    }
-    .opening :global(.plane) {
-      grid-area: 1 / 2;
-      width: 100%;
-    }
-    .pitch {
-      display: contents;
-    }
-    h1 {
-      font-size: min(7.4vw, 38px);
-    }
-    .pitch p {
-      grid-column: 1 / -1;
-      max-width: none;
-      margin: 0;
-    }
-  }
-  @media (max-width: 760px) and (max-height: 700px) {
-    .opening {
-      padding-block: 8px;
-      gap: 4px;
-    }
-    .opening :global(.plane) {
-      max-height: 10vh;
-    }
-    #local {
-      margin-top: 8px;
+    .say {
+      padding-top: 14svh;
     }
   }
 </style>

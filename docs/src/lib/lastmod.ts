@@ -12,11 +12,12 @@ const fixed: Record<string, string[]> = {
   "": [
     "src/pages/index.astro",
     "src/components/Hero.astro",
-    "src/components/Showcase.astro",
+    "src/components/Transform.astro",
+    "src/components/TryIt.astro",
+    "src/components/Release.astro",
     "src/lib/note.ts",
     "src/components/Faq.astro",
     "src/components/CTA.astro",
-    "src/components/Mascot.astro",
   ],
   "features/": [
     "src/pages/features/index.astro",

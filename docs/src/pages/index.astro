@@ -3,7 +3,9 @@ import Base from "../layouts/Base.astro";
 import Faq from "../components/Faq.astro";
 import CTA from "../components/CTA.astro";
 import Hero from "../components/Hero.astro";
-import Showcase from "../components/Showcase.astro";
+import Transform from "../components/Transform.astro";
+import TryIt from "../components/TryIt.astro";
+import Release from "../components/Release.astro";
 import { getImage } from "astro:assets";
 import reader from "../assets/screenshots/reader-paper.png";
 import { url, absolute, SITE, faqs } from "../lib/site";
@@ -45,10 +47,22 @@ const schema = [
 ---
 
 <Base schema={schema}>
+  {/* WEB-34: raw Markdown is only the opening pose of an animation. Without
+      motion, or if the scripts never arrive, the finished page is what shows. */}
+  <script is:inline slot="head">
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      document.documentElement.classList.add("motion");
+      setTimeout(function () {
+        if (!document.documentElement.classList.contains("live"))
+          document.documentElement.classList.remove("motion");
+      }, 5000);
+    }
+  </script>
   <Hero />
-  <Showcase />
-
-  <section class="wrap" id="faq">
+  <Transform />
+  <TryIt />
+  <Release />
+  <section class="wrap" id="faq" data-field="#fffbf2">
     <div class="faq-section">
       <div>
         <h2>Before you start</h2>
@@ -59,71 +73,51 @@ const schema = [
       <Faq items={faqs.slice(0, 5)} />
     </div>
     <nav class="more" aria-label="Learn more">
-      <a href={url("features/")}>Explore all features ↗</a>
+      <a href={url("features/")}>All features</a>
       <a id="compare" href={url("compare/")}>
-        Compare editors ↗
+        Compare with other editors
       </a>
       <a id="open-source" href={url("open-source/")}>
-        The story behind Paperling ↗
+        Why it exists
       </a>
     </nav>
   </section>
   <CTA />
 </Base>
+<style is:global>
+  .site-header {
+    border-bottom-color: transparent;
+  }
+  /* The hero has its own download button, so the header offers one after it. */
+  .motion .nav-inner > .button {
+    transition:
+      opacity 0.3s,
+      transform 0.4s var(--out),
+      visibility 0.3s;
+  }
+  .motion:has(#top[data-here]) .nav-inner > .button:not(:focus-visible) {
+    opacity: 0;
+    transform: translateY(-8px);
+    pointer-events: none;
+  }
+</style>
 <style>
-  /* WEB-27: keep the sticky header outside the story's available height.
-     A minimum lets expanded answers, zoomed text and short screens scroll. */
-  @media screen {
-    :global(html:has(#top.hero)) {
-      --header: calc(var(--nav-h) + 1px);
-      scroll-padding-top: var(--header);
-    }
-    :global(main > section) {
-      min-height: calc(100dvh - var(--header));
-      align-content: center;
-    }
-  }
-  @media screen and (prefers-reduced-motion: no-preference) {
-    :global(html:has(#top.hero)) {
-      scroll-snap-type: y proximity;
-    }
-    :global(main > section) {
-      scroll-snap-align: start;
-    }
-  }
   #faq {
-    padding-block: 24px;
+    padding-block: clamp(50px, 7vw, 110px) clamp(70px, 10vw, 150px);
   }
   .more {
-    margin-top: clamp(24px, 6vh, 72px);
     display: flex;
     flex-wrap: wrap;
-    gap: 16px 32px;
-    border-top: 1px solid var(--line);
-    padding: 22px 0;
+    gap: 16px 36px;
+    margin-top: 56px;
     font-weight: 650;
   }
-  .more a:hover {
+  .more a {
     text-decoration: underline;
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 0.22em;
   }
-  @media (max-width: 760px) and (max-height: 780px) {
-    #faq {
-      padding-block: 12px;
-    }
-    .faq-section {
-      gap: 14px;
-    }
-    .faq-section h2 {
-      margin-bottom: 10px;
-    }
-    #faq :global(.faq-list summary) {
-      font-size: 16px;
-      padding-block: 9px;
-    }
-    .more {
-      margin-top: 16px;
-      gap: 8px 24px;
-      padding-block: 12px;
-    }
+  .more a:hover {
+    text-decoration-color: #c55800;
   }
 </style>

@@ -1,9 +1,6 @@
 ---
-import "@fontsource-variable/inter";
-import "@fontsource-variable/manrope";
-import "@fontsource-variable/caveat";
-import "@fontsource/jetbrains-mono/400.css";
 import "../styles/global.css";
+import font from "../assets/fonts/recursive.woff2?url";
 import Nav from "../components/Nav.astro";
 import Footer from "../components/Footer.astro";
 import { SITE, url, absolute } from "../lib/site";
@@ -68,6 +65,14 @@ const graph = [
     <meta name="author" content="Saqlain Abbas" />
     <meta name="theme-color" content="#f5f2e9" />
     <meta name="color-scheme" content="light" />
+    <link
+      rel="preload"
+      href={font}
+      as="font"
+      type="font/woff2"
+      crossorigin="anonymous"
+    />
+    <slot name="head" />
     <link rel="canonical" href={canonical} />
     <link rel="icon" type="image/svg+xml" href={url("icon.svg")} />
     <link rel="sitemap" href={url("sitemap.xml")} />

@@ -183,20 +183,31 @@ const locales = /LOCALES[^=]*= \[([^\]]+)\]/
   .match(/[\w-]+/g)
   .map((code) => ({ "zh-CN": "zh-Hans", "zh-TW": "zh-Hant" })[code] ?? code);
 assert.deepEqual(app.inLanguage, locales, "App languages");
-// WEB-27: each stop in the story gets the space below the sticky header.
+// WEB-34: one idea per section, in this order.
 assert.deepEqual(
   [...home.querySelectorAll("main > section")].map((section) => section.id),
-  ["top", "features", "ai", "themes", "editor", "faq", "download"],
+  ["top", "features", "editor", "new", "faq", "download"],
 );
-// WEB-24: keep the flight note and its controls usable under the Pages base.
+assert.equal(
+  home.querySelector("h1").textContent.replace(/\s+/g, " ").trim(),
+  "Just the page.",
+  "WEB-30: the falling marks stay out of the headline's text",
+);
+// WEB-35: the raw note and the finished page are the same words in the same order.
+// The scroll scene pairs them by position, so a mismatch would scramble it.
+const wordsIn = (selector) =>
+  [...home.querySelectorAll(selector)].map((word) => word.textContent);
+assert.ok(wordsIn("#features .raw .word").length > 20);
+assert.deepEqual(
+  wordsIn("#features .raw .word"),
+  wordsIn("#features .page .word"),
+);
+// WEB-24: keep the demo and its controls usable under the Pages base.
 for (const id of [
   "demo",
   "note",
   "preview",
   "reset",
-  "accept",
-  "reject",
-  "finished",
   "compare",
   "open-source",
 ]) {
@@ -207,22 +218,18 @@ assert.equal(
   home.querySelector("#note").textContent.trim(),
   docs.get("guide/").querySelector("pre code").innerHTML.trim(),
 );
+// WEB-36: every theme the app ships, and none it does not.
+const shipped = [
+  ...(
+    await readFile(new URL("../../src/index.css", import.meta.url), "utf8")
+  ).matchAll(/^\[data-theme="(\w+)"\] \{/gm),
+].map(([, name]) => name);
 assert.deepEqual(
-  [...home.querySelectorAll("[data-theme]")].map(
-    (button) => button.dataset.theme,
-  ),
-  [...home.querySelectorAll("[data-shot]")].map((shot) => shot.dataset.shot),
+  [...home.querySelectorAll("#themes [data-theme]")]
+    .map((button) => button.dataset.theme.toLowerCase())
+    .sort(),
+  [...new Set(shipped)].sort(),
 );
-const illustrations = home.querySelectorAll('img[src*="/story/"]');
-assert.ok(illustrations.length >= 6);
-for (const img of illustrations) {
-  assert.ok(img.getAttribute("src").endsWith(".webp"));
-  assert.ok(img.getAttribute("alt").trim());
-  assert.ok(
-    Number(img.getAttribute("width")) > 0 &&
-      Number(img.getAttribute("height")) > 0,
-  );
-}
 if (!remote) {
   const card = await readFile(resolve(dist, "og.png"));
   assert.equal(card.readUInt32BE(16), 1200, "Social card width");
@@ -233,9 +240,9 @@ for (const id of [
   "features",
   "editor",
   "themes",
-  "ai",
   "download",
   "faq",
+  "new",
 ])
   assert.ok(home.getElementById(id), `Existing homepage anchor #${id}`);
 assert.ok(

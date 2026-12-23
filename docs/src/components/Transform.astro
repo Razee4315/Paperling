@@ -1,0 +1,903 @@
+---
+import { url } from "../lib/site";
+import type { MarkName } from "../lib/symbols";
+import Mark from "./Mark.astro";
+
+// WEB-35: one note, twice. The raw side and the page side must hold the same words
+// in the same order, because the script pairs them up by position and flies each
+// word from where Notepad puts it to where Paperling puts it.
+type Part = string | { mark: string };
+const m = (mark: string): Part => ({ mark });
+const raw: { step: number; parts: Part[] }[] = [
+  { step: 1, parts: [m("#"), " Paper plane test"] },
+  { step: 1, parts: [] },
+  {
+    step: 1,
+    parts: ["Three throws each, ", m("**"), "no wind", m("**"), ", same room."],
+  },
+  { step: 1, parts: [] },
+  { step: 2, parts: [m("- [x]"), " Fold the Dart"] },
+  { step: 2, parts: [m("- [x]"), " Fold the Glider"] },
+  { step: 2, parts: [m("- [ ]"), " Fold the Loop"] },
+  { step: 2, parts: [] },
+  {
+    step: 3,
+    parts: [
+      m("|"),
+      " Plane  ",
+      m("|"),
+      " Distance ",
+      m("|"),
+      " Time  ",
+      m("|"),
+    ],
+  },
+  {
+    step: 3,
+    parts: [m("| ------ | -------- | ----- |")],
+  },
+  {
+    step: 3,
+    parts: [
+      m("|"),
+      " Dart   ",
+      m("|"),
+      " 12m      ",
+      m("|"),
+      " 1.5s  ",
+      m("|"),
+    ],
+  },
+  {
+    step: 3,
+    parts: [
+      m("|"),
+      " Glider ",
+      m("|"),
+      " 9m       ",
+      m("|"),
+      " 3.0s  ",
+      m("|"),
+    ],
+  },
+  { step: 3, parts: [] },
+  {
+    step: 4,
+    parts: [
+      m("$$"),
+      " speed = ",
+      m("\\frac{"),
+      "distance",
+      m("}{"),
+      "time",
+      m("}"),
+      " ",
+      m("$$"),
+    ],
+  },
+  { step: 4, parts: [] },
+  { step: 5, parts: [m("```mermaid")] },
+  { step: 5, parts: [m("flowchart LR")] },
+  {
+    step: 5,
+    parts: ["  Fold ", m("-->"), " Throw ", m("-->"), " Measure"],
+  },
+  { step: 5, parts: [m("```")] },
+];
+const captions: {
+  before: string;
+  mark?: MarkName;
+  spoken?: string;
+  after: string;
+  tone?: "cream" | "cyan" | "ember";
+  more?: string;
+}[] = [
+  {
+    before: "This is a note in Notepad.",
+    after: "",
+    more: "Every mark is there for the computer. You have to read around it.",
+  },
+  {
+    before: "That ",
+    mark: "hash",
+    spoken: "hash sign",
+    after: " was a heading.",
+    tone: "cyan",
+  },
+  {
+    before: "Those ",
+    mark: "todo",
+    spoken: "square brackets",
+    after: " were a task list.",
+  },
+  {
+    before: "Those ",
+    mark: "pipe",
+    spoken: "pipes",
+    after: " were a table.",
+    tone: "ember",
+  },
+  {
+    before: "That ",
+    mark: "frac",
+    spoken: "backslash",
+    after: " was a fraction.",
+    tone: "cyan",
+  },
+  {
+    before: "And ",
+    mark: "arrow",
+    spoken: "those arrows",
+    after: " made a diagram.",
+  },
+  {
+    before: "Same file. Now it’s a page.",
+    after: "",
+    more: "Paperling changes what you see, never what you wrote. The file stays plain text that any other app can open.",
+  },
+];
+// Built as strings because white space is the whole point of the raw version, and
+// template formatting would add its own.
+const words = (text: string) =>
+  text.replace(/\S+/g, (word) => `<span class="word">${word}</span>`);
+const rawHtml = raw
+  .map(
+    ({ step, parts }) =>
+      `<span class="row" data-step="${step}">` +
+      parts
+        .map((part) =>
+          typeof part === "string"
+            ? words(part)
+            : `<span class="sym">${part.mark.replace(">", "&gt;")}</span>`,
+        )
+        .join("") +
+      "\n</span>",
+  )
+  .join("");
+---
+
+<section class="transform" id="features" data-field="#e9ecee">
+  <div class="stage">
+    <div class="captions">
+      {captions.map(({ before, mark, spoken, after, tone, more }, i) => {
+        const Tag = i ? "h3" : "h2";
+        return (
+          <div class="caption" data-caption={i}>
+            <Tag>
+              {before}
+              {mark && (
+                <>
+                  <Mark name={mark} tone={tone} />
+                  <span class="sr">{spoken}</span>
+                </>
+              )}
+              {after}
+            </Tag>
+            {more && <p>{more}</p>}
+            {i === captions.length - 1 && (
+              <a class="text-link" href={url("features/")}>
+                See everything it can show
+              </a>
+            )}
+          </div>
+        );
+      })}
+    </div>
+    <div class="window">
+      <div class="chrome">
+        <div class="bar notepad" aria-hidden="true">
+          <span>paper-planes.md - Notepad</span>
+          <span class="keys">
+            <i></i>
+            <i></i>
+            <i></i>
+          </span>
+        </div>
+        <div class="bar app" aria-hidden="true">
+          <span>
+            <b>paper-planes.md</b>
+          </span>
+          <span class="pill">
+            <b>Reader</b>
+            <span>Split</span>
+            <span>Edit</span>
+          </span>
+        </div>
+      </div>
+      <div class="paper">
+        <pre
+          class="raw"
+          role="img"
+          aria-label="The same note as raw Markdown, with every mark showing"
+          set:html={rawHtml}
+        />
+        <div class="page">
+          <div class="block" data-step="1">
+            <h3 set:html={words("Paper plane test")} />
+            <p
+              set:html={
+                words("Three throws each,") +
+                ` <strong>${words("no wind")}</strong>` +
+                words(", same room.")
+              }
+            />
+          </div>
+          <ul class="block" data-step="2">
+            {[
+              ["Dart", true],
+              ["Glider", true],
+              ["Loop", false],
+            ].map(([name, done]) => (
+              <li>
+                <svg
+                  class="box"
+                  viewBox="0 0 24 24"
+                  role="img"
+                  aria-label={done ? "Done:" : "To do:"}
+                >
+                  <rect
+                    x="2"
+                    y="2"
+                    width="20"
+                    height="20"
+                    rx="5"
+                    class:list={{ done }}
+                  />
+                  {done && <path d="M6.5 12.5l4 4 7.5-9" pathLength="1" />}
+                </svg>
+                <span set:html={words(`Fold the ${name}`)} />
+              </li>
+            ))}
+          </ul>
+          <table class="block" data-step="3">
+            <thead>
+              <tr>
+                {["Plane", "Distance", "Time"].map((t) => (
+                  <th>
+                    <span class="word">{t}</span>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                ["Dart", "12m", "1.5s"],
+                ["Glider", "9m", "3.0s"],
+              ].map((row) => (
+                <tr>
+                  {row.map((t) => (
+                    <td>
+                      <span class="word">{t}</span>
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p class="block math" data-step="4">
+            <span class="word">speed</span>
+            <span class="word">=</span>
+            <span class="frac">
+              <span class="word">distance</span>
+              <i class="over"></i>
+              <span class="sr">over </span>
+              <span class="word">time</span>
+            </span>
+          </p>
+          <p class="block diagram" data-step="5">
+            <span class="node">
+              <span class="word">Fold</span>
+            </span>
+            <svg viewBox="0 0 60 20" role="img" aria-label="then">
+              <path d="M2 10H56M47 3l9 7-9 7" pathLength="1"></path>
+            </svg>
+            <span class="node">
+              <span class="word">Throw</span>
+            </span>
+            <svg viewBox="0 0 60 20" role="img" aria-label="then">
+              <path d="M2 10H56M47 3l9 7-9 7" pathLength="1"></path>
+            </svg>
+            <span class="node">
+              <span class="word">Measure</span>
+            </span>
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+<script>
+  import { calm, gsap, ScrollTrigger, setField } from "../scripts/motion";
+
+  const section = document.querySelector<HTMLElement>("#features")!;
+  const $ = gsap.utils.selector(section);
+  const COLD = "#e9ecee";
+  const WARM = "#fffbf2";
+
+  function build() {
+    const words = $(".page .word") as HTMLElement[];
+    const rawWords = $(".raw .word") as HTMLElement[];
+    const rows = $(".raw .row") as HTMLElement[];
+    const blocks = $(".page .block") as HTMLElement[];
+    if (words.length !== rawWords.length)
+      throw new Error("WEB-35: the raw note and the page have different words");
+    const paper = $(".paper")[0] as HTMLElement;
+    const base = paper.getBoundingClientRect();
+    const top = (el: Element) => el.getBoundingClientRect().top - base.top;
+    const stepOf = (el: Element) =>
+      Number(el.closest<HTMLElement>("[data-step]")!.dataset.step);
+    const em = parseFloat(getComputedStyle(paper).fontSize);
+
+    // Measure everything first, then change anything.
+    const flights = words.map((word, i) => {
+      const from = rawWords[i].getBoundingClientRect();
+      const to = word.getBoundingClientRect();
+      const scale =
+        parseFloat(getComputedStyle(rawWords[i]).fontSize) /
+        parseFloat(getComputedStyle(word).fontSize);
+      return {
+        word,
+        step: stepOf(word),
+        width: to.width,
+        x: from.left - to.left,
+        // Boxes scale from their top-left corner, so compare the text centres.
+        y: from.top + from.height / 2 - to.top - (to.height / 2) * scale,
+        scale,
+      };
+    });
+    // Once a block is typeset it is taller or shorter than its raw lines. Whatever
+    // is still raw below it slides to make room.
+    const shift = [0];
+    for (let step = 1; step <= 5; step++) {
+      const block = blocks[step - 1].getBoundingClientRect();
+      const next = rows.find((row) => stepOf(row) === step + 1);
+      shift[step] = next
+        ? block.bottom - base.top + em * 1.1 - top(next)
+        : shift[step - 1];
+    }
+    const floor = innerHeight * 0.95;
+    const tl = gsap.timeline({
+      defaults: { ease: "none" },
+      scrollTrigger: {
+        trigger: section,
+        start: () =>
+          "top top+=" +
+          document.querySelector<HTMLElement>(".site-header")!.offsetHeight,
+        end: "bottom bottom",
+        scrub: 0.5,
+      },
+    });
+    for (const { word, width, x, y, scale } of flights) {
+      gsap.set(word, {
+        width,
+        x,
+        y,
+        scale,
+        "--m": 1,
+        "--c": 0,
+        fontWeight: 400,
+      });
+    }
+    const captions = $(".caption");
+    const tint = { t: 0 };
+    const blend = gsap.utils.interpolate(COLD, WARM);
+
+    // step i runs from i - 0.5 to i + 0.5
+    for (let step = 1; step <= 5; step++) {
+      const at = step - 0.6;
+      const syms = rows
+        .filter((row) => stepOf(row) === step)
+        .flatMap((row) => [...row.querySelectorAll<HTMLElement>(".sym")]);
+      // The dashes under a table's first row were always meant to be its rule.
+      const dashes = syms.filter((sym) => sym.textContent!.includes("| -"));
+      if (dashes.length)
+        tl.to(dashes, { scaleY: 0, autoAlpha: 0, duration: 0.2 }, at + 0.1);
+      const falling = syms.filter((sym) => !dashes.includes(sym));
+      tl.to(
+        falling,
+        {
+          color: "#ff6a13",
+          "--pop": 1,
+          scale: 1.25,
+          duration: 0.14,
+        },
+        at,
+      ).to(
+        falling,
+        {
+          y: () => gsap.utils.random(0.9, 1.1) * floor,
+          x: (i) => (i % 2 ? 1 : -1) * gsap.utils.random(4, 40),
+          rotation: (i) => (i % 2 ? 1 : -1) * gsap.utils.random(20, 90),
+          scale: 1.9,
+          duration: 0.62,
+          ease: "power2.in",
+          stagger: { amount: 0.16 },
+        },
+        at + 0.1,
+      );
+      for (const { word, step: own } of flights) {
+        if (own === step)
+          tl.to(
+            word,
+            {
+              x: 0,
+              y: 0,
+              scale: 1,
+              "--m": 0,
+              "--c": word.closest("h3") ? 1 : 0,
+              fontWeight: word.closest("h3")
+                ? 880
+                : word.closest("strong, th, .node")
+                  ? 720
+                  : 430,
+              duration: 0.55,
+              ease: "power3.inOut",
+            },
+            at + 0.14,
+          );
+      }
+      const block = blocks[step - 1];
+      const ink = block.querySelectorAll(".box rect, .node");
+      const rules = block.querySelectorAll("tr, .over");
+      const strokes = block.querySelectorAll("path");
+      if (ink.length)
+        tl.from(
+          ink,
+          {
+            "--draw": 0,
+            duration: 0.2,
+            stagger: 0.04,
+          },
+          at + 0.46,
+        );
+      if (rules.length)
+        tl.from(
+          rules,
+          { "--rule": 0, duration: 0.3, stagger: 0.05, ease: "power2.out" },
+          at + 0.4,
+        );
+      if (strokes.length)
+        tl.from(
+          strokes,
+          { strokeDashoffset: 1, duration: 0.2, stagger: 0.04 },
+          at + 0.62,
+        );
+      // Everything still raw makes room.
+      const later = rows.filter((row) => stepOf(row) > step);
+      if (later.length) {
+        tl.to(
+          later,
+          { y: shift[step], duration: 0.5, ease: "power2.inOut" },
+          at + 0.16,
+        );
+        for (const { word, step: own, y } of flights)
+          if (own > step)
+            tl.to(
+              word,
+              { y: y + shift[step], duration: 0.5, ease: "power2.inOut" },
+              at + 0.16,
+            );
+      }
+    }
+    // Captions change just ahead of what they describe.
+    captions.forEach((caption, i) => {
+      if (i)
+        tl.fromTo(
+          caption,
+          { yPercent: 40, autoAlpha: 0 },
+          { yPercent: 0, autoAlpha: 1, duration: 0.2, ease: "power2.out" },
+          i - 0.62,
+        );
+      const mark = caption.querySelector(".mark");
+      if (mark)
+        tl.fromTo(
+          mark,
+          { rotation: -14, scale: 0.4 },
+          { rotation: 0, scale: 1, duration: 0.22, ease: "back.out(2)" },
+          i - 0.56,
+        ).to(
+          mark,
+          {
+            y: innerHeight,
+            rotation: i % 2 ? 80 : -80,
+            duration: 0.3,
+            ease: "power2.in",
+          },
+          i + 0.14,
+        );
+      if (i < captions.length - 1)
+        tl.to(
+          caption,
+          { yPercent: -40, autoAlpha: 0, duration: 0.16, ease: "power2.in" },
+          i + 0.24,
+        );
+    });
+    tl.to($(".app"), { "--wipe": 1, duration: 0.3, ease: "power2.inOut" }, 0.3)
+      .to(paper, { backgroundColor: "#faf6ec", duration: 0.4 }, 0.3)
+      .to(
+        tint,
+        {
+          t: 1,
+          duration: 1,
+          onUpdate() {
+            const color = blend(tint.t);
+            section.style.backgroundColor = color;
+            section.dataset.field = color;
+            const box = section.getBoundingClientRect();
+            if (box.top < 90 && box.bottom > 90) setField(color);
+          },
+        },
+        5,
+      )
+      .to({}, { duration: 0.35 }, 6.2);
+  }
+
+  if (!calm) {
+    let undo: gsap.Context | undefined;
+    let width = 0;
+    const set = () => {
+      if (innerWidth === width) return;
+      width = innerWidth;
+      undo?.revert();
+      undo = gsap.context(build, section);
+      ScrollTrigger.refresh();
+    };
+    document.fonts.ready.then(() => {
+      set();
+      let timer = 0;
+      addEventListener("resize", () => {
+        clearTimeout(timer);
+        timer = window.setTimeout(set, 180);
+      });
+    });
+  }
+</script>
+<style>
+  @property --wipe {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 1;
+  }
+  @property --draw {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 1;
+  }
+  @property --pop {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 0;
+  }
+  @property --rule {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 1;
+  }
+  .transform {
+    position: relative;
+    background: #e9ecee;
+    overflow: clip;
+  }
+  .stage {
+    width: min(1120px, 90%);
+    margin-inline: auto;
+    padding-block: 72px;
+  }
+  .caption :is(h2, h3) {
+    font-size: clamp(36px, 4.5vw, 64px);
+    line-height: 0.98;
+    letter-spacing: -0.03em;
+    text-wrap: balance;
+  }
+  .caption :global(.mark) {
+    margin-inline: 0.06em;
+  }
+  .caption p {
+    margin-top: 20px;
+    max-width: 34ch;
+    font-size: clamp(17px, 1.45vw, 21px);
+    line-height: 1.45;
+  }
+  .caption .text-link {
+    display: inline-block;
+    margin-top: 20px;
+  }
+  .window {
+    border: 2px solid var(--ink);
+    border-radius: 14px;
+    background: #fff;
+    font-size: 16px;
+  }
+  .chrome {
+    position: relative;
+    height: 2.9em;
+    border-bottom: 2px solid var(--ink);
+    border-radius: 11px 11px 0 0;
+    overflow: hidden;
+  }
+  .bar {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 1em;
+    font-size: 0.9em;
+    background: #f1f3f4;
+  }
+  .bar.app {
+    background: #ffcf85;
+    --wipe: 0;
+    clip-path: inset(0 calc(100% - 100% * var(--wipe)) 0 0);
+  }
+  .keys {
+    display: flex;
+    gap: 0.7em;
+  }
+  .keys i {
+    width: 0.65em;
+    height: 0.65em;
+    border: 1.5px solid #5d646c;
+  }
+  .keys i:first-child {
+    height: 0;
+    align-self: center;
+  }
+  .pill {
+    display: flex;
+    align-items: center;
+    gap: 0.2em;
+    padding: 0.2em;
+    border-radius: 99px;
+    background: #fff3da;
+  }
+  .pill > * {
+    padding: 0.1em 0.8em;
+  }
+  .pill b {
+    border-radius: 99px;
+    background: var(--ink);
+    color: #fffbf2;
+  }
+  .paper {
+    position: relative;
+    padding: 1.7em 2.2em;
+    border-radius: 0 0 11px 11px;
+  }
+  .raw {
+    margin: 0;
+    font: 1em/1.55 var(--mono);
+    overflow-x: auto;
+  }
+  .page {
+    margin-top: 2em;
+    padding-top: 1.6em;
+    border-top: 2px solid var(--ink);
+  }
+  .page h3 {
+    font-size: 2.7em;
+    font-weight: 880;
+    line-height: 1.05;
+  }
+  .page p {
+    font-weight: 430;
+  }
+  .page h3 + p {
+    margin-top: 0.7em;
+  }
+  .block + .block {
+    margin-top: 1.05em;
+  }
+  .page ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .page li {
+    display: flex;
+    align-items: center;
+    gap: 0.6em;
+    line-height: 1.75;
+  }
+  .box {
+    width: 1.15em;
+    height: 1.15em;
+  }
+  .box rect {
+    opacity: var(--draw);
+    fill: #fff;
+    stroke: var(--ink);
+    stroke-width: 2.4;
+  }
+  .box .done {
+    fill: var(--blue);
+  }
+  .box path,
+  .diagram path {
+    fill: none;
+    stroke: var(--ink);
+    stroke-width: 3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 1;
+  }
+  .page table {
+    table-layout: fixed;
+    font-size: 1em;
+  }
+  .page tr {
+    background: linear-gradient(var(--ink), var(--ink)) 0 100% /
+      calc(100% * var(--rule)) 1.5px no-repeat;
+  }
+  .page thead tr {
+    background-size: calc(100% * var(--rule)) 3px;
+  }
+  .page :is(td, th) {
+    min-width: 0;
+    padding: 0.34em 0;
+    border: 0;
+    background: none;
+  }
+  .page th {
+    font-weight: 720;
+  }
+  .page .math {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5em;
+    font-size: 1.25em;
+  }
+  .frac {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    line-height: 1.35;
+  }
+  .over {
+    width: 100%;
+    height: 2px;
+    background: var(--ink);
+    transform: scaleX(var(--rule));
+  }
+  .page .diagram {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.6em;
+  }
+  .diagram svg {
+    width: 3em;
+  }
+  .node {
+    padding: 0.35em 1em;
+    /* The box fades in around its word, so the word itself is never hidden. */
+    --box: #b5f2fb;
+    border: 2px solid
+      color-mix(in srgb, var(--ink) calc(var(--draw) * 100%), transparent);
+    border-radius: 0.5em;
+    background: color-mix(
+      in srgb,
+      var(--box) calc(var(--draw) * 100%),
+      transparent
+    );
+    font-weight: 720;
+  }
+  .node:nth-of-type(2) {
+    --box: #ffd999;
+  }
+  /* Without motion: the first and last captions, and the two versions in order. */
+  :global(html:not(.motion)) .caption:not(:first-child):not(:last-child) {
+    display: none;
+  }
+  :global(html:not(.motion)) .captions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 32px;
+    margin-bottom: 40px;
+  }
+  :global(html:not(.motion)) .bar.app {
+    display: none;
+  }
+
+  :global(.motion) .transform {
+    height: 500vh;
+    height: 500svh;
+  }
+  :global(.motion) .transform .stage {
+    position: sticky;
+    top: calc(var(--nav-h) + 1px);
+    height: calc(100vh - var(--nav-h) - 1px);
+    height: calc(100svh - var(--nav-h) - 1px);
+    display: grid;
+    grid-template-columns: minmax(0, 0.7fr) minmax(0, 1fr);
+    gap: 4vw;
+    align-items: center;
+    padding-block: 0;
+  }
+  :global(.motion) .captions {
+    display: grid;
+    align-items: center;
+  }
+  :global(.motion) .caption {
+    grid-area: 1/1;
+  }
+  :global(.motion) .caption:not(:first-child) {
+    visibility: hidden;
+  }
+  :global(.motion) .window {
+    font-size: clamp(11px, min(1.95svh, 1.22vw), 20px);
+  }
+  :global(.motion) .paper {
+    height: 34em;
+    box-sizing: border-box;
+  }
+  :global(.motion) .raw,
+  :global(.motion) .page {
+    position: absolute;
+    inset: 1.7em 2.2em auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  :global(.motion) .raw {
+    overflow: visible;
+    z-index: 2;
+    pointer-events: none;
+  }
+  :global(.motion) .raw :global(.word) {
+    visibility: hidden;
+  }
+  :global(.motion) .raw :global(.row) {
+    display: block;
+    min-height: 1.55em;
+  }
+  :global(.motion) .raw :global(.sym) {
+    --pop: 0;
+    display: inline-block;
+    font-weight: calc(400 + 550 * var(--pop));
+    -webkit-text-stroke: calc(0.17em * var(--pop)) var(--ink);
+    paint-order: stroke fill;
+  }
+  :global(.motion) .page :global(.word) {
+    display: inline-block;
+    white-space: nowrap;
+    transform-origin: 0 0;
+  }
+  :global(html:not(.motion)) .raw :global(.row) {
+    display: inline;
+  }
+  @media (max-width: 860px) {
+    :global(.motion) .transform .stage {
+      grid-template-columns: 100%;
+      grid-template-rows: auto 1fr;
+      gap: 18px;
+      padding-top: 18px;
+      align-items: start;
+    }
+    :global(.motion) .captions {
+      min-height: 21svh;
+      align-items: end;
+    }
+    .caption :is(h2, h3) {
+      font-size: min(9.4vw, 5.2svh);
+    }
+    .caption p {
+      margin-top: 8px;
+      font-size: 15px;
+    }
+    .caption .text-link {
+      margin-top: 8px;
+    }
+    :global(.motion) .window {
+      font-size: min(3.3vw, 1.72svh);
+    }
+    .paper {
+      padding: 1.4em 1.4em;
+    }
+    :global(.motion) .raw,
+    :global(.motion) .page {
+      inset: 1.4em 1.4em auto;
+    }
+  }
+</style>

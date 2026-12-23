@@ -1,0 +1,130 @@
+---
+import { Image } from "astro:assets";
+import shot from "../assets/screenshots/reader-paper.png";
+import { SITE } from "../lib/site";
+
+const changes = [
+  ["Long notes open fast.", "They fill in while you read."],
+  [
+    "Your work is safer.",
+    "If another program changed the file, Paperling asks before it saves. Updating asks about unsaved text too, and a note you delete can come back.",
+  ],
+  [
+    "Every button has a name.",
+    "Reader, Split and Edit. Files, Outline and Backlinks. No more guessing what an icon means.",
+  ],
+  [
+    "Nine languages.",
+    "Traditional Chinese is new, and every menu and message is now translated.",
+  ],
+];
+---
+
+<section class="release" id="new" data-field="#fffbf2">
+  <div class="inside">
+    <h2>New in 1.5.</h2>
+    <div class="shot">
+      <Image
+        src={shot}
+        widths={[640, 960, 1280, 1800]}
+        sizes="(max-width:760px) 90vw, min(90vw, 1120px)"
+        alt="Paperling 1.5 in Reader view with the Paper theme: a note with headings, ticked tasks, a quote and a table"
+        format="webp"
+      />
+    </div>
+    <dl>
+      {changes.map(([title, text]) => (
+        <div>
+          <dt>{title}</dt>
+          <dd>{text}</dd>
+        </div>
+      ))}
+    </dl>
+    <a
+      class="text-link"
+      href={SITE.repo + "/blob/main/release-notes/v1.5.0.md"}
+    >
+      Everything new in 1.5 ↗
+    </a>
+  </div>
+</section>
+<script>
+  import { calm, gsap } from "../scripts/motion";
+
+  if (!calm) {
+    gsap.from(".release .shot img", {
+      scale: 0.86,
+      yPercent: 9,
+      ease: "none",
+      scrollTrigger: {
+        trigger: ".release .shot",
+        start: "top bottom",
+        end: "center center",
+        scrub: 0.4,
+      },
+    });
+    gsap.from(".release dl > div", {
+      autoAlpha: 0,
+      y: 26,
+      duration: 0.9,
+      stagger: 0.12,
+      ease: "expo.out",
+      scrollTrigger: { trigger: ".release dl", start: "top 82%" },
+    });
+  }
+</script>
+<style>
+  .release {
+    background: var(--paper);
+    padding-block: clamp(90px, 13vw, 200px) clamp(50px, 7vw, 110px);
+  }
+  .inside {
+    width: min(1120px, 90%);
+    margin-inline: auto;
+  }
+  h2 {
+    font-size: clamp(44px, 6.4vw, 96px);
+    line-height: 1;
+  }
+  .shot {
+    margin-top: 36px;
+  }
+  .shot img {
+    width: 100%;
+    border: 2px solid var(--ink);
+    border-radius: 14px;
+    transform-origin: 50% 100%;
+  }
+  dl {
+    margin: clamp(48px, 6vw, 88px) 0 40px;
+  }
+  dl > div {
+    display: grid;
+    grid-template-columns: 1fr 1.2fr;
+    gap: 8px 6%;
+    align-items: baseline;
+    padding-block: 28px;
+    border-top: 2px solid var(--ink);
+  }
+  dt {
+    --c: 1;
+    font-size: clamp(25px, 2.6vw, 38px);
+    font-weight: 850;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+  }
+  dd {
+    margin: 0;
+    font-size: 18px;
+    color: var(--muted);
+  }
+  @media (max-width: 760px) {
+    dl > div {
+      grid-template-columns: 100%;
+      padding-block: 20px;
+    }
+    dd {
+      font-size: 16px;
+    }
+  }
+</style>

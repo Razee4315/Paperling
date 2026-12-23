@@ -1,0 +1,485 @@
+---
+import { sample } from "../lib/note";
+import Icon from "./Icon.astro";
+
+// The app's own seven themes, copied from src/index.css:
+// page, side, bar, text, quiet text, accent, line.
+const themes = {
+  Paper: [
+    "#f5f0e6",
+    "#ebe5d8",
+    "#e0d9cc",
+    "#3d3d3d",
+    "#675e4e",
+    "#5c4033",
+    "#d4cfc2",
+  ],
+  Light: [
+    "#ffffff",
+    "#faf9f7",
+    "#f4f2ee",
+    "#171717",
+    "#6e6e6e",
+    "#171717",
+    "#e8e4de",
+  ],
+  Dark: [
+    "#0a0a0a",
+    "#141414",
+    "#0a0a0a",
+    "#ffffff",
+    "#858585",
+    "#ffffff",
+    "#262626",
+  ],
+  Graphite: [
+    "#1c1917",
+    "#262220",
+    "#1c1917",
+    "#e7e5e4",
+    "#97908a",
+    "#e7e5e4",
+    "#38332e",
+  ],
+  Nord: [
+    "#2e3440",
+    "#3b4252",
+    "#2e3440",
+    "#eceff4",
+    "#a5b1c5",
+    "#88c0d0",
+    "#434c5e",
+  ],
+  Midnight: [
+    "#0f172a",
+    "#1e293b",
+    "#0f172a",
+    "#e2e8f0",
+    "#8c9db5",
+    "#38bdf8",
+    "#334155",
+  ],
+  Dracula: [
+    "#282a36",
+    "#343746",
+    "#21222c",
+    "#f8f8f2",
+    "#9da9cf",
+    "#bd93f9",
+    "#44475a",
+  ],
+};
+const names = ["bg", "side", "bar", "text", "quiet", "accent", "edge"];
+const style = (colors: string[]) =>
+  colors.map((color, i) => `--${names[i]}:${color}`).join(";");
+const modes = ["Reader", "Split", "Edit"];
+---
+
+<section class="try" id="editor" data-field="#fffbf2">
+  <div class="inside">
+    <header>
+      <h2>Your turn.</h2>
+      <div class="themes" id="themes" role="group" aria-label="Theme">
+        {Object.entries(themes).map(([name, colors], i) => (
+          <button
+            type="button"
+            data-theme={name}
+            data-style={style(colors)}
+            aria-pressed={i === 0 ? "true" : "false"}
+            aria-label={name}
+            title={name}
+            style={`--dot:${colors[0]};--ring:${colors[5]}`}
+          />
+        ))}
+        <span id="theme-name" aria-hidden="true">
+          Paper
+        </span>
+      </div>
+    </header>
+    <div class="app" id="demo" data-mode="Split" style={style(themes.Paper)}>
+      <div class="bar">
+        <span>paper-planes.md</span>
+        <button id="reset" type="button">
+          <Icon name="reset" />
+          <span>Reset</span>
+        </button>
+      </div>
+      <div class="panes">
+        <div class="pane source">
+          <label class="sr" for="note">
+            Markdown
+          </label>
+          <textarea
+            id="note"
+            spellcheck="false"
+            maxlength="5000"
+            autocomplete="off"
+            aria-describedby="local"
+            placeholder="Write some Markdown…"
+          >{sample}</textarea>
+        </div>
+        <div class="pane">
+          <div
+            class="rendered"
+            id="preview"
+            role="region"
+            aria-label="Preview"
+            tabindex="0"
+          >
+            <noscript>
+              Enable JavaScript to see your Markdown as you type.
+            </noscript>
+          </div>
+        </div>
+      </div>
+      <div class="modes" role="group" aria-label="View">
+        {modes.map((mode) => (
+          <button
+            type="button"
+            data-mode={mode}
+            aria-pressed={mode === "Split" ? "true" : "false"}
+          >
+            {mode}
+          </button>
+        ))}
+      </div>
+    </div>
+    <p class="fine" id="local">
+      This is a small copy of the app. What you type stays in your browser and
+      clears when you reload.
+    </p>
+  </div>
+</section>
+<script>
+  import { renderNote, sample } from "../lib/note";
+  import { calm } from "../scripts/motion";
+
+  const app = document.querySelector<HTMLElement>("#demo")!;
+  const note = document.querySelector<HTMLTextAreaElement>("#note")!;
+  const preview = document.querySelector("#preview")!;
+  const reset = document.querySelector<HTMLButtonElement>("#reset")!;
+  const resetLabel = reset.querySelector("span")!;
+  let previous: string | undefined;
+
+  function update() {
+    preview.replaceChildren(renderNote(document, note.value));
+    resetLabel.textContent = previous === undefined ? "Reset" : "Undo reset";
+  }
+  note.addEventListener("input", () => {
+    previous = undefined;
+    update();
+  });
+  reset.addEventListener("click", () => {
+    if (previous !== undefined) {
+      note.value = previous;
+      previous = undefined;
+    } else if (note.value !== sample) {
+      previous = note.value;
+      note.value = sample;
+    }
+    update();
+    if (app.dataset.mode !== "Reader") note.focus({ preventScroll: true });
+  });
+  update();
+
+  const modes = app.querySelectorAll<HTMLButtonElement>(".modes button");
+  for (const button of modes)
+    button.addEventListener("click", () => {
+      app.dataset.mode = button.dataset.mode;
+      for (const other of modes)
+        other.setAttribute("aria-pressed", String(other === button));
+    });
+
+  const themes = document.querySelectorAll<HTMLButtonElement>("#themes button");
+  const label = document.querySelector("#theme-name")!;
+  for (const button of themes)
+    button.addEventListener("click", async (event) => {
+      const paint = () => {
+        app.style.cssText = button.dataset.style!;
+        label.textContent = button.dataset.theme!;
+        for (const other of themes)
+          other.setAttribute("aria-pressed", String(other === button));
+      };
+      if (calm || !document.startViewTransition) return paint();
+      // WEB-36: the new theme spreads from the swatch that was pressed.
+      const box = app.getBoundingClientRect();
+      const dot = button.getBoundingClientRect();
+      const x = (event.clientX || dot.left + dot.width / 2) - box.left;
+      const y = (event.clientY || dot.top + dot.height / 2) - box.top;
+      const root = document.documentElement;
+      root.classList.add("repaint");
+      app.style.viewTransitionName = "app";
+      const change = document.startViewTransition(() => {
+        paint();
+        app.style.viewTransitionName = "app";
+      });
+      try {
+        await change.ready;
+        root.animate(
+          {
+            clipPath: [
+              `circle(0 at ${x}px ${y}px)`,
+              `circle(${Math.hypot(box.width, box.height) + Math.abs(y)}px at ${x}px ${y}px)`,
+            ],
+          },
+          {
+            duration: 700,
+            easing: "cubic-bezier(0.65, 0, 0.35, 1)",
+            pseudoElement: "::view-transition-new(app)",
+          },
+        );
+        await change.finished;
+      } catch {
+        // Skipped because another swatch was pressed. The colours are already set.
+      }
+      app.style.viewTransitionName = "";
+      root.classList.remove("repaint");
+    });
+</script>
+<style is:global>
+  .repaint::view-transition-old(app),
+  .repaint::view-transition-new(app) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+  .repaint::view-transition-group(app) {
+    animation: none;
+  }
+</style>
+<style>
+  .try {
+    background: var(--paper);
+    padding-block: clamp(80px, 13vw, 200px) clamp(60px, 9vw, 140px);
+  }
+  .inside {
+    width: min(1120px, 90%);
+    margin-inline: auto;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    flex-wrap: wrap;
+    margin-bottom: 36px;
+  }
+  h2 {
+    font-size: clamp(44px, 6.4vw, 96px);
+    line-height: 1;
+  }
+  .themes {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .themes button {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+  }
+  .themes button::before {
+    content: "";
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 2px solid var(--ink);
+    background: linear-gradient(135deg, var(--dot) 50%, var(--ring) 50%);
+    transition: transform 0.35s var(--out);
+  }
+  .themes button:hover::before {
+    transform: scale(1.18);
+  }
+  .themes button[aria-pressed="true"]::before {
+    transform: scale(1.28);
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+  .themes button:focus-visible {
+    outline-offset: 2px;
+  }
+  #theme-name {
+    min-width: 5.4em;
+    margin-left: 12px;
+    font-weight: 600;
+  }
+  .app {
+    position: relative;
+    overflow: hidden;
+    border: 2px solid var(--ink);
+    border-radius: 18px;
+    background: var(--bg);
+    color: var(--text);
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 50px;
+    padding: 0 22px;
+    background: var(--bar);
+    border-bottom: 1px solid var(--edge);
+    font-weight: 600;
+    font-size: 15px;
+  }
+  .bar button {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 40px;
+    color: var(--quiet);
+    font-size: 14px;
+  }
+  .bar button:hover {
+    color: var(--text);
+  }
+  .bar button :global(svg) {
+    width: 16px;
+  }
+  .panes {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    height: clamp(380px, 56svh, 540px);
+    transition: grid-template-columns 0.6s var(--out);
+  }
+  .app[data-mode="Reader"] .panes {
+    grid-template-columns: 0fr 1fr;
+  }
+  .app[data-mode="Edit"] .panes {
+    grid-template-columns: 1fr 0fr;
+  }
+  .pane {
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    transition: visibility 0.6s;
+  }
+  .app[data-mode="Reader"] .source,
+  .app[data-mode="Edit"] .pane:not(.source) {
+    visibility: hidden;
+  }
+  .source {
+    background: var(--side);
+  }
+  textarea,
+  #preview {
+    scrollbar-color: var(--quiet) transparent;
+    scrollbar-width: thin;
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 34px 38px 80px;
+    overflow: auto;
+    outline-offset: -5px;
+  }
+  .app :focus-visible {
+    outline-color: var(--accent);
+  }
+  textarea {
+    border: 0;
+    resize: none;
+    background: none;
+    color: inherit;
+    font: 16px/1.7 var(--mono);
+  }
+  textarea::placeholder {
+    color: var(--quiet);
+  }
+  #preview {
+    font-size: 18px;
+  }
+  #preview :global(:is(h2, h3)) {
+    color: var(--accent);
+  }
+  #preview :global(h2) {
+    font-size: 38px;
+  }
+  #preview :global(blockquote) {
+    border-color: var(--accent);
+  }
+  #preview :global(.task input) {
+    background: none;
+    border-color: var(--quiet);
+  }
+  #preview :global(.task input:checked) {
+    --tick: var(--bg);
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .modes {
+    position: absolute;
+    right: 18px;
+    bottom: 18px;
+    display: flex;
+    gap: 2px;
+    padding: 5px;
+    border: 1px solid var(--edge);
+    border-radius: 99px;
+    background: var(--side);
+  }
+  .modes button {
+    min-height: 36px;
+    padding: 0 17px;
+    border-radius: 99px;
+    font-weight: 600;
+    font-size: 15px;
+    color: var(--quiet);
+    transition:
+      background-color 0.25s,
+      color 0.25s;
+  }
+  .modes button:hover {
+    color: var(--text);
+  }
+  .modes [aria-pressed="true"],
+  .modes [aria-pressed="true"]:hover {
+    background: var(--accent);
+    color: var(--bg);
+  }
+  .try .fine {
+    margin-top: 18px;
+  }
+  @media (max-width: 760px) {
+    .themes {
+      flex-wrap: wrap;
+      gap: 2px;
+    }
+    #theme-name {
+      min-width: 0;
+      margin-left: 8px;
+    }
+    header {
+      margin-bottom: 22px;
+      gap: 14px;
+    }
+    .panes {
+      grid-template-columns: 100%;
+      grid-template-rows: 1fr 1fr;
+      height: 560px;
+      transition: grid-template-rows 0.6s var(--out);
+    }
+    .app[data-mode="Reader"] .panes {
+      grid-template-columns: 100%;
+      grid-template-rows: 0fr 1fr;
+    }
+    .app[data-mode="Edit"] .panes {
+      grid-template-columns: 100%;
+      grid-template-rows: 1fr 0fr;
+    }
+    textarea,
+    #preview {
+      padding: 18px 20px 24px;
+    }
+    #preview {
+      padding-bottom: 70px;
+      font-size: 16px;
+    }
+    #preview :global(h2) {
+      font-size: 28px;
+    }
+    .bar {
+      padding: 0 16px;
+    }
+  }
+</style>

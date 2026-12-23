@@ -9,9 +9,6 @@ Test our **paper planes**.
 
 > A gentle throw works best.`;
 
-export const draft = "The plane was able to fly across the room.";
-export const suggestion = "The plane flew across the room.";
-
 // WEB-23: only build known elements. Raw HTML is text, images never fetch,
 // and neither URLs nor any user-supplied attributes reach the DOM.
 export function renderNote(doc: Document, source: string) {

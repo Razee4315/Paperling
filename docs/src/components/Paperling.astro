@@ -1,0 +1,126 @@
+---
+// WEB-31: the mascot as a rig instead of a picture, so it can blink, follow the
+// pointer and flinch. Drawn to match public/story/*.webp. Moved by scripts/mascot.ts.
+interface Props {
+  class?: string;
+  label?: string;
+  cheer?: boolean;
+}
+const { class: className, label, cheer = false } = Astro.props;
+---
+
+<svg
+  class:list={["paperling", className]}
+  viewBox="0 0 640 860"
+  role={label ? "img" : undefined}
+  aria-label={label}
+  aria-hidden={label ? undefined : "true"}
+>
+  <g class="legs">
+    <path class="limb-edge" d="M236 660V800h-22M410 660V800h22"></path>
+    <path class="limb" d="M236 660V800h-22M410 660V800h22"></path>
+  </g>
+  <g class="torso">
+    <g class="arm arm-left">
+      <path class="limb-edge" d="M124 470C70 430 44 350 52 262"></path>
+      <g class="hand-edge">
+        <circle cx="30" cy="222" r="34"></circle>
+        <circle cx="64" cy="204" r="34"></circle>
+        <circle cx="90" cy="236" r="30"></circle>
+      </g>
+      <path class="limb" d="M124 470C70 430 44 350 52 262"></path>
+      <g class="hand">
+        <circle cx="30" cy="222" r="17"></circle>
+        <circle cx="64" cy="204" r="17"></circle>
+        <circle cx="90" cy="236" r="13"></circle>
+        <circle cx="58" cy="236" r="26"></circle>
+      </g>
+    </g>
+    <g class="arm arm-right" data-up={cheer ? "" : undefined}>
+      {cheer ? (
+        <>
+          <path class="limb-edge" d="M516 470C570 430 596 350 588 262" />
+          <g class="hand-edge">
+            <circle cx="610" cy="222" r="34" />
+            <circle cx="576" cy="204" r="34" />
+            <circle cx="550" cy="236" r="30" />
+          </g>
+          <path class="limb" d="M516 470C570 430 596 350 588 262" />
+          <g class="hand">
+            <circle cx="610" cy="222" r="17" />
+            <circle cx="576" cy="204" r="17" />
+            <circle cx="550" cy="236" r="13" />
+            <circle cx="582" cy="236" r="26" />
+          </g>
+        </>
+      ) : (
+        <>
+          <path class="limb-edge" d="M520 430C584 474 606 540 574 612" />
+          <path class="limb" d="M520 430C584 474 606 540 574 612" />
+        </>
+      )}
+    </g>
+    <path
+      class="sheet"
+      d="M142 60H430L540 170V660a42 42 0 0 1-42 42H142a42 42 0 0 1-42-42V102a42 42 0 0 1 42-42Z"
+    ></path>
+    <path class="fold" d="M430 60V142a28 28 0 0 0 28 28H540Z"></path>
+    <g class="lines">
+      <path d="M164 470H408M164 530H408M164 590H408"></path>
+    </g>
+    <g class="face">
+      <ellipse class="eye" cx="238" cy="272" rx="21" ry="22"></ellipse>
+      <ellipse class="eye" cx="404" cy="272" rx="21" ry="22"></ellipse>
+      <path
+        class="mouth"
+        d="M276 312h90q6 0 6 7c0 42-23 63-51 63s-51-21-51-63q0-7 6-7Z"
+      ></path>
+    </g>
+  </g>
+</svg>
+<style>
+  .paperling {
+    display: block;
+    overflow: visible;
+    --cream: #fdf6ea;
+  }
+  .sheet {
+    fill: var(--cream);
+    stroke: var(--ink);
+    stroke-width: 18;
+    stroke-linejoin: round;
+  }
+  .fold {
+    fill: #ff7a00;
+    stroke: var(--ink);
+    stroke-width: 18;
+    stroke-linejoin: round;
+  }
+  .limb,
+  .limb-edge {
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .limb-edge {
+    stroke: var(--ink);
+    stroke-width: 84;
+  }
+  .limb {
+    stroke: var(--cream);
+    stroke-width: 48;
+  }
+  .hand {
+    fill: var(--cream);
+  }
+  .hand-edge,
+  .eye,
+  .mouth {
+    fill: var(--ink);
+  }
+  .lines {
+    stroke: #b3afb6;
+    stroke-width: 19;
+    stroke-linecap: round;
+  }
+</style>
