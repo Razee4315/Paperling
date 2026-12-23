@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="images/split-view.png" width="860" alt="Paperling in split view — Markdown source on the left, live preview with a table, task list and callout on the right">
+  <img src="images/split-view.png" width="860" alt="Paperling in split view — Markdown source on the left, live preview with a task list and table on the right">
 </p>
 
 <p align="center">
