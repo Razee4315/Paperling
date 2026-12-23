@@ -403,11 +403,9 @@ const modes = ["Reader", "Split", "Edit"];
     border-color: var(--quiet);
   }
   #preview :global(.task input:checked) {
+    --tick: var(--bg);
     background: var(--accent);
     border-color: var(--accent);
-  }
-  #preview :global(.task input:checked::after) {
-    border-color: var(--bg);
   }
   .modes {
     position: absolute;

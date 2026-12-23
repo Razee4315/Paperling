@@ -19,7 +19,6 @@
 }
 :root {
   --field: var(--paper);
-  --on-field: var(--ink);
   --out: cubic-bezier(0.16, 1, 0.3, 1);
   --paper: #fffbf2;
   --ink: #101722;
@@ -252,11 +251,8 @@ main:focus {
   top: 0;
   z-index: 10;
   background: var(--field);
-  color: var(--on-field);
   border-bottom: 1px solid #deddd5;
-  transition:
-    background-color 0.35s,
-    color 0.35s;
+  transition: background-color 0.35s;
 }
 .nav-inner,
 .brand,
@@ -295,10 +291,6 @@ footer nav a:hover,
   background: var(--ink);
   color: white;
 }
-[data-field-tone="dark"] .nav-inner > .button {
-  background: #fffbf2;
-  color: var(--ink);
-}
 .mobile-menu {
   display: none;
 }
@@ -326,6 +318,8 @@ footer nav a:hover,
   padding-left: 4px;
 }
 .task input {
+  /* Take the line's own font size, or the em offsets below miss the text. */
+  font: inherit;
   appearance: none;
   position: absolute;
   width: 17px;
@@ -333,7 +327,7 @@ footer nav a:hover,
   background: white;
   border: 1.5px solid #727782;
   left: -1.45em;
-  top: 4px;
+  top: calc(0.5lh - 8.5px);
   margin: 0;
   border-radius: 4px;
   opacity: 1;
@@ -342,16 +336,15 @@ footer nav a:hover,
   background: var(--blue);
   border-color: var(--ink);
 }
-.task input:checked:after {
+/* WEB-39: a drawn tick, centred by its mask. The old one was two borders of a
+   rotated box, and any change to box sizing pushed it into a corner. */
+.task input:checked::after {
   content: "";
   position: absolute;
-  left: 3px;
-  top: 2px;
-  width: 7px;
-  height: 4px;
-  transform: rotate(-45deg);
-  border-left: 2px solid black;
-  border-bottom: 2px solid black;
+  inset: 0;
+  background: var(--tick, var(--ink));
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 7.4 5.8 10.2 11 4.2'/%3E%3C/svg%3E")
+    center / 100% no-repeat;
 }
 .rendered blockquote {
   border-left: 4px solid var(--orange);
