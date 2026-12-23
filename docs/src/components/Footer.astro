@@ -1,5 +1,6 @@
 ---
 import Brand from "./Brand.astro";
+import Night from "./Night.astro";
 import { url, SITE } from "../lib/site";
 import { moreProjects } from "../lib/projects";
 const columns = [
@@ -36,10 +37,11 @@ const columns = [
 ---
 
 <footer class="site-footer">
+  <Night />
   <div class="wrap footer-top">
     <div class="footer-intro">
       <Brand />
-      <p>Just the page.</p>
+      <p>Sleep tight. Your notes stay in your folders.</p>
       <a class="text-link" href={SITE.repo}>
         Made in the open ↗
       </a>

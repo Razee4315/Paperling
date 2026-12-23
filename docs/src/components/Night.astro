@@ -1,0 +1,367 @@
+---
+import { marks } from "../lib/symbols";
+import Plane from "./Plane.astro";
+
+// WEB-42: the asterisks that fell off the page have become the stars, and the
+// mascot has gone to bed. On every page, so it is plain CSS and a few lines of
+// script: no animation library.
+const star = marks.star;
+// left %, top %, size px, colour, seconds per twinkle
+const stars: [number, number, number, string, number][] = [
+  [4, 22, 20, "#fffbf2", 4.2],
+  [11, 52, 11, "#8fa3c4", 5.1],
+  [17, 14, 13, "#8fa3c4", 3.6],
+  [24, 38, 28, "#fffbf2", 5.6],
+  [32, 18, 11, "#8fa3c4", 4.4],
+  [38, 54, 15, "#29d3eb", 3.9],
+  [45, 24, 21, "#fffbf2", 4.9],
+  [53, 46, 11, "#8fa3c4", 3.4],
+  [59, 16, 14, "#ffb54b", 5.3],
+  [83, 50, 13, "#8fa3c4", 4.1],
+  [95, 34, 19, "#fffbf2", 4.7],
+];
+---
+
+<div class="night">
+  <svg width="0" height="0" class="defs" aria-hidden="true">
+    <symbol id="star" viewBox={`0 0 ${star.w} ${star.h}`}>
+      <path d={star.d}></path>
+    </symbol>
+  </svg>
+  {stars.map(([left, top, size, color, seconds], i) => (
+    <svg
+      class="star"
+      aria-hidden="true"
+      style={`left:${left}%;top:${top}%;width:${size}px;height:${size}px;color:${color};--s:${seconds}s;--d:${-i * 0.7}s`}
+    >
+      <use href="#star" />
+    </svg>
+  ))}
+  <svg class="moon" viewBox="0 0 100 100" aria-hidden="true">
+    <path d="M58 6a45 45 0 1 0 36 62A38 38 0 0 1 58 6Z"></path>
+  </svg>
+  <svg class="route" aria-hidden="true">
+    <path></path>
+  </svg>
+  <Plane class="glider" />
+  <svg
+    class="hill"
+    viewBox="0 0 1440 120"
+    preserveAspectRatio="none"
+    aria-hidden="true"
+  >
+    <path
+      fill="#1a2640"
+      d="M0 64C210 16 430 8 650 44s450 54 790-20v96H0Z"
+    ></path>
+  </svg>
+  <div class="bed">
+    <svg class="sleeper" viewBox="0 0 640 640" aria-hidden="true">
+      <g class="body">
+        <path
+          class="sheet"
+          d="M142 120H430L540 230V720H100V162a42 42 0 0 1 42-42Z"
+        ></path>
+        <path class="fold" d="M430 120V202a28 28 0 0 0 28 28H540Z"></path>
+        <path
+          class="cap"
+          d="M410 142C404 44 330-14 236-10 122-4 34 62 2 190 54 142 98 132 120 142Z"
+        ></path>
+        <rect
+          class="brim"
+          x="88"
+          y="108"
+          width="334"
+          height="62"
+          rx="31"
+        ></rect>
+        <svg x="-54" y="160" width="108" height="112" class="pom">
+          <use href="#star"></use>
+        </svg>
+        <g class="shut">
+          <path d="M214 330q24 22 48 0M380 330q24 22 48 0"></path>
+          <path d="M306 388q15 12 30 0"></path>
+        </g>
+        <g class="open">
+          <ellipse cx="238" cy="328" rx="21" ry="22"></ellipse>
+          <ellipse cx="404" cy="328" rx="21" ry="22"></ellipse>
+          <path d="M276 368h90q6 0 6 7c0 42-23 63-51 63s-51-21-51-63q0-7 6-7Z"></path>
+        </g>
+      </g>
+    </svg>
+    <span class="snore" aria-hidden="true">
+      <i>z</i>
+      <i>z</i>
+      <i>Z</i>
+    </span>
+  </div>
+  <svg
+    class="hill"
+    viewBox="0 0 1440 120"
+    preserveAspectRatio="none"
+    aria-hidden="true"
+  >
+    <path
+      fill="#101722"
+      d="M0 92C240 56 470 104 760 84s470-52 680 4v32H0Z"
+    ></path>
+  </svg>
+  <div class="bed front">
+    <svg class="hands" viewBox="0 0 640 640" aria-hidden="true">
+      <g transform="rotate(-5 320 420)">
+        <rect x="146" y="386" width="106" height="84" rx="42"></rect>
+        <rect x="394" y="386" width="106" height="84" rx="42"></rect>
+      </g>
+    </svg>
+    <button
+      class="nudge"
+      type="button"
+      hidden
+      aria-label="Wake Paperling up"
+    ></button>
+  </div>
+</div>
+<script>
+  import { dashes } from "../lib/curve";
+
+  const night = document.querySelector<HTMLElement>(".night")!;
+  const nudge = night.querySelector<HTMLButtonElement>(".nudge")!;
+  const eyes = night.querySelector<SVGGElement>(".open")!;
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // Awake for a few seconds, long enough to see who it was, then back to sleep.
+  let doze = 0;
+  nudge.hidden = false;
+  nudge.addEventListener("click", () => {
+    night.classList.add("awake");
+    clearTimeout(doze);
+    doze = window.setTimeout(() => night.classList.remove("awake"), 4200);
+  });
+  addEventListener(
+    "pointermove",
+    (e) => {
+      if (calm || !night.classList.contains("awake")) return;
+      const box = nudge.getBoundingClientRect();
+      const x = (e.clientX - box.left - box.width / 2) / innerWidth;
+      const y = (e.clientY - box.top) / innerHeight;
+      eyes.style.transform = `translate(${Math.max(-1, Math.min(1, x * 2)) * 40}px, ${Math.max(-1, Math.min(1, y * 2)) * 26}px)`;
+    },
+    { passive: true },
+  );
+
+  // One late plane crosses the sky the first time the footer comes into view.
+  function glide() {
+    const path = night.querySelector<SVGPathElement>(".route path")!;
+    const plane = night.querySelector<SVGSVGElement>(".glider")!;
+    const { clientWidth: w, clientHeight: h } = night;
+    path.setAttribute(
+      "d",
+      `M-90 ${h * 0.5}C${w * 0.2} ${h * 0.62} ${w * 0.3} ${h * 0.1} ${w * 0.46} ${h * 0.3}S${w * 0.7} ${h * 0.02} ${w + 120} ${h * 0.2}`,
+    );
+    const long = path.getTotalLength();
+    const tail = 420;
+    const time = 5200;
+    let began = 0;
+    plane.style.visibility = "visible";
+    requestAnimationFrame(function fly(now) {
+      began ||= now;
+      const at = ((now - began) / time) * (long + tail);
+      const tip = Math.min(at, long);
+      const { x, y } = path.getPointAtLength(tip);
+      const back = path.getPointAtLength(Math.max(tip - 4, 0));
+      const angle = Math.atan2(y - back.y, x - back.x);
+      plane.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%) rotate(${angle}rad)`;
+      path.style.strokeDasharray = dashes(at - tail, tip, 7, 11);
+      if (at < long + tail) requestAnimationFrame(fly);
+      else plane.style.visibility = "";
+    });
+  }
+  let flown = calm;
+  new IntersectionObserver(
+    ([entry]) => {
+      // Nothing twinkles or breathes while nobody can see it.
+      night.classList.toggle("seen", entry.isIntersecting);
+      if (!entry.isIntersecting || flown) return;
+      flown = true;
+      setTimeout(glide, 500);
+    },
+    { threshold: 0.35 },
+  ).observe(night);
+</script>
+<style>
+  .night {
+    position: relative;
+    height: clamp(210px, 25vw, 360px);
+    overflow: hidden;
+    background: #22314f;
+  }
+  .night > *,
+  .night :global(.glider) {
+    position: absolute;
+  }
+  .star,
+  .pom {
+    fill: currentColor;
+    overflow: visible;
+  }
+  .star {
+    animation: twinkle var(--s) var(--d) ease-in-out infinite;
+    animation-play-state: paused;
+    transition: rotate 0.9s var(--out);
+  }
+  .star:hover {
+    rotate: 180deg;
+  }
+  .seen .star,
+  .seen .body,
+  .seen .snore i {
+    animation-play-state: running;
+  }
+  @keyframes twinkle {
+    50% {
+      opacity: 0.35;
+      transform: scale(0.78);
+    }
+  }
+  .moon {
+    top: 13%;
+    left: 87%;
+    width: clamp(46px, 6vw, 88px);
+    fill: #ffe2ab;
+    transform: rotate(-14deg);
+  }
+  .route {
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .route path {
+    fill: none;
+    stroke: #8fa3c4;
+    stroke-width: 2.5;
+    stroke-dasharray: 0 99999;
+  }
+  .night :global(.glider) {
+    top: 0;
+    left: 0;
+    width: clamp(52px, 5.4vw, 80px);
+    visibility: hidden;
+  }
+  .hill {
+    left: 0;
+    bottom: -1px;
+    width: 100%;
+    height: 44%;
+  }
+  .bed {
+    left: 70%;
+    bottom: 0;
+    width: clamp(122px, 14vw, 206px);
+    aspect-ratio: 1;
+    margin-left: clamp(-103px, -7vw, -61px);
+  }
+  .bed > * {
+    position: absolute;
+    inset: 0;
+  }
+  .sleeper {
+    overflow: visible;
+    transition: transform 0.55s var(--out);
+  }
+  .body {
+    transform-origin: 320px 640px;
+    animation: breathe 4.4s ease-in-out infinite;
+    animation-play-state: paused;
+  }
+  @keyframes breathe {
+    50% {
+      transform: scale(1.012, 1.035);
+    }
+  }
+  .sheet,
+  .brim,
+  .hands rect {
+    fill: #fdf6ea;
+  }
+  .sheet,
+  .fold,
+  .cap,
+  .brim,
+  .hands rect {
+    stroke: var(--ink);
+    stroke-width: 18;
+    stroke-linejoin: round;
+  }
+  .fold {
+    fill: #ff7a00;
+  }
+  .cap {
+    fill: var(--blue);
+  }
+  .pom {
+    color: #ffb54b;
+  }
+  .shut path {
+    fill: none;
+    stroke: var(--ink);
+    stroke-width: 11;
+    stroke-linecap: round;
+  }
+  .open {
+    fill: var(--ink);
+    opacity: 0;
+    transition: transform 0.3s var(--out);
+  }
+  .awake .open {
+    opacity: 1;
+  }
+  .awake .shut,
+  .awake .snore {
+    opacity: 0;
+  }
+  .awake .sleeper {
+    transform: translateY(-13%) rotate(-3deg);
+  }
+  .bed > .snore {
+    inset: auto auto 88% 76%;
+    font-weight: 800;
+    --c: 1;
+    color: #fffbf2;
+  }
+  .snore i {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    font-style: normal;
+    font-size: 15px;
+    opacity: 0;
+    animation: snore 4.4s linear infinite;
+    animation-play-state: paused;
+  }
+  .snore i:nth-child(2) {
+    font-size: 21px;
+    animation-delay: 1.1s;
+  }
+  .snore i:nth-child(3) {
+    font-size: 28px;
+    animation-delay: 2.2s;
+  }
+  @keyframes snore {
+    0% {
+      opacity: 0;
+      transform: translate(0, 10px) rotate(-8deg);
+    }
+    20% {
+      opacity: 1;
+    }
+    70%,
+    100% {
+      opacity: 0;
+      transform: translate(34px, -62px) rotate(14deg);
+    }
+  }
+  .bed > .nudge {
+    inset: 0 14%;
+    border-radius: 14px;
+  }
+</style>
