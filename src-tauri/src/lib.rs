@@ -1,10 +1,11 @@
 mod ai;
 mod commands;
 mod pdf;
+mod store;
 mod text_encoding;
 
 use commands::{
-    create_folder, exit_app, find_backlinks, get_ai_key, get_file_info, get_incoming_file,
+    create_folder, encode_document, exit_app, find_backlinks, get_ai_key, get_file_info, get_incoming_file,
     get_notes_dir, import_dropped_image, list_directory_files, list_workspace_notes, read_file,
     read_image_file, rename_path, restore_path, save_file, save_image, search_files, set_ai_key,
     trash_path, write_export_file,
@@ -141,8 +142,32 @@ fn mac_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     Ok(menu)
 }
 
+/// Which pages a window may show. SEC-06.
+///
+/// A link that slips past the page's own click handling must not turn the app
+/// into a browser: the window has no title bar, so there would be no way back,
+/// and the page could pass itself off as Paperling. The hidden PDF window shows
+/// one staged file and nothing else.
+fn may_navigate(label: &str, url: &tauri::Url) -> bool {
+    if label.starts_with("pdf-export-") {
+        return url.scheme() == "file" || url.scheme() == "about";
+    }
+    match url.scheme() {
+        "tauri" | "about" => true,
+        "http" | "https" => {
+            url.host_str() == Some("tauri.localhost") || (cfg!(dev) && url.host_str() == Some("localhost"))
+        }
+        _ => false,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // The data folder has to be settled before any window exists. STORE-02.
+    if !store::prepare() {
+        return;
+    }
+
     let cwd = std::env::current_dir()
         .map(|dir| dir.to_string_lossy().into_owned())
         .unwrap_or_default();
@@ -153,6 +178,11 @@ pub fn run() {
     // mut — hence the target-conditional lint allowance.
     #[cfg_attr(not(desktop), allow(unused_mut))]
     let mut builder = tauri::Builder::default()
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("navigation-guard")
+                .on_navigation(|webview, url| may_navigate(webview.label(), url))
+                .build(),
+        )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init());
@@ -229,9 +259,14 @@ pub fn run() {
             // param carries the conventional underscore prefix: on mobile both
             // cfg blocks below vanish and the param would otherwise be flagged
             // as unused there.
+            // A store copy is updated by its store, and store rules forbid an app
+            // that replaces itself, so there the updater does not exist at all.
+            // STORE-01.
             #[cfg(desktop)]
             {
-                _app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+                if !store::is_store_install() {
+                    _app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+                }
                 _app.handle().plugin(tauri_plugin_process::init())?;
             }
             // UI-automation bridge for the Tauri MCP server. Desktop debug
@@ -246,6 +281,20 @@ pub fn run() {
                         .bind_address("127.0.0.1")
                         .build(),
                 )?;
+            }
+            // The window starts hidden and the page shows it. If the page never
+            // gets that far, the app would run with nothing on screen. BOOT-10.
+            #[cfg(desktop)]
+            {
+                let app = _app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                    if let Some(window) = app.get_webview_window("main") {
+                        if !window.is_visible().unwrap_or(true) {
+                            let _ = window.show();
+                        }
+                    }
+                });
             }
             Ok(())
         })
@@ -263,6 +312,7 @@ pub fn run() {
             rename_path,
             trash_path,
             restore_path,
+            encode_document,
             save_image,
             import_dropped_image,
             list_workspace_notes,
@@ -273,6 +323,7 @@ pub fn run() {
             get_incoming_file,
             exit_app,
             get_cli_file,
+            store::is_store_install_command,
             pdf::export_pdf,
             ai::ai_request,
             ai::ai_cancel
@@ -289,7 +340,21 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{document_args, is_document};
+    use super::{document_args, is_document, may_navigate};
+
+    #[test]
+    fn windows_only_show_the_app_itself() {
+        let ok = |label: &str, url: &str| may_navigate(label, &tauri::Url::parse(url).unwrap());
+        assert!(ok("main", "https://tauri.localhost/"));
+        assert!(ok("main", "http://tauri.localhost/index.html"));
+        assert!(ok("main", "tauri://localhost/"));
+        assert!(ok("main", "about:srcdoc"));
+        for url in ["https://evil.example/", "https://tauri.localhost.evil.example/", "file:///C:/a.html", "data:text/html,x"] {
+            assert!(!ok("main", url), "{url}");
+        }
+        assert!(ok("pdf-export-0", "file:///C:/Temp/paperling-export.html"));
+        assert!(!ok("pdf-export-0", "https://evil.example/"));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

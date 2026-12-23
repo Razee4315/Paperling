@@ -1,0 +1,436 @@
+// Installs the Store package on a clean Windows runner and uses it like a person
+// would (STORE-06): settings brought over from the website version, open from a
+// file, type, save, export, close, reopen, update, uninstall.
+//
+// It installs and removes Paperling for real, so it only runs in CI.
+//
+// Usage: node scripts/test-msix.mjs <older.msix> <newer.msix> <website setup.exe> <results folder>
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+if (process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted") throw new Error("This installs and removes Paperling for real and changes system settings. It is meant for GitHub's throwaway runners only.");
+const [older, newer, setup, results] = process.argv.slice(2);
+if (!results) throw new Error("Usage: test-msix.mjs <older.msix> <newer.msix> <setup.exe> <results>");
+mkdirSync(results, { recursive: true });
+
+const PORT = 9333;
+const LOCAL = process.env.LOCALAPPDATA;
+const WEBSITE_EXE = join(LOCAL, "Paperling", "paperling.exe");
+const WEBSITE_DATA = join(LOCAL, "com.saqla.marklite");
+const NOTES = join(process.env.USERPROFILE, "Documents", "Paperling tëst 日本");
+const report = [];
+const numbers = {};
+
+const ps = (script) => execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; ${script}`], { encoding: "utf8" }).trim();
+const quote = (text) => `'${text.replaceAll("'", "''")}'`;
+
+async function until(what, check, seconds = 30) {
+    const end = Date.now() + seconds * 1000;
+    let last;
+    while (Date.now() < end) {
+        try {
+            const value = await check();
+            if (value) return value;
+        } catch (error) { last = error; }
+        await sleep(250);
+    }
+    throw new Error(`Timed out waiting for ${what}${last ? `: ${last.message}` : ""}`);
+}
+
+async function step(name, run) {
+    const start = Date.now();
+    try {
+        const note = await run();
+        report.push({ name, ok: true, note: note ?? "" });
+        console.log(`PASS  ${name}${note ? ` (${note})` : ""} [${Date.now() - start} ms]`);
+    } catch (error) {
+        report.push({ name, ok: false, note: error.message });
+        console.log(`FAIL  ${name}: ${error.message}`);
+        await screen(`failed-${report.length}`).catch(() => {});
+    }
+}
+function expect(condition, message) {
+    if (!condition) throw new Error(message);
+}
+
+// ---- the app's own page, over the browser's debugging port ----
+
+class Page {
+    static async open() {
+        const target = await until("the app's page", async () => {
+            const list = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
+            return list.find((t) => t.type === "page" && t.url.includes("tauri.localhost"));
+        });
+        const page = new Page();
+        page.socket = new WebSocket(target.webSocketDebuggerUrl);
+        page.waiting = new Map();
+        page.next = 0;
+        await new Promise((resolve, reject) => { page.socket.onopen = resolve; page.socket.onerror = () => reject(new Error("debugger refused")); });
+        page.socket.onmessage = ({ data }) => {
+            const message = JSON.parse(data);
+            page.waiting.get(message.id)?.(message);
+            page.waiting.delete(message.id);
+        };
+        await until("the interface", () => page.eval("document.querySelector('#root')?.childElementCount > 0"));
+        return page;
+    }
+    send(method, params = {}) {
+        const id = ++this.next;
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(`${method} got no answer`)), 90_000);
+            this.waiting.set(id, (message) => {
+                clearTimeout(timer);
+                if (message.error) reject(new Error(message.error.message));
+                else resolve(message.result);
+            });
+            this.socket.send(JSON.stringify({ id, method, params }));
+        });
+    }
+    async eval(expression) {
+        const { result, exceptionDetails } = await this.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+        if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.exception?.value ?? exceptionDetails.text);
+        return result.value;
+    }
+    invoke(command, args = {}) {
+        return this.eval(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`);
+    }
+    async key(key, code, modifiers, keyCode) {
+        for (const type of ["rawKeyDown", "keyUp"]) await this.send("Input.dispatchKeyEvent", { type, key, code, modifiers, windowsVirtualKeyCode: keyCode });
+    }
+    async screenshot(name) {
+        const { data } = await this.send("Page.captureScreenshot", { format: "png" });
+        writeFileSync(join(results, `${name}.png`), Buffer.from(data, "base64"));
+    }
+    close() { this.socket.close(); }
+}
+
+/** The whole desktop: shows what is really on screen, title bar and dialogs too. */
+async function screen(name) {
+    ps(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); $i.Save(${quote(join(results, `${name}.png`))})`);
+}
+
+const processes = () => ps("(Get-Process paperling -ErrorAction SilentlyContinue).Id -join ','");
+/** Close like the user does, and expect the program to be gone soon after. */
+async function closeApp() {
+    ps("Get-Process paperling | Where-Object MainWindowHandle -ne 0 | ForEach-Object { [void]$_.CloseMainWindow() }");
+    await until("the app to close", () => processes() === "", 15);
+}
+/** Start to first picture, and memory of the app with its browser processes. */
+async function measure(page, label) {
+    const painted = await until("first paint", () => page.eval("(() => { const p = performance.getEntriesByName('first-contentful-paint')[0]; return p && performance.timeOrigin + p.startTime; })()"));
+    const started = Number(ps("[DateTimeOffset]::new((Get-Process paperling | Sort-Object StartTime | Select-Object -First 1).StartTime).ToUnixTimeMilliseconds()"));
+    await sleep(6000);
+    const megabytes = Number(ps(`$all=Get-CimInstance Win32_Process; $ids=@((Get-Process paperling).Id); do { $n=$ids.Count; $ids=@($ids)+@($all | Where-Object { $ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId } | ForEach-Object ProcessId) } while ($ids.Count -gt $n); [math]::Round((Get-Process -Id $ids -ErrorAction SilentlyContinue | Measure-Object PrivateMemorySize64 -Sum).Sum/1MB)`));
+    numbers[label] = { startToFirstPaintMs: Math.round(painted - started), privateMemoryMB: megabytes };
+    return `${numbers[label].startToFirstPaintMs} ms to first paint, ${megabytes} MB`;
+}
+
+const packageInfo = () => JSON.parse(ps("Get-AppxPackage | Where-Object { $_.Name -like '*Paperling*' } | Select-Object -First 1 Name,PackageFullName,PackageFamilyName,InstallLocation,@{n='Version';e={\"$($_.Version)\"}} | ConvertTo-Json") || "null");
+const startStoreApp = () => ps(`Start-Process ('shell:AppsFolder\\' + ${quote(packageInfo().PackageFamilyName)} + '!Paperling')`);
+/** What Explorer does for "Open with > Paperling", without depending on the
+ *  default app: it starts the package's own entry for .md files. */
+const openWithStoreApp = (file) => ps(`
+$id = (Get-Item 'HKCU:\\Software\\Classes\\.md\\OpenWithProgids').Property | Where-Object {
+  (Get-ItemProperty "HKCU:\\Software\\Classes\\$_\\Application" -ErrorAction SilentlyContinue).AppUserModelID -eq ${quote(`${packageInfo().PackageFamilyName}!Paperling`)} } | Select-Object -First 1
+if (-not $id) { throw 'Windows does not list the app for .md files' }
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class Opener {
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct Info { public int size; public uint mask; public IntPtr window; public string verb, file, args, folder; public int show; public IntPtr app, list; public string progId; public IntPtr key; public uint hotkey; public IntPtr icon, process; }
+  [DllImport("shell32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool ShellExecuteEx(ref Info info);
+  public static void Open(string progId, string path) {
+    var info = new Info { mask = 0x1 | 0x100, file = path, progId = progId, show = 1 }; // CLASSNAME, NOASYNC
+    info.size = Marshal.SizeOf(info);
+    if (!ShellExecuteEx(ref info)) throw new System.ComponentModel.Win32Exception(); } }
+'@
+[Opener]::Open($id, ${quote(file)})`);
+
+/** Names, sizes and contents of the website version's database. */
+function fingerprint(folder) {
+    const hash = createHash("sha256");
+    for (const name of ["Local Storage", "IndexedDB"]) {
+        const dir = join(folder, "EBWebView", "Default", name);
+        for (const file of existsSync(dir) ? readdirSync(dir, { recursive: true }).sort() : []) {
+            const path = join(dir, String(file));
+            if (statSync(path).isFile()) hash.update(String(file)).update(readFileSync(path));
+        }
+    }
+    return hash.digest("hex");
+}
+
+// ---- the test ----
+
+// For the whole machine: a program with administrator rights, as on a runner,
+// ignores the same setting under the user.
+ps(`New-Item 'HKLM:\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments' -Force | New-ItemProperty -Name 'paperling.exe' -Value '--remote-debugging-port=${PORT}' -Force | Out-Null`);
+rmSync(NOTES, { recursive: true, force: true });
+mkdirSync(NOTES, { recursive: true });
+const note = join(NOTES, "Note – mit Ümlaut.md");
+writeFileSync(note, "# First line\n\nMath $\\mathbb{R}$ and a [link](https://example.com).\n");
+let page;
+let websiteData;
+let family;
+
+await step("website version: install, first start, change a setting", async () => {
+    execFileSync(setup, ["/S"]);
+    expect(existsSync(WEBSITE_EXE), "not installed");
+    spawn(WEBSITE_EXE, [note], { detached: true, stdio: "ignore" }).unref();
+    page = await Page.open();
+    const note1 = await measure(page, "website 1.5.0, first start");
+    await page.eval("localStorage.setItem('paperling-theme','nord'); localStorage.setItem('paperling:tourDone','true')");
+    await page.invoke("set_ai_key", { key: "ci-website-value" });
+    page.close();
+    await closeApp();
+    spawn(WEBSITE_EXE, [], { detached: true, stdio: "ignore" }).unref();
+    page = await Page.open();
+    const again = await measure(page, "website 1.5.0, second start");
+    await page.screenshot("before-website");
+    page.close();
+    await closeApp();
+    await sleep(2000);
+    websiteData = fingerprint(WEBSITE_DATA);
+    return `${note1}; ${again}`;
+});
+
+await step("store package: installs", () => {
+    ps(`Add-AppxPackage ${quote(older)}`);
+    family = packageInfo().PackageFamilyName;
+    return `${packageInfo().PackageFullName}, ${Math.round(Number(ps(`(Get-ChildItem ${quote(packageInfo().InstallLocation)} -Recurse -File | Measure-Object Length -Sum).Sum`)) / 1048576)} MB on disk`;
+});
+
+await step("first start: window on screen, settings brought over", async () => {
+    startStoreApp();
+    page = await Page.open();
+    const speed = await measure(page, "store package, first start");
+    expect(await until("a visible window", () => ps("@(Get-Process paperling | Where-Object MainWindowHandle -ne 0).Count") === "1"), "no window");
+    expect(await page.eval("localStorage.getItem('paperling-theme')") === "nord", "the theme of the website version did not come over");
+    expect(await page.invoke("get_ai_key") === "ci-website-value", "the AI key of the website version did not come over");
+    await screen("store-first-start");
+    await page.screenshot("store-first-start-page");
+    return speed;
+});
+
+await step("it knows it is a store copy, and has no updater", async () => {
+    expect(await page.invoke("is_store_install") === true, "is_store_install is false");
+    const answer = await page.invoke("plugin:updater|check").then(() => "answered", (error) => error.message);
+    expect(/not found/i.test(answer), `the updater is there: ${answer}`);
+    await sleep(6000); // longer than the startup check waits
+    expect(!(await page.eval("!!document.querySelector('[role=dialog][aria-label*=pdate]')")), "an update dialog appeared");
+});
+
+await step("its data is in its own folder, the website version's is untouched", () => {
+    expect(existsSync(join(LOCAL, "Packages", family, "LocalState", "EBWebView", "Default", "Local Storage")), "no data in LocalState");
+    expect(fingerprint(WEBSITE_DATA) === websiteData, "the website version's database was changed");
+});
+
+await step("a link can't replace the app", async () => {
+    await page.eval("void (location.href = 'https://example.com/')");
+    await sleep(1500);
+    expect((await page.eval("location.href")).includes("tauri.localhost"), "the window left the app");
+});
+
+await step("opens a Markdown file from Windows", async () => {
+    openWithStoreApp(note);
+    await until("the note", () => page.eval("document.body.innerText.includes('First line')"));
+    expect(ps("@(Get-Process paperling).Count") === "1", "a second copy is running");
+});
+
+await step("typing and Ctrl+S reach the file", async () => {
+    await page.key("e", "KeyE", 2, 69); // Ctrl+E: to the editor
+    await until("the editor", () => page.eval("!!document.querySelector('.cm-content')"));
+    await page.eval("document.querySelector('.cm-content').focus()");
+    await page.key("End", "End", 2, 35);
+    await page.send("Input.insertText", { text: "Typed in the store version: äöü 日本語 🎉" });
+    await page.key("s", "KeyS", 2, 83);
+    await until("the text on disk", () => readFileSync(note, "utf8").includes("Typed in the store version: äöü 日本語 🎉"));
+    expect(readFileSync(note, "utf8").startsWith("# First line"), "the rest of the note changed");
+    await page.screenshot("store-editor");
+});
+
+await step("a Windows contrast theme shows what is on and selected", async () => {
+    await page.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: "dark" }] });
+    await page.eval("window.dispatchEvent(new CustomEvent('paperling:open-settings', { detail: { section: 'ai' } }))");
+    await until("the settings", () => page.eval("!!document.querySelector('.settings-shell [role=switch]')"));
+    await sleep(800);
+    await page.screenshot("contrast-theme-settings");
+    const border = await page.eval("getComputedStyle(document.querySelector('.settings-shell [role=switch] > span:last-child')).borderTopStyle");
+    await page.eval("document.querySelector('.settings-shell').closest('[role=dialog]').querySelector('[aria-hidden=true]').click()");
+    await page.send("Emulation.setEmulatedMedia", { features: [] });
+    expect(border === "solid", "switches have no outline");
+});
+
+await step("PDF export writes a file", async () => {
+    const pdf = join(NOTES, "Export.pdf");
+    await page.invoke("export_pdf", { html: "<!doctype html><meta charset=utf-8><h1>Export</h1><p>Text</p>", path: pdf });
+    expect(readFileSync(pdf).subarray(0, 5).toString() === "%PDF-", "not a PDF");
+    return `${statSync(pdf).size} bytes`;
+});
+
+await step("the AI key goes to the Credential Manager and can be removed", async () => {
+    await page.invoke("set_ai_key", { key: "ci-test-value" });
+    expect(await page.invoke("get_ai_key") === "ci-test-value", "not stored");
+    await page.invoke("set_ai_key", { key: "" });
+    expect(await page.invoke("get_ai_key") === "", "not removed");
+});
+
+await step("closes, reopens where it was", async () => {
+    page.close();
+    await sleep(1500);
+    await closeApp();
+    startStoreApp();
+    page = await Page.open();
+    const speed = await measure(page, "store package, second start");
+    await until("the last note", () => page.eval("document.body.innerText.includes('First line')"));
+    return speed;
+});
+
+await step("pictures for the store listing", async () => {
+    const fence = "```";
+    const folder = join(process.env.USERPROFILE, "Documents", "Notes");
+    mkdirSync(folder, { recursive: true });
+    const trip = join(folder, "Trip to Lisbon.md");
+    writeFileSync(trip, `---
+title: Trip to Lisbon
+tags: [travel, spring]
+---
+
+# Trip to Lisbon
+
+Four days, two people, one small suitcase. Hotel details are in [[Packing list]].
+
+## Before we go
+
+- [x] Book the train to the airport
+- [x] Reserve the tram tour
+- [ ] Download the offline map
+
+> [!TIP] Early start
+> The viewpoint at Graça is quiet before nine.
+
+## Budget
+
+| What | Days | Per day | Total |
+| :-- | --: | --: | --: |
+| Hotel | 4 | 95 € | 380 € |
+| Food | 4 | 40 € | 160 € |
+| Tickets | 2 | 25 € | 50 € |
+`);
+    writeFileSync(join(folder, "Packing list.md"), "# Packing list\n\n- [ ] Passport\n- [ ] Camera\n\nBack to [[Trip to Lisbon]].\n");
+    const physics = join(folder, "Physics notes.md");
+    writeFileSync(physics, `# Waves
+
+The speed of a wave is its wavelength times its frequency:
+
+$$v = \\lambda f, \\qquad E = h f = \\frac{hc}{\\lambda}$$
+
+## From light to charge
+
+${fence}mermaid
+graph LR
+  A[Sunlight] --> B[Panel]
+  B --> C{Battery full?}
+  C -->|no| D[Charge]
+  C -->|yes| E[Send to grid]
+${fence}
+
+${fence}python
+def wavelength(speed, frequency):
+    # Metres, from metres per second and hertz.
+    return speed / frequency
+${fence}
+`);
+    mkdirSync(join(results, "listing"), { recursive: true });
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 900, deviceScaleFactor: 1.2, mobile: false });
+    const shot = async (name) => {
+        // Nothing under the mouse, or a button looks chosen.
+        await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 500 });
+        await sleep(1500);
+        await page.screenshot(join("listing", name));
+    };
+    const theme = async (name) => {
+        await page.eval(`localStorage.setItem('paperling-theme','${name}'); void setTimeout(() => location.reload(), 50)`);
+        await sleep(3000);
+        await until("the interface", () => page.eval("document.querySelector('#root')?.childElementCount > 0 && document.body.innerText.length > 200"));
+    };
+    const show = async (file, text) => { openWithStoreApp(file); await until(text, () => page.eval(`document.body.innerText.includes(${JSON.stringify(text)})`)); };
+    const view = (name) => page.eval(`[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('${name}'))?.click()`);
+    await page.key("w", "KeyW", 2, 87); // Ctrl+W: the test's own note goes away
+    await sleep(800);
+    openWithStoreApp(trip);
+    await until("the first picture's note", () => page.eval("document.body.innerText.includes('Before we go')"));
+    await theme("paper");
+    await show(trip, "Before we go");
+    await view("Reader");
+    await shot("1-reader");
+    await view("Split");
+    await shot("2-split");
+    await show(physics, "From light to charge");
+    await view("Reader");
+    await theme("graphite");
+    await until("the diagram", () => page.eval("!!document.querySelector('.mermaid-rendered svg')"));
+    await shot("3-math-and-diagrams");
+    await page.key("e", "KeyE", 10, 69); // Ctrl+Shift+E: files
+    await show(trip, "Before we go");
+    await shot("4-files");
+    await page.key("e", "KeyE", 10, 69);
+    await show(physics, "From light to charge");
+    await theme("light");
+    await page.eval("window.dispatchEvent(new CustomEvent('paperling:open-settings'))");
+    await shot("5-themes");
+    await page.key("Escape", "Escape", 0, 27);
+    await page.send("Emulation.clearDeviceMetricsOverride");
+    await show(note, "First line");
+});
+
+await step("updates over itself and keeps everything", async () => {
+    await page.eval("localStorage.setItem('paperling-theme','midnight')");
+    await sleep(1500);
+    page.close();
+    await closeApp();
+    ps(`Add-AppxPackage ${quote(newer)}`);
+    startStoreApp();
+    page = await Page.open();
+    expect(await page.eval("localStorage.getItem('paperling-theme')") === "midnight", "settings lost");
+    await until("the last note", () => page.eval("document.body.innerText.includes('First line')"));
+    return packageInfo().PackageFullName;
+});
+
+await step("uninstalls cleanly while running", async () => {
+    page.close();
+    const full = packageInfo().PackageFullName;
+    const place = packageInfo().InstallLocation;
+    ps(`Remove-AppxPackage ${quote(full)}`);
+    await until("the program to go", () => processes() === "", 20);
+    expect(packageInfo() === null, "still listed");
+    await until("its folder to go", () => !existsSync(join(LOCAL, "Packages", family, "LocalState")), 20);
+    expect(!existsSync(join(place, "paperling.exe")), "the program is still there");
+    expect(existsSync(note), "the user's note is gone");
+});
+
+await step("the website version still has its own settings", async () => {
+    expect(fingerprint(WEBSITE_DATA) === websiteData, "its database was changed");
+    spawn(WEBSITE_EXE, [], { detached: true, stdio: "ignore" }).unref();
+    page = await Page.open();
+    expect(await page.eval("localStorage.getItem('paperling-theme')") === "nord", "settings lost");
+    // The store copy saved and deleted a key of its own in between.
+    expect(await page.invoke("get_ai_key") === "ci-website-value", "its AI key was changed by the store copy");
+    page.close();
+    await closeApp();
+});
+
+const failed = report.filter((r) => !r.ok);
+const summary = [
+    "## Store package test", "",
+    "| | Step | Note |", "| --- | --- | --- |",
+    ...report.map((r) => `| ${r.ok ? "PASS" : "**FAIL**"} | ${r.name} | ${r.note.replaceAll("|", "\\|").replaceAll("\n", " ")} |`), "",
+    "| Measured | Start to first paint | Private memory |", "| --- | --- | --- |",
+    ...Object.entries(numbers).map(([name, n]) => `| ${name} | ${n.startToFirstPaintMs} ms | ${n.privateMemoryMB} MB |`), "",
+].join("\n");
+writeFileSync(join(results, "summary.md"), summary);
+writeFileSync(join(results, "numbers.json"), JSON.stringify({ report, numbers }, null, 2));
+if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, summary, { flag: "a" });
+console.log(`${report.length - failed.length} of ${report.length} steps passed`);
+process.exit(failed.length ? 1 : 0);

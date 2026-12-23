@@ -24,7 +24,8 @@
  *   __fakefs.reset()                 restore the seed disk
  *
  * `?update=1` announces an update four seconds after the start (`?update=portable`
- * as the portable copy sees it), `?cli=path` launches with a file (repeatable).
+ * as the portable copy sees it), `?store=1` is a copy installed by an app store,
+ * which never looks for one, `?cli=path` launches with a file (repeatable).
  */
 
 import { loadBufferBackups, saveBufferBackups } from "../utils/bufferBackup";
@@ -370,6 +371,7 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
                 return null;
             }
             if (cmd.startsWith("plugin:updater|") || cmd.startsWith("plugin:process|")) return null;
+            if (cmd === "is_store_install") return new URLSearchParams(location.search).get("store") === "1";
             if (cmd === "plugin:app|bundle_type") return updateFixture === "portable" ? null : "nsis";
             if (cmd.startsWith("plugin:opener|")) return null;
             err(`[fakefs] unhandled command ${cmd}`);
