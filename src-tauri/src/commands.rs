@@ -1963,8 +1963,8 @@ mod tests {
     use super::{
         apply_eol, contains_whole_word, create_folder_inner, find_backlinks_in_tree,
         import_dropped_image_inner, list_workspace_notes_inner, read_file_inner,
-        read_image_file_inner, rename_path_inner, sanitize_image_name, save_file_inner,
-        search_markdown_tree, trash_path_inner, unique_temp_path, validate_entry_name,
+        read_image_file_inner, rename_path_inner, restore_path_inner, sanitize_image_name,
+        save_file_inner, search_markdown_tree, trash_path_inner, unique_temp_path, validate_entry_name,
         validate_rel_path, write_export_file_inner, Eol,
     };
     use crate::text_encoding::TextEncoding;

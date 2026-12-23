@@ -15,6 +15,13 @@ describe("splitLargeTable (PERF-D2)", () => {
         for (const part of split.parts) expect(part.startsWith("| A | B | C | D |\n| --- | :-: | --- | --- |\n")).toBe(true);
     });
 
+    it("finds the table wherever it sits in a note, also at the very end of a saved file", () => {
+        for (const note of [`# T\n\n${table(1000)}\n`, `# T\n\n${table(1000)}\n\n\n`, `# T\n\n${table(1000)}\n\nafter\n`]) {
+            const block = splitMarkdownBlocks(note)!.find((b) => b.text.includes("|"))!;
+            expect(splitLargeTable(block.text)?.parts.length).toBeGreaterThan(1);
+        }
+    });
+
     it("gives every batch the reference definitions that follow the table", () => {
         const split = splitLargeTable(`${table(500)}\n\n[id]: https://example.com`)!;
         for (const part of split.parts) expect(part.endsWith("\n\n[id]: https://example.com")).toBe(true);

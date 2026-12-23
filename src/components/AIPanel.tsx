@@ -736,7 +736,7 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                         <span className="material-symbols-outlined text-[32px] opacity-40">key</span>
                         <p>{t("aiPanel.connect")}</p>
                         <button
-                            onClick={() => window.dispatchEvent(new CustomEvent("paperling:open-settings"))}
+                            onClick={() => window.dispatchEvent(new CustomEvent("paperling:open-settings", { detail: { section: "ai" } }))}
                             className="px-3 py-1.5 text-sm rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90"
                         >
                             {t("aiPanel.openSettings")}
@@ -780,7 +780,7 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                         {error}
                         {error === setupError && (
                             <button
-                                onClick={() => window.dispatchEvent(new CustomEvent("paperling:open-settings"))}
+                                onClick={() => window.dispatchEvent(new CustomEvent("paperling:open-settings", { detail: { section: "ai" } }))}
                                 className="block mt-1.5 underline text-[var(--text-primary)]"
                             >
                                 {t("aiError.openSettings")}

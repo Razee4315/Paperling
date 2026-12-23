@@ -25,6 +25,7 @@ import {
   getSession,
   setLastFile,
   setSession,
+  type SessionTab,
 } from "../utils/persistence";
 import {
   collectBufferBackups,
@@ -93,6 +94,9 @@ export function __resetBootForTests(): void {
   bootResolved = false;
 }
 
+/** Starts in a row after which a tab on an unreachable drive is given up. BOOT-05. */
+const MAX_TAB_MISSES = 5;
+
 export function useFileSession({
     currentLine,
     autoSaveEnabled,
@@ -123,6 +127,8 @@ export function useFileSession({
   // of flashing the WelcomeScreen for a frame. Whether a CLI file exists is
   // only known after asking the backend.
   const [booting, setBooting] = useState(restoreOnMount);
+  const bootingRef = useRef(booting);
+  bootingRef.current = booting;
   const [isLoading, setIsLoading] = useState(false);
   // Pending dirty-tab close, awaiting the Save/Discard/Cancel dialog. TABS-05.
   const [closeTabPrompt, setCloseTabPrompt] = useState<{ id: string; fileName: string } | null>(null);
@@ -158,6 +164,9 @@ export function useFileSession({
   // True when the launch found a saved session but could read none of it, so
   // the empty tab strip is not the user's doing. BOOT-05.
   const sessionUnreadableRef = useRef(false);
+  // Saved tabs whose folder can't be reached right now. They stay in the saved
+  // session, so they come back once the drive does. BOOT-05.
+  const awayTabsRef = useRef<SessionTab[]>([]);
   const activeTabIdRef = useRef<string | null>(null);
   activeTabIdRef.current = activeTabId;
   // Stack of recently-closed tabs (path + caret line) for Ctrl+Shift+T. Only
@@ -1435,28 +1444,33 @@ export function useFileSession({
   // Persist the whole open-tab session so a relaunch reopens every saved tab,
   // not just one file. Untitled buffers are omitted; the active tab's caret line
   // comes from currentLineRef because its stored snapshot can lag. TABS-07.
-  useEffect(() => {
-    // The boot effect reads the saved session later in this same effect phase.
-    // Do not clear it from the initial empty tab state before restore runs.
-    if (booting) return;
+  const persistSession = useCallback(() => {
     const activeId = activeTabIdRef.current;
-    const persistable = tabs.filter((tab) => tab.filePath);
+    const persistable = tabsRef.current.filter((tab) => tab.filePath);
     // Notes on a drive that isn't there yet (network share, USB stick) made
     // one launch forget every tab: keep the saved list until the user opens
     // something, so the next launch can try again. BOOT-05.
-    if (tabs.length === 0 && sessionUnreadableRef.current) return;
+    if (tabsRef.current.length === 0 && sessionUnreadableRef.current) return;
     sessionUnreadableRef.current = false;
-    if (persistable.length === 0) {
+    // Open again: from here on it is a normal tab, and closing it forgets it.
+    awayTabsRef.current = awayTabsRef.current.filter((away) => !persistable.some((tab) => samePath(tab.filePath, away.path)));
+    const away = awayTabsRef.current;
+    if (persistable.length === 0 && away.length === 0) {
       setSession(null);
       return;
     }
-    const sessionTabs = persistable.map((tab) => ({
+    const sessionTabs: SessionTab[] = persistable.map((tab) => ({
       path: tab.filePath!,
       cursorLine: tab.id === activeId ? currentLineRef.current : tab.cursorLine,
     }));
     const activeIndex = persistable.findIndex((tab) => tab.id === activeId);
-    setSession({ tabs: sessionTabs, activeIndex: activeIndex < 0 ? 0 : activeIndex });
-  }, [activeTabId, booting, tabs]);
+    setSession({ tabs: [...sessionTabs, ...away], activeIndex: activeIndex < 0 ? 0 : activeIndex });
+  }, []);
+  useEffect(() => {
+    // The boot effect reads the saved session later in this same effect phase.
+    // Do not clear it from the initial empty tab state before restore runs.
+    if (!booting) persistSession();
+  }, [activeTabId, booting, persistSession, tabs]);
 
   /** Write every unsaved buffer to the crash-recovery store right now. */
   const backUpUnsaved = useCallback((booting = false) => {
@@ -1686,6 +1700,23 @@ export function useFileSession({
           "error",
         );
         for (const path of unreachable) closedTabsRef.current.push({ path, cursorLine: cursorByPath.get(pathKey(path)) });
+        // Keep them for the next launches too, unless the folder is there and
+        // the file is not: then it was deleted, and asking for it on every
+        // start would only nag. The check may wait on a dead network share, so
+        // the launch does not wait for it.
+        const missesOf = (path: string) => (session?.tabs.find((tab) => samePath(tab.path, path))?.misses ?? 0) + 1;
+        awayTabsRef.current = unreachable
+          .map((path) => ({ path, cursorLine: cursorByPath.get(pathKey(path)), misses: missesOf(path) }))
+          .filter((tab) => tab.misses <= MAX_TAB_MISSES);
+        void Promise.all(awayTabsRef.current.map(async (tab) => {
+          const folder = tab.path.replace(/[\\/][^\\/]*$/, "") || "/";
+          const reachable = await invoke("get_file_info", { path: /^[a-z]:$/i.test(folder) ? `${folder}\\` : folder }).then(() => true, () => false);
+          return reachable ? tab.path : null;
+        })).then((deleted) => {
+          awayTabsRef.current = awayTabsRef.current.filter((tab) => !deleted.includes(tab.path));
+          // While still restoring, the session is written once that is done.
+          if (!bootingRef.current && tabsRef.current.length > 0) persistSession();
+        });
       }
 
       // Untitled dirty buffers become tabs of their own.

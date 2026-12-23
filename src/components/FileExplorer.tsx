@@ -54,6 +54,10 @@ export function withNoteExtension(name: string): string {
     return isDocumentPath(name.trim()) ? name.trim() : `${name.trim()}.md`;
 }
 
+interface TrashedEntry { name: string; from: string; to: string }
+/** The entry the panel offers to bring back; see `trashed` below. */
+let lastTrashed: TrashedEntry | null = null;
+
 function FileExplorerImpl({
     isOpen,
     currentFilePath,
@@ -82,7 +86,10 @@ function FileExplorerImpl({
     // dismissal. A toast would be gone before the mistake is seen, and .trash is
     // a hidden folder most people never find. It outlives a folder change:
     // deleting the open note can move this list to the next note's folder. FILES-13.
-    const [trashed, setTrashed] = useState<{ name: string; from: string; to: string } | null>(null);
+    // And it outlives the panel: closing it, or tapping a note on a phone, unmounts
+    // this component, and the promised Undo went with it.
+    const [trashed, setTrashedState] = useState(lastTrashed);
+    const setTrashed = (next: TrashedEntry | null) => { lastTrashed = next; setTrashedState(next); };
     const visibleFiles = useMemo(() => filterEntries(files, filter), [files, filter]);
     const filesRef = useRef(files);
     filesRef.current = files;

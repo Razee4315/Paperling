@@ -49,7 +49,7 @@ export const comparisons = [
     rows: [
       [
         "Editing style",
-        "Reader, Code, and side-by-side Split views",
+        "Reader, Edit, and side-by-side Split views",
         "Seamless inline editing with a source-code mode",
       ],
       [
@@ -141,7 +141,7 @@ export const comparisons = [
       ],
       [
         "Editing approach",
-        "Reader, Code, and Split views",
+        "Reader, Split, and Edit views",
         "Real-time inline preview and source-code mode",
       ],
       ["Math", "KaTeX math and mhchem chemistry", "KaTeX math"],
@@ -153,7 +153,7 @@ export const comparisons = [
       ["Export", "HTML, PDF, and Word with rendering caveats", "HTML and PDF"],
     ],
     verdict:
-      "Pick Paperling for Reader, Code, and Split views. Pick MarkText if you prefer inline preview.",
+      "Pick Paperling for Reader, Split, and Edit views. Pick MarkText if you prefer inline preview.",
     sources: [
       [
         "MarkText official repository and feature list",

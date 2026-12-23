@@ -41,7 +41,7 @@ export const featureIcons: Record<string, ImageMetadata> = {
 export const toolkit: { icon: ImageMetadata; name: string; text: string }[] = [
   {
     icon: iconSplitView,
-    name: "Reader, Code, Split",
+    name: "Reader, Split, Edit",
     text: "Read it rendered, edit the source, or keep both side by side.",
   },
   {

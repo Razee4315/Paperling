@@ -91,8 +91,12 @@ it("offers a deleted note back until it is dismissed (FILES-13)", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const onPathChanged = vi.fn();
     const props = { isOpen: true, onClose: vi.fn(), onFileSelect: vi.fn(), onPathChanged };
-    const { rerender } = render(<FileExplorer {...props} currentFilePath="C:/notes/a.md" />);
+    const { unmount } = render(<FileExplorer {...props} currentFilePath="C:/notes/a.md" />);
     fireEvent.keyDown(await screen.findByRole("option", { name: /a.md/ }), { key: "Delete" });
+    await screen.findByRole("button", { name: "Undo" });
+    // Closing the panel must not take the promised way back with it.
+    unmount();
+    const { rerender } = render(<FileExplorer {...props} currentFilePath="C:/notes/a.md" />);
     const undo = await screen.findByRole("button", { name: "Undo" });
     expect(onPathChanged).toHaveBeenCalledWith("C:/notes/a.md", null);
 

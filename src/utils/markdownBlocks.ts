@@ -164,7 +164,13 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
         start = -1;
         i = j - 1; // resume at the next block's first line
     }
-    if (start !== -1) ranges.push({ start, end: lines.length });
+    if (start !== -1) {
+        // Without the blank lines a saved file ends with: they made a long table
+        // at the end look like something else, and it froze the window. PERF-D2.
+        let end = lines.length;
+        while (end > start && lines[end - 1].trim() === "") end--;
+        ranges.push({ start, end });
+    }
 
     const defs = refDefs.length ? `\n\n${refDefs.join("\n")}` : "";
     const seen = new Map<string, number>();

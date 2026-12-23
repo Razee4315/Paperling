@@ -232,6 +232,7 @@ function AppContent() {
   // Markdown files next to the open one, for the palette's quick switcher.
   const [folderFiles, setFolderFiles] = useState<{ name: string; path: string }[]>([]);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<"ai" | undefined>(undefined);
   const [showTour, setShowTour] = useState(false);
   const [showStats, setShowStats] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
@@ -375,6 +376,7 @@ function AppContent() {
   // Settings close shared by the modal's own onClose and the back handler —
   // both must pick up AI endpoint/key edits made while it was open.
   const closeSettings = useCallback(() => {
+    setSettingsSection(undefined);
     setShowSettings(false);
     setAiConfigState(getAIConfig());
   }, []);
@@ -804,7 +806,11 @@ function AppContent() {
         setShowSearch(true);
       }],
       // Opened from the title-bar settings dropdown's "More settings…" entry.
-      ["paperling:open-settings", () => setShowSettings(true)],
+      // An AI error names the section that fixes it. SET-12.
+      ["paperling:open-settings", (e) => {
+        setSettingsSection((e as CustomEvent).detail?.section === "ai" ? "ai" : undefined);
+        setShowSettings(true);
+      }],
       // Alt+J with no selection opens the docked AI side panel. The editor's
       // ai-assist handler decides bubble (selection) vs panel (no selection).
       // Reads the persisted flag live (this effect mounts once) so the panel
@@ -3014,6 +3020,7 @@ function AppContent() {
           <SettingsModal
             isOpen={showSettings}
             onClose={closeSettings}
+            initialSection={settingsSection}
           />
         </Suspense>
       )}

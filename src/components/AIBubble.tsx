@@ -220,7 +220,7 @@ export function AIBubble({ anchor, selectedText, config, onReplace, onInsert, on
                     {error.message}
                     {error.setup && (
                         <button
-                            onClick={() => window.dispatchEvent(new CustomEvent("paperling:open-settings"))}
+                            onClick={() => window.dispatchEvent(new CustomEvent("paperling:open-settings", { detail: { section: "ai" } }))}
                             className="block mt-1.5 underline text-[var(--text-primary)]"
                         >
                             {t("aiError.openSettings")}

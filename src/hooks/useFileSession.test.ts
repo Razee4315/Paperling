@@ -544,6 +544,31 @@ describe("useFileSession crash recovery (HOT-02/04)", () => {
     expect(result.current.filePath).toBe("N:/notes/one.md");
   });
 
+  it("keeps a tab on an offline drive for the next launches, but not a deleted file (BOOT-05)", async () => {
+    localStorage.setItem("paperling:session", JSON.stringify({ tabs: [{ path: "N:/notes/one.md", cursorLine: 7 }, { path: "C:/a.md" }, { path: "C:/gone.md" }], activeIndex: 1 }));
+    (invoke as Mock).mockImplementation((command: string, args?: { path?: string }) => {
+      if (command === "get_cli_file") return Promise.resolve(null);
+      if (args?.path?.startsWith("N:")) return Promise.reject("File not found");
+      if (command === "read_file") return files.has(args!.path!) ? Promise.resolve(files.get(args!.path!)) : Promise.reject("File not found");
+      return Promise.resolve({ modified: 30 });
+    });
+    const paths = () => getSession()?.tabs.map((tab) => tab.path);
+    const start = () => renderHook(() => useFileSession(options({ restoreOnMount: true })));
+    const first = start();
+    await waitFor(() => expect(first.result.current.booting).toBe(false));
+    await waitFor(() => expect(paths()).toEqual(["C:/a.md", "N:/notes/one.md"]));
+    expect(getSession()?.tabs[1]).toMatchObject({ cursorLine: 7, misses: 1 });
+    expect(getSession()?.activeIndex).toBe(0);
+    first.unmount();
+
+    // It is given up after five starts, so a drive that is gone for good stops asking.
+    localStorage.setItem("paperling:session", JSON.stringify({ tabs: [{ path: "C:/a.md" }, { path: "N:/notes/one.md", misses: 5 }], activeIndex: 0 }));
+    __resetBootForTests();
+    const last = start();
+    await waitFor(() => expect(last.result.current.booting).toBe(false));
+    await waitFor(() => expect(paths()).toEqual(["C:/a.md"]));
+  });
+
   it("honors discard of an already-published recovery tab during launch (HOT-08)", async () => {
     localStorage.setItem("paperling:session", JSON.stringify({ tabs: [{ path: "C:/a.md" }, { path: "C:/b.md" }], activeIndex: 0 }));
     seedBackup("alpha");

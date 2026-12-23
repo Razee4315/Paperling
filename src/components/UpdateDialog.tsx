@@ -8,7 +8,7 @@ import { getSkippedUpdateVersion, setSkippedUpdateVersion } from "../utils/persi
 import { attachFocusTrap } from "../utils/focusTrap";
 import { useI18n } from "../i18n";
 
-type Phase = "available" | "downloading" | "installed" | "error";
+type Phase = "available" | "preparing" | "downloading" | "installed" | "error";
 
 /** Where a copy that can't update itself gets the new version. UPD-04. */
 const DOWNLOAD_PAGE = "https://github.com/Razee4315/Paperling/releases/latest";
@@ -102,7 +102,7 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
     const [error, setError] = useState("");
     const dialogRef = useRef<HTMLDivElement>(null);
 
-    const busy = phase === "downloading" || phase === "installed";
+    const busy = phase === "preparing" || phase === "downloading" || phase === "installed";
 
     // Boilerplate-stripped release notes. Empty when the body is only the
     // generic install blurb (old releases) — the dialog then just shows the
@@ -188,6 +188,10 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
         let received = 0;
         let installing = false;
         try {
+            // Busy from the first click: with files still being saved, "Later" only
+            // hid the dialog and the update went ahead, and a second click
+            // started a second one. UPD-06.
+            setPhase("preparing");
             // Asked before the download, so the user can walk away after it, and
             // again after it: shortcuts still reach the editor meanwhile. UPD-05.
             if (!(await askAboutUnsaved())) return;
@@ -252,12 +256,14 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
                         <div className="mt-4">
                             <div className="h-1.5 w-full rounded-full bg-[var(--bg-hover)] overflow-hidden">
                                 <div
-                                    className={`h-full rounded-full bg-[var(--accent)] transition-[width] duration-200 ${progress < 0 ? "w-full animate-pulse" : ""}`}
-                                    style={progress >= 0 ? { width: `${Math.round(progress * 100)}%` } : undefined}
+                                    className={`h-full rounded-full bg-[var(--accent)] transition-[width] duration-200 ${progress < 0 || phase === "preparing" ? "w-full animate-pulse" : ""}`}
+                                    style={progress >= 0 && phase !== "preparing" ? { width: `${Math.round(progress * 100)}%` } : undefined}
                                 />
                             </div>
                             <p className="mt-2 text-[12px] text-[var(--text-muted)]">
-                                {phase === "installed"
+                                {phase === "preparing"
+                                    ? t("common.loading")
+                                    : phase === "installed"
                                     ? t("dialog.installedRestarting")
                                     : progress >= 0
                                         ? t("dialog.downloadingPercent", { percent: Math.round(progress * 100) })

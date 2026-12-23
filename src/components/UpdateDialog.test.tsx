@@ -42,6 +42,20 @@ describe("UpdateDialog and unsaved text (UPD-05)", () => {
         expect(relaunch).not.toHaveBeenCalled();
     });
 
+    it("can't be dismissed or started twice while files are still being saved (UPD-06)", async () => {
+        const update = makeUpdate();
+        let saved!: (ok: boolean) => void;
+        const readyToInstall = vi.fn().mockImplementationOnce(() => new Promise<boolean>((r) => { saved = r; })).mockResolvedValue(false);
+        render(<UpdateDialog initialUpdate={asUpdate(update)} readyToInstall={readyToInstall} />);
+        fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+        expect(screen.queryByRole("button", { name: "Later" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(screen.getByRole("dialog")).toBeInTheDocument();
+        saved(true);
+        await waitFor(() => expect(update.download).toHaveBeenCalledTimes(1));
+    });
+
     it("installs and restarts once everything is saved", async () => {
         const update = makeUpdate();
         render(<UpdateDialog initialUpdate={asUpdate(update)} readyToInstall={async () => true} />);
