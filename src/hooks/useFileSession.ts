@@ -1459,6 +1459,8 @@ export function useFileSession({
     const away = awayTabsRef.current;
     if (persistable.length === 0 && away.length === 0) {
       setSession(null);
+      // Or the next launch falls back to it and asks for a deleted note again.
+      setLastFile(null);
       return;
     }
     const sessionTabs: SessionTab[] = persistable.map((tab) => ({
@@ -1486,9 +1488,18 @@ export function useFileSession({
     if (booting) return;
     const late = lateTabsRef.current;
     lateTabsRef.current = [];
-    for (const saved of late) {
-      readTextFile<FileData>(saved.path, { recordHistory: false }).then((fileData) => {
-        if (findTabByPath(tabsRef.current, fileData.path)) return;
+    // One after another: each read of a dead share holds a backend thread for up
+    // to half a minute, and a dozen at once left none for opening or saving.
+    void (async () => {
+      for (const saved of late) {
+        let fileData: FileData;
+        try {
+          fileData = await readTextFile<FileData>(saved.path, { recordHistory: false });
+        } catch {
+          forgetIfDeleted(saved.path);
+          continue;
+        }
+        if (findTabByPath(tabsRef.current, fileData.path)) continue;
         const tab: TabState = {
           id: newTabId(),
           filePath: fileData.path,
@@ -1501,12 +1512,12 @@ export function useFileSession({
         };
         const first = tabsRef.current.length === 0;
         commitTabs([...tabsRef.current, tab]);
-        if (!first) return;
+        if (!first) continue;
         setActiveTab(tab.id);
         applyTabToLive(tab);
         if (getOpenInReader()) setMode("preview");
-      }, () => forgetIfDeleted(saved.path));
-    }
+      }
+    })();
   }, [applyTabToLive, booting, commitTabs, forgetIfDeleted, setActiveTab, setMode]);
   useEffect(() => {
     // The boot effect reads the saved session later in this same effect phase.

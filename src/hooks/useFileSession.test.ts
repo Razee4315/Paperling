@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 
 import { __resetBootForTests, useFileSession, type UseFileSessionOptions } from "./useFileSession";
-import { getSession, setReopenSession } from "../utils/persistence";
+import { getLastFile, getSession, setReopenSession } from "../utils/persistence";
 import { loadBufferBackups, saveBufferBackups } from "../utils/bufferBackup";
 import { saveTextFile } from "../utils/fileIO";
 import { fileHistory } from "../utils/fileHistory";
@@ -592,6 +592,27 @@ describe("useFileSession crash recovery (HOT-02/04)", () => {
     expect(result.current.fileName).toBe("a.md"); // comes back beside, not in front
     expect(getSession()?.tabs[1]).toEqual({ path: "N:/notes/one.md", cursorLine: 7 });
     expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it("reads tabs on a dead drive one at a time, and forgets a deleted note for good (BOOT-05)", async () => {
+    localStorage.setItem("paperling:session", JSON.stringify({ tabs: [1, 2, 3].map((n) => ({ path: `N:/${n}.md`, misses: 1 })), activeIndex: 0 }));
+    localStorage.setItem("paperling:lastFile", JSON.stringify("N:/1.md"));
+    let reading = 0;
+    let most = 0;
+    (invoke as Mock).mockImplementation(async (command: string) => {
+      if (command === "get_cli_file") return null;
+      if (command === "read_file") {
+        most = Math.max(most, ++reading);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        reading--;
+        throw "File not found";
+      }
+      return { modified: 30 }; // the folder answers, so the files were deleted
+    });
+    renderHook(() => useFileSession(options({ restoreOnMount: true })));
+    await waitFor(() => expect(getSession()).toBeNull());
+    expect(most).toBe(1);
+    expect(getLastFile()).toBeNull();
   });
 
   it("keeps recovered text nobody has seen when the app ends during a slow launch (HOT-09)", async () => {
