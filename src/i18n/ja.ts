@@ -58,6 +58,10 @@ const ja: Dict = {
         updateScoop: "Scoop でインストールした場合は、次を実行してください:",
         openDownloadPage: "ダウンロードページを開く",
         updateFailedNext: "Paperling はこれまでどおり使えます。もう一度試すか、新しいバージョンをご自分でダウンロードしてください。",
+        replaceNoteTitle: "ノートを置き換え",
+        replaceNoteBody: "「{name}」はすでに存在します。置き換えますか？",
+        createNoteTitle: "ノートを作成",
+        createNoteBody: "「{name}」はまだありません。作成しますか？",
     },
 
     tableToolbar: {
@@ -144,6 +148,7 @@ const ja: Dict = {
         tabsUnreachable: "{count} 件のノートを開き直せませんでした: {names}。移動または削除されたか、ドライブが接続されていない可能性があります。",
         exportBlocked: "{format} ファイルを書き込めませんでした。ほかのプログラムで開いている場合は閉じてからもう一度エクスポートするか、別の名前またはフォルダーを選んでください。",
         exportDiskFull: "{format} をエクスポートできませんでした。ディスクがいっぱいです。空き容量を増やしてからもう一度お試しください。",
+        fullscreenOn: "全画面表示です。終了するには {shortcut} を押してください",
     },
 
     explorer: {
@@ -182,6 +187,11 @@ const ja: Dict = {
         undoTrashDismiss: "閉じる",
         untrashed: "「{name}」を元に戻しました",
         nameTaken: "「{name}」という名前はここですでに使われています。別の名前をお試しください。",
+        refreshTitle: "更新",
+        noMatches: "「{query}」に一致するものはありません",
+        list: "ファイルとフォルダー",
+        moreActions: "{name} のその他の操作",
+        more: "その他",
     },
 
     toc: {
@@ -201,6 +211,8 @@ const ja: Dict = {
         refresh: "バックリンクを更新",
         close: "バックリンクを閉じる",
         empty: "ここへリンクしているノートはまだありません。",
+        list: "このファイルにリンクしているノート",
+        openAtLine: "{name} の {line} 行目を開く",
     },
 
     search: {
@@ -230,6 +242,8 @@ const ja: Dict = {
         searching: "検索中…",
         noMatches: "一致なし。",
         matchesIn: (p: Record<string, string | number>) => `${p.files} 件のファイルで ${p.matches} 件一致`,
+        replacedMatches: (p: Record<string, string | number>) => `${p.files} 件のファイルで ${p.matches} 件を置換しました`,
+        openInTabs: "（{count} 件はタブで開いています。エディターで編集済み、未保存）",
     },
 
     palette: {
@@ -272,6 +286,7 @@ const ja: Dict = {
         sectionHelp: "ヘルプ",
         sectionFolder: "このフォルダーのファイル",
         results: (p: Record<string, string | number>) => `${p.count} 件`,
+        currentTab: "{name}（現在）",
     },
 
     stats: {
@@ -369,6 +384,10 @@ const ja: Dict = {
         close: "閉じる",
         newTab: "新しいタブ",
         newTabTitle: "新しいタブ ({shortcut})",
+        moveLeft: "左へ移動",
+        moveRight: "右へ移動",
+        closeOthers: "他を閉じる",
+        closeRight: "右側を閉じる",
     },
 
     editMenu: {
@@ -403,6 +422,9 @@ const ja: Dict = {
         copyHtml: "HTML としてコピー",
         copyRichTitle: "書式を保ったまま Word、Gmail、Google ドキュメントに貼り付けます",
         exportHtml: "HTML として書き出す…",
+        wordDocument: "Word 文書",
+        footer: "{date} に Paperling からエクスポート",
+        copyUnavailable: "ここではコピーできません",
     },
 
     history: {
@@ -545,6 +567,10 @@ const ja: Dict = {
             pasteHtml: "Markdown に変換",
             pasteTable: "GFM 表に変換",
         },
+        click: "クリック",
+        pasteUrlKeys: "選択範囲にURLを貼り付け",
+        pasteHtmlKeys: "書式付きHTMLを貼り付け",
+        pasteTableKeys: "タブ区切りを貼り付け",
     },
 
     titleBar: {
@@ -565,6 +591,7 @@ const ja: Dict = {
         exitFullscreen: "フルスクリーン終了",
         exitFullscreenTitle: "フルスクリーン終了 ({shortcut})",
         close: "閉じる",
+        documentFilter: "Markdown・テキスト・HTML",
     },
 
     settingsMenu: {
@@ -743,6 +770,13 @@ const ja: Dict = {
         accentThemeDefault: "テーマの標準",
         aiShowKey: "API キーを表示",
         aiHideKey: "API キーを隠す",
+        accentBlue: "青",
+        accentViolet: "紫",
+        accentMagenta: "マゼンタ",
+        accentGreen: "緑",
+        accentAmber: "琥珀",
+        accentOrange: "オレンジ",
+        accentCyan: "シアン",
     },
 
     tour: {
@@ -848,6 +882,7 @@ const ja: Dict = {
         hoursAgo: "{n}時間前",
         daysAgo: "{n}日前",
         mobileHintFirst: "に保存されます。{name}をタップして最初のノートを書きましょう。",
+        mascotAlt: "Paperling のマスコット",
     },
 
     findBar: {
@@ -930,6 +965,12 @@ const ja: Dict = {
         linkPlaceholder: "https://example.com または note.md",
         linkInvalid: "ウェブ、メール、またはノートのリンクを入力してください。",
         applyLink: "リンクを適用",
+        readerUpdating: "プレビューを更新中です。少し待ってからもう一度お試しください。",
+        readerSpecial: "このブロックは特殊な Markdown を使っています。変更するには「編集」に切り替えてください。",
+        readerBlock: "閲覧中のテキストブロック",
+        changedClickAgain: "ノートが別の場所で変更されました。安全に続けるには、テキストをもう一度クリックしてください。",
+        changedClick: "ノートが別の場所で変更されました。続けるにはテキストをクリックしてください。",
+        selectForCode: "インラインコードにするテキストを選択してください。",
     },
 
     slashMenu: {
@@ -961,6 +1002,10 @@ const ja: Dict = {
         aiTextChanged: "AI の処理中に選択したテキストが変わったため、置き換えませんでした。挿入を使うか、もう一度実行してください。",
         saveBeforeImage: "画像を貼り付ける前にファイルを保存してください。",
         imageSaveFailed: "画像を保存できませんでした。もう一度お試しください。",
+        hintSortLines: "並べ替えるには2行以上を選択してください",
+        hintSelectText: "先にテキストを選択してください",
+        hintAddHeadings: "先に見出しを追加してください",
+        hintNothing: "ここで実行できることはありません",
     },
 
     mermaid: {
@@ -980,6 +1025,17 @@ const ja: Dict = {
         fullscreenDialogAria: "図の全画面表示",
         closeFullscreenAria: "全画面表示を閉じる",
         viewportAria: "図 — + または - で拡大縮小、0 でリセット",
+        renderFailed: "図を描画できませんでした",
+        rasterFailed: "図を画像に変換できませんでした",
+        canvasUnavailable: "Canvas を使用できません",
+        encodeFailed: "PNG を作成できませんでした",
+        copiedPng: "図を PNG としてコピーしました",
+        copyFailed: "コピーできませんでした",
+        copyFailedReason: "コピーできませんでした: {message}",
+        savedSvg: "図を SVG として保存しました",
+        saveFailed: "保存できませんでした",
+        saveFailedReason: "保存できませんでした: {message}",
+        svgImage: "SVG 画像",
     },
 
     // Why a file could not be opened or saved, and what to do next. ERR-01.
@@ -997,6 +1053,14 @@ const ja: Dict = {
         saveDiskFull: "「{name}」を保存できませんでした。ディスクがいっぱいです。空き容量を増やしてからもう一度保存してください。",
         saveTooLarge: "「{name}」は上限の 50 MB を超えているため保存されませんでした。小さなノートに分けてください。",
         saveFailed: "「{name}」を保存できませんでした: {message}",
+        writeBackUnavailable: "この端末では元のファイルに保存できませんでした。「名前を付けて保存」でコピーを保存してください。",
+        writeBackFailed: "元のファイルに保存できませんでした",
+        writeBackTimeout: "元のファイルへの保存がタイムアウトしました",
+        writeBackStartFailed: "元のファイルへの保存を開始できませんでした。",
+        downloadsTimeout: "ダウンロードへの保存がタイムアウトしました",
+        downloadsFailed: "保存できませんでした",
+        downloadsStartFailed: "ダウンロードへの保存を開始できませんでした。もう一度試すか、Paperling を再起動してください。",
+        downloadsBusy: "ダウンロードへの保存はすでに実行中です",
     },
 
     // Why an AI request failed, and what to do next. AI-16.
@@ -1018,6 +1082,63 @@ const ja: Dict = {
         dropped: "返信が終わる前に接続が切れました。もう一度お試しください。",
         empty: "AI から空の返信が届きました。もう一度試すか、設定 → AI で別のモデルを選んでください。",
         openSettings: "設定を開く",
+        insecureKey: "API キーを暗号化せずに外部サーバーへ送ることはできません。https:// のアドレスを使うか、キーが不要なサーバーなら API キーを消去してください。",
+    },
+
+    aiPanel: {
+        title: "AI アシスタント",
+        close: "AI パネルを閉じる",
+        resize: "AI パネルの幅を変更",
+        history: "チャット履歴",
+        previousChats: "過去のチャット",
+        newChat: "新しいチャット",
+        deleteChat: "チャットを削除",
+        deleteChatNamed: "チャットを削除: {title}",
+        remoteBlocked: "外部画像をブロックしました。設定で「リモート画像を読み込む」を有効にしてください",
+        editMessage: "メッセージ {number} を編集",
+        regenerate: "再生成",
+        regenerateReply: "返信を再生成",
+        copyReply: "返信 {number} をコピー",
+        thinking: "考え中…",
+        modeAsk: "質問",
+        modeAgent: "エージェント",
+        askHint: "質問する (読み取り専用)",
+        agentHint: "編集する (適用前に確認)",
+        untitled: "無題",
+        selection: "選択範囲",
+        connect: "AI プロバイダーを接続すると、ノートについてチャットできます。",
+        openSettings: "AI 設定を開く",
+        emptyAskTitle: "このノートについて質問",
+        emptyAgentTitle: "何を変更しますか？",
+        emptyAskBody: "要約、質問、提案など、何でもどうぞ。",
+        emptyAgentBody: "確認して承認できる編集案を提案します。",
+        docChangedDuring: "返信の生成中にドキュメントが変更されたため、変更は提案されませんでした。現在のドキュメントに対してもう一度送信してください。",
+        proposed: (p: Record<string, string | number>) => `**${p.count} 件の変更を提案しました。**エディターで確認して、承認または却下してください。`,
+        notApplied: (p: Record<string, string | number>) => `⚠️ ${p.count} 件の変更は適用できませんでした。テキストの位置が変わった可能性があります。もう一度お試しください。`,
+        noneMatched: "変更案を作りましたが、現在のドキュメントに一致するものがありませんでした (その後変更された可能性があります)。もう一度お試しください。",
+        noEdits: "ドキュメントの変更は提案されませんでした。返信に有効な編集ブロックがありません。依頼をより具体的にして再試行するか、下の返信全体を置き換え用ドキュメントとして確認してください。",
+        docChangedReview: "ドキュメントが変更されました。置き換えを確認する前にもう一度送信してください。",
+        reviewFull: "返信全体を置き換え用ドキュメントとして確認",
+        editing: "メッセージを編集中です。送信すると、このメッセージとそれ以降の返信が置き換わります。",
+        cancelEdit: "編集をキャンセル",
+        placeholderAsk: "このノートについて質問…",
+        placeholderAgent: "変更内容を入力…",
+        send: "送信",
+        sendTitle: "送信 (Enter)",
+        tapToSend: "➤ をタップして送信",
+        hintSend: "で送信",
+        hintNewline: "で改行",
+    },
+
+    encoding: {
+        notSaved: "保存していません: 「{name}」は {stored} 形式のため、{character} を保存できません",
+        refused: "{problem}。",
+        saveYourself: "{problem}。手動で保存すると UTF-8 に変換できます。",
+        question: "「{name}」は {stored} 形式のため、{character} を保存できません。\n\nファイルを UTF-8 に変換しますか？テキストはすべて保持されますが、{stored} を前提とするプログラムでは正しく読めない場合があります。\n\n「保存しない」を選ぶと、ディスク上のファイルはそのままです。テキストはエディターに残ります。",
+        title: "UTF-8 に変換しますか？",
+        convert: "UTF-8 に変換",
+        dontSave: "保存しない",
+        changedWhileAsking: "保存していません: 確認中に「{name}」がディスク上で変更されました。",
     },
 };
 

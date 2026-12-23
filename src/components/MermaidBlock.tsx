@@ -531,7 +531,7 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
             .catch((err: unknown) => {
                 removeRenderLeftovers(renderId);
                 if (cancelled) return;
-                const msg = err instanceof Error ? err.message : "Diagram failed to render";
+                const msg = err instanceof Error ? err.message : t("mermaid.renderFailed");
                 setError(msg);
             });
         return () => { cancelled = true; };

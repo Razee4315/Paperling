@@ -160,7 +160,7 @@ describe("optional Reader editing (#213)", () => {
         startReaderSession();
         fireEvent.doubleClick(await screen.findByText("Other", { exact: true }));
         expect(screen.queryByRole("textbox", { name: "Reader text block" })).toBeNull();
-        expect(screen.getByText(/specialized Markdown/)).toBeInTheDocument();
+        expect(screen.getByText(/special Markdown/)).toBeInTheDocument();
         fireEvent.doubleClick(screen.getByText("Plain text", { exact: true }));
         await screen.findByRole("textbox", { name: "Reader text block" });
         rerender(<MarkdownPreview content="Another note" fileName="b.md" fileSize={12} onEditClick={() => {}} onContentChange={onChange} docKey="b" />);

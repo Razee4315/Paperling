@@ -77,6 +77,10 @@ const en = {
         updateScoop: "Installed with Scoop? Run this instead:",
         openDownloadPage: "Open download page",
         updateFailedNext: "Paperling still works as before. Try again, or download the new version yourself.",
+        replaceNoteTitle: "Replace note",
+        replaceNoteBody: "\"{name}\" already exists. Replace it?",
+        createNoteTitle: "Create note",
+        createNoteBody: "\"{name}\" doesn't exist yet. Create it?",
     },
 
     // The floating toolbar over a markdown table.
@@ -166,6 +170,7 @@ const en = {
         tabsUnreachable: "Couldn't reopen {count} notes: {names}. They may have been moved or deleted, or their drive isn't connected.",
         exportBlocked: "Couldn't write the {format} file. If it's open in another program, close it there and export again, or pick another name or folder.",
         exportDiskFull: "Couldn't export {format}: the disk is full. Free up some space, then try again.",
+        fullscreenOn: "Fullscreen on — press {shortcut} to exit",
     },
 
     // The file panel (explorer) in the left sidebar.
@@ -205,6 +210,11 @@ const en = {
         undoTrashDismiss: "Dismiss",
         untrashed: "Restored \"{name}\"",
         nameTaken: "There's already something called \"{name}\" here. Try another name.",
+        refreshTitle: "Refresh",
+        noMatches: "Nothing here matches \"{query}\"",
+        list: "Files and folders",
+        moreActions: "More actions for {name}",
+        more: "More",
     },
 
     // The outline (table of contents) overlay.
@@ -225,6 +235,8 @@ const en = {
         refresh: "Refresh backlinks",
         close: "Close backlinks",
         empty: "No notes link here yet.",
+        list: "Notes linking to this file",
+        openAtLine: "Open {name} at line {line}",
     },
 
     // Cross-file search and replace.
@@ -255,6 +267,8 @@ const en = {
         searching: "Searching…",
         noMatches: "No matches.",
         matchesIn: (p: Record<string, string | number>) => `${p.matches} match${Number(p.matches) === 1 ? "" : "es"} in ${p.files} file${Number(p.files) === 1 ? "" : "s"}`,
+        replacedMatches: (p: Record<string, string | number>) => `Replaced ${p.matches} match${Number(p.matches) === 1 ? "" : "es"} in ${p.files} file${Number(p.files) === 1 ? "" : "s"}`,
+        openInTabs: " ({count} open in tabs: edited in the editor, unsaved)",
     },
 
     // The Ctrl+P palette.
@@ -298,6 +312,7 @@ const en = {
         sectionHelp: "Help",
         sectionFolder: "Files in this folder",
         results: (p: Record<string, string | number>) => `${p.count} ${Number(p.count) === 1 ? "result" : "results"}`,
+        currentTab: "{name} (current)",
     },
 
     // Document statistics dialog.
@@ -403,6 +418,10 @@ const en = {
         close: "Close",
         newTab: "New tab",
         newTabTitle: "New tab ({shortcut})",
+        moveLeft: "Move left",
+        moveRight: "Move right",
+        closeOthers: "Close others",
+        closeRight: "Close to the right",
     },
 
     // The Edit dropdown (Find / Find and Replace / Find in Files).
@@ -439,6 +458,9 @@ const en = {
         copyHtml: "Copy as HTML",
         copyRichTitle: "Paste into Word, Gmail or Google Docs with the formatting intact",
         exportHtml: "Export as HTML…",
+        wordDocument: "Word Document",
+        footer: "Exported from Paperling on {date}",
+        copyUnavailable: "Copying isn't available here",
     },
 
     // Earlier versions of the open file (HIST-01).
@@ -592,6 +614,10 @@ const en = {
             pasteHtml: "Converts to markdown",
             pasteTable: "Converts to GFM table",
         },
+        click: "Click",
+        pasteUrlKeys: "Paste URL on selection",
+        pasteHtmlKeys: "Paste rich HTML",
+        pasteTableKeys: "Paste tab-separated",
     },
 
     // Window chrome, the New/Open/Edit/Export row and the window buttons.
@@ -613,6 +639,7 @@ const en = {
         exitFullscreen: "Exit fullscreen",
         exitFullscreenTitle: "Exit fullscreen ({shortcut})",
         close: "Close",
+        documentFilter: "Markdown, text & HTML",
     },
 
     // The quick theme/font dropdown in the title bar (the full settings modal
@@ -800,6 +827,13 @@ const en = {
         accentThemeDefault: "Theme default",
         aiShowKey: "Show API key",
         aiHideKey: "Hide API key",
+        accentBlue: "Blue",
+        accentViolet: "Violet",
+        accentMagenta: "Magenta",
+        accentGreen: "Green",
+        accentAmber: "Amber",
+        accentOrange: "Orange",
+        accentCyan: "Cyan",
     },
 
     tour: {
@@ -905,6 +939,7 @@ const en = {
         hoursAgo: "{n}h ago",
         daysAgo: "{n}d ago",
         mobileHintFirst: ". Tap {name} to write your first one.",
+        mascotAlt: "Paperling mascot",
     },
 
     findBar: {
@@ -988,6 +1023,12 @@ const en = {
         linkPlaceholder: "https://example.com or note.md",
         linkInvalid: "Use a web, email, or note link.",
         applyLink: "Apply link",
+        readerUpdating: "The preview is updating. Try again in a moment.",
+        readerSpecial: "This block uses special Markdown. Switch to Edit to change it.",
+        readerBlock: "Reader text block",
+        changedClickAgain: "The note changed elsewhere. Click the text again to continue safely.",
+        changedClick: "The note changed elsewhere. Click the text to continue.",
+        selectForCode: "Select the text to format as inline code.",
     },
 
     // The menu that opens when you type "/" in the editor. Names shared with the
@@ -1022,6 +1063,10 @@ const en = {
         aiTextChanged: "The selected text changed while AI was working, so nothing was replaced. Use Insert, or run it again.",
         saveBeforeImage: "Please save your file first before pasting images.",
         imageSaveFailed: "Failed to save image. Please try again.",
+        hintSortLines: "Select two or more lines to sort",
+        hintSelectText: "Select some text first",
+        hintAddHeadings: "Add some headings first",
+        hintNothing: "Nothing to do here",
     },
 
     mermaid: {
@@ -1041,6 +1086,17 @@ const en = {
         fullscreenDialogAria: "Diagram fullscreen view",
         closeFullscreenAria: "Close fullscreen diagram",
         viewportAria: "Diagram — press + or - to zoom, 0 to reset",
+        renderFailed: "Diagram failed to render",
+        rasterFailed: "Could not rasterise the diagram",
+        canvasUnavailable: "Canvas unavailable",
+        encodeFailed: "Could not encode PNG",
+        copiedPng: "Diagram copied as PNG",
+        copyFailed: "Copy failed",
+        copyFailedReason: "Copy failed: {message}",
+        savedSvg: "Diagram saved as SVG",
+        saveFailed: "Save failed",
+        saveFailedReason: "Save failed: {message}",
+        svgImage: "SVG image",
     },
 
     // Why a file could not be opened or saved, and what to do next. ERR-01.
@@ -1058,6 +1114,14 @@ const en = {
         saveDiskFull: "Couldn't save \"{name}\": the disk is full. Free up some space, then save again.",
         saveTooLarge: "\"{name}\" is over the 50 MB limit, so it wasn't saved. Split it into smaller notes.",
         saveFailed: "Couldn't save \"{name}\": {message}",
+        writeBackUnavailable: "Could not save back to the original file on this device. Use Save As to save a copy.",
+        writeBackFailed: "Could not save back to the original file",
+        writeBackTimeout: "Saving back to the original file timed out",
+        writeBackStartFailed: "Could not start saving back to the original file.",
+        downloadsTimeout: "Saving to Downloads timed out",
+        downloadsFailed: "Save failed",
+        downloadsStartFailed: "Could not start saving to Downloads. Try again or restart Paperling.",
+        downloadsBusy: "A Downloads save is already in progress",
     },
 
     // Why an AI request failed, and what to do next. AI-16.
@@ -1079,6 +1143,65 @@ const en = {
         dropped: "The connection dropped before the reply was finished. Try again.",
         empty: "The AI sent back an empty reply. Try again, or pick another model in Settings → AI.",
         openSettings: "Open settings",
+        insecureKey: "Refusing to send your API key unencrypted to a remote host. Use an https:// endpoint, or clear the API key if this server does not need one.",
+    },
+
+    // The AI assistant side panel.
+    aiPanel: {
+        title: "AI Assistant",
+        close: "Close AI panel",
+        resize: "Resize AI panel",
+        history: "Chat history",
+        previousChats: "Previous chats",
+        newChat: "New chat",
+        deleteChat: "Delete chat",
+        deleteChatNamed: "Delete chat: {title}",
+        remoteBlocked: "Remote image blocked — enable \"Load remote images\" in Settings",
+        editMessage: "Edit message {number}",
+        regenerate: "Regenerate",
+        regenerateReply: "Regenerate reply",
+        copyReply: "Copy reply {number}",
+        thinking: "Thinking…",
+        modeAsk: "ask",
+        modeAgent: "agent",
+        askHint: "Ask questions (read-only)",
+        agentHint: "Make edits (review before applying)",
+        untitled: "Untitled",
+        selection: "selection",
+        connect: "Connect an AI provider to start chatting about your note.",
+        openSettings: "Open AI settings",
+        emptyAskTitle: "Ask about this note",
+        emptyAgentTitle: "What should I change?",
+        emptyAskBody: "Summaries, questions, suggestions, anything.",
+        emptyAgentBody: "I'll propose edits you can review and accept.",
+        docChangedDuring: "The document changed while the reply was generated. No changes were proposed; send again for the current document.",
+        proposed: (p: Record<string, string | number>) => `**Proposed ${p.count} change${Number(p.count) !== 1 ? "s" : ""}.** Review and Accept/Reject them in the editor.`,
+        notApplied: (p: Record<string, string | number>) => `⚠️ ${p.count} change${Number(p.count) !== 1 ? "s" : ""} couldn't be applied, the text may have shifted. Try again.`,
+        noneMatched: "I drafted changes but none matched the current document (it may have changed since). Please try again.",
+        noEdits: "No document changes were proposed. This reply contains no valid edit blocks. You can retry with a clearer request, or review the full reply as a replacement document below.",
+        docChangedReview: "The document changed. Send again before reviewing a replacement.",
+        reviewFull: "Review full reply as replacement document",
+        editing: "Editing message. Sending replaces it and later replies.",
+        cancelEdit: "Cancel edit",
+        placeholderAsk: "Ask about this note…",
+        placeholderAgent: "Describe the change…",
+        send: "Send",
+        sendTitle: "Send (Enter)",
+        tapToSend: "Tap ➤ to send",
+        hintSend: "to send",
+        hintNewline: "for newline",
+    },
+
+    // Saving a character the file's encoding cannot store. ENC-04.
+    encoding: {
+        notSaved: "Not saved: \"{name}\" is stored as {stored}, which can't hold {character}",
+        refused: "{problem}.",
+        saveYourself: "{problem}. Save it yourself to convert it to UTF-8.",
+        question: "\"{name}\" is stored as {stored}, which can't hold {character}.\n\nConvert the file to UTF-8? All your text is kept, but programs that expect {stored} may not read it correctly.\n\nDon't save leaves the file on disk as it is. Your text stays in the editor.",
+        title: "Convert to UTF-8?",
+        convert: "Convert to UTF-8",
+        dontSave: "Don't save",
+        changedWhileAsking: "Not saved: \"{name}\" changed on disk while Paperling was asking.",
     },
 };
 

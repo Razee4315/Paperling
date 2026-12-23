@@ -332,8 +332,8 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
             const files = undo.length;
             const openCount = undo.filter((u) => u.inBuffer).length;
             onNotify?.(
-                `Replaced ${totalReplaced} match${totalReplaced === 1 ? "" : "es"} in ${files} file${files === 1 ? "" : "s"}` +
-                    (openCount > 0 ? ` (${openCount} open in tabs: edited in the editor, unsaved)` : ""),
+                t("search.replacedMatches", { matches: totalReplaced, files }) +
+                    (openCount > 0 ? t("search.openInTabs", { count: openCount }) : ""),
                 "success",
             );
             setUndoEntries(undo.length > 0 ? undo : null);

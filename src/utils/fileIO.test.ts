@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { fileHistory } from "./fileHistory";
+import { needsTheUser } from "./fileErrors";
 import {
   encodingLabel,
   idleWriteToken,
@@ -161,9 +162,12 @@ describe("fileIO text an encoding can't hold (ENC-04)", () => {
     await readTextFile("C:/Conv/Auto.md");
 
     await expect(saveTextFile("C:/Conv/Auto.md", "中", { background: true })).rejects.toThrow(/Save it yourself/);
+    // Autosave must not promise to retry this, in any language (no text match).
+    const refusal = await saveTextFile("C:/Conv/Auto.md", "中", { background: true }).catch((e) => e);
+    expect(needsTheUser(refusal)).toBe(true);
 
     expect(ask).not.toHaveBeenCalled();
-    expect(saves()).toHaveLength(1);
+    expect(saves()).toHaveLength(2); // the two refused attempts, nothing written
   });
 
   it("does not count the open question as a write in flight (EXT-08)", async () => {

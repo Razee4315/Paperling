@@ -58,6 +58,10 @@ const fr: Dict = {
         updateScoop: "Installé avec Scoop ? Exécutez plutôt :",
         openDownloadPage: "Ouvrir la page de téléchargement",
         updateFailedNext: "Paperling fonctionne toujours comme avant. Réessayez ou téléchargez vous-même la nouvelle version.",
+        replaceNoteTitle: "Remplacer la note",
+        replaceNoteBody: "« {name} » existe déjà. Le remplacer ?",
+        createNoteTitle: "Créer la note",
+        createNoteBody: "« {name} » n’existe pas encore. La créer ?",
     },
 
     tableToolbar: {
@@ -147,6 +151,7 @@ const fr: Dict = {
         tabsUnreachable: "Impossible de rouvrir {count} notes : {names}. Elles ont peut-être été déplacées ou supprimées, ou leur disque n’est pas connecté.",
         exportBlocked: "Impossible d’écrire le fichier {format}. S’il est ouvert dans un autre programme, fermez-le puis exportez à nouveau, ou choisissez un autre nom ou dossier.",
         exportDiskFull: "Échec de l’export {format} : le disque est plein. Libérez de l’espace, puis réessayez.",
+        fullscreenOn: "Plein écran activé. Appuyez sur {shortcut} pour quitter",
     },
 
     explorer: {
@@ -185,6 +190,11 @@ const fr: Dict = {
         undoTrashDismiss: "Masquer",
         untrashed: "« {name} » restauré",
         nameTaken: "Il y a déjà un élément nommé « {name} » ici. Essayez un autre nom.",
+        refreshTitle: "Actualiser",
+        noMatches: "Rien ici ne correspond à « {query} »",
+        list: "Fichiers et dossiers",
+        moreActions: "Plus d’actions pour {name}",
+        more: "Plus",
     },
 
     toc: {
@@ -204,6 +214,8 @@ const fr: Dict = {
         refresh: "Actualiser les rétroliens",
         close: "Fermer les rétroliens",
         empty: "Aucune note ne pointe ici pour l’instant.",
+        list: "Notes qui pointent vers ce fichier",
+        openAtLine: "Ouvrir {name} à la ligne {line}",
     },
 
     search: {
@@ -239,6 +251,8 @@ const fr: Dict = {
         noMatches: "Aucune correspondance.",
         matchesIn: (p: Record<string, string | number>) =>
             `${p.matches} ${Number(p.matches) <= 1 ? "résultat" : "résultats"} dans ${p.files} ${Number(p.files) <= 1 ? "fichier" : "fichiers"}`,
+        replacedMatches: (p: Record<string, string | number>) => `${p.matches} ${Number(p.matches) === 1 ? "occurrence remplacée" : "occurrences remplacées"} dans ${p.files} ${Number(p.files) === 1 ? "fichier" : "fichiers"}`,
+        openInTabs: " ({count} ouverts dans des onglets : modifiés dans l’éditeur, non enregistrés)",
     },
 
     palette: {
@@ -281,6 +295,7 @@ const fr: Dict = {
         sectionHelp: "Aide",
         sectionFolder: "Fichiers de ce dossier",
         results: (p: Record<string, string | number>) => `${p.count} ${Number(p.count) === 1 ? "résultat" : "résultats"}`,
+        currentTab: "{name} (actuel)",
     },
 
     stats: {
@@ -381,6 +396,10 @@ const fr: Dict = {
         close: "Fermer",
         newTab: "Nouvel onglet",
         newTabTitle: "Nouvel onglet ({shortcut})",
+        moveLeft: "Déplacer vers la gauche",
+        moveRight: "Déplacer vers la droite",
+        closeOthers: "Fermer les autres",
+        closeRight: "Fermer à droite",
     },
 
     editMenu: {
@@ -415,6 +434,9 @@ const fr: Dict = {
         copyHtml: "Copier en HTML",
         copyRichTitle: "Collez dans Word, Gmail ou Google Docs en conservant la mise en forme",
         exportHtml: "Exporter en HTML…",
+        wordDocument: "Document Word",
+        footer: "Exporté depuis Paperling le {date}",
+        copyUnavailable: "La copie n’est pas disponible ici",
     },
 
     history: {
@@ -558,6 +580,10 @@ const fr: Dict = {
             pasteHtml: "Convertit en Markdown",
             pasteTable: "Convertit en tableau GFM",
         },
+        click: "Clic",
+        pasteUrlKeys: "Coller une URL sur la sélection",
+        pasteHtmlKeys: "Coller du HTML mis en forme",
+        pasteTableKeys: "Coller du texte tabulé",
     },
 
     titleBar: {
@@ -578,6 +604,7 @@ const fr: Dict = {
         exitFullscreen: "Quitter le plein écran",
         exitFullscreenTitle: "Quitter le plein écran ({shortcut})",
         close: "Fermer",
+        documentFilter: "Markdown, texte et HTML",
     },
 
     settingsMenu: {
@@ -756,6 +783,13 @@ const fr: Dict = {
         accentThemeDefault: "Celle du thème",
         aiShowKey: "Afficher la clé API",
         aiHideKey: "Masquer la clé API",
+        accentBlue: "Bleu",
+        accentViolet: "Violet",
+        accentMagenta: "Magenta",
+        accentGreen: "Vert",
+        accentAmber: "Ambre",
+        accentOrange: "Orange",
+        accentCyan: "Cyan",
     },
 
     tour: {
@@ -861,6 +895,7 @@ const fr: Dict = {
         hoursAgo: "il y a {n} h",
         daysAgo: "il y a {n} j",
         mobileHintFirst: ". Touchez {name} pour écrire la première.",
+        mascotAlt: "Mascotte Paperling",
     },
 
     findBar: {
@@ -943,6 +978,12 @@ const fr: Dict = {
         linkPlaceholder: "https://example.com ou note.md",
         linkInvalid: "Utilisez un lien web, e-mail ou vers une note.",
         applyLink: "Appliquer le lien",
+        readerUpdating: "L’aperçu est en cours de mise à jour. Réessayez dans un instant.",
+        readerSpecial: "Ce bloc utilise du Markdown particulier. Passez en Modifier pour le changer.",
+        readerBlock: "Bloc de texte en Lecture",
+        changedClickAgain: "La note a été modifiée ailleurs. Cliquez à nouveau sur le texte pour continuer sans risque.",
+        changedClick: "La note a été modifiée ailleurs. Cliquez sur le texte pour continuer.",
+        selectForCode: "Sélectionnez le texte à mettre en code en ligne.",
     },
 
     slashMenu: {
@@ -974,6 +1015,10 @@ const fr: Dict = {
         aiTextChanged: "Le texte sélectionné a changé entre-temps, rien n’a donc été remplacé. Utilisez Insérer ou relancez.",
         saveBeforeImage: "Enregistrez le fichier avant de coller des images.",
         imageSaveFailed: "Impossible d’enregistrer l’image. Réessayez.",
+        hintSortLines: "Sélectionnez au moins deux lignes à trier",
+        hintSelectText: "Sélectionnez d’abord du texte",
+        hintAddHeadings: "Ajoutez d’abord des titres",
+        hintNothing: "Rien à faire ici",
     },
 
     mermaid: {
@@ -993,6 +1038,17 @@ const fr: Dict = {
         fullscreenDialogAria: "Vue plein écran du diagramme",
         closeFullscreenAria: "Fermer le plein écran",
         viewportAria: "Diagramme — appuyez sur + ou - pour zoomer, 0 pour réinitialiser",
+        renderFailed: "Impossible d’afficher le diagramme",
+        rasterFailed: "Impossible de convertir le diagramme en image",
+        canvasUnavailable: "Canvas indisponible",
+        encodeFailed: "Impossible de générer le PNG",
+        copiedPng: "Diagramme copié en PNG",
+        copyFailed: "Échec de la copie",
+        copyFailedReason: "Échec de la copie : {message}",
+        savedSvg: "Diagramme enregistré en SVG",
+        saveFailed: "Échec de l’enregistrement",
+        saveFailedReason: "Échec de l’enregistrement : {message}",
+        svgImage: "Image SVG",
     },
 
     // Why a file could not be opened or saved, and what to do next. ERR-01.
@@ -1010,6 +1066,14 @@ const fr: Dict = {
         saveDiskFull: "Impossible d’enregistrer « {name} » : le disque est plein. Libérez de l’espace, puis enregistrez à nouveau.",
         saveTooLarge: "« {name} » dépasse la limite de 50 Mo et n’a pas été enregistré. Divisez-le en notes plus petites.",
         saveFailed: "Impossible d’enregistrer « {name} » : {message}",
+        writeBackUnavailable: "Impossible d’enregistrer dans le fichier d’origine sur cet appareil. Utilisez Enregistrer sous pour garder une copie.",
+        writeBackFailed: "Impossible d’enregistrer dans le fichier d’origine",
+        writeBackTimeout: "Délai dépassé lors de l’enregistrement dans le fichier d’origine",
+        writeBackStartFailed: "Impossible de lancer l’enregistrement dans le fichier d’origine.",
+        downloadsTimeout: "Délai dépassé lors de l’enregistrement dans Téléchargements",
+        downloadsFailed: "Échec de l’enregistrement",
+        downloadsStartFailed: "Impossible de lancer l’enregistrement dans Téléchargements. Réessayez ou redémarrez Paperling.",
+        downloadsBusy: "Un enregistrement dans Téléchargements est déjà en cours",
     },
 
     // Why an AI request failed, and what to do next. AI-16.
@@ -1031,6 +1095,63 @@ const fr: Dict = {
         dropped: "La connexion a été coupée avant la fin de la réponse. Réessayez.",
         empty: "L’IA a renvoyé une réponse vide. Réessayez ou choisissez un autre modèle dans Paramètres → IA.",
         openSettings: "Ouvrir les paramètres",
+        insecureKey: "Votre clé d’API ne sera pas envoyée sans chiffrement à un serveur distant. Utilisez une adresse https:// ou effacez la clé si ce serveur n’en a pas besoin.",
+    },
+
+    aiPanel: {
+        title: "Assistant IA",
+        close: "Fermer le panneau IA",
+        resize: "Redimensionner le panneau IA",
+        history: "Historique des discussions",
+        previousChats: "Discussions précédentes",
+        newChat: "Nouvelle discussion",
+        deleteChat: "Supprimer la discussion",
+        deleteChatNamed: "Supprimer la discussion : {title}",
+        remoteBlocked: "Image distante bloquée. Activez « Charger les images distantes » dans les paramètres",
+        editMessage: "Modifier le message {number}",
+        regenerate: "Régénérer",
+        regenerateReply: "Régénérer la réponse",
+        copyReply: "Copier la réponse {number}",
+        thinking: "Réflexion en cours…",
+        modeAsk: "demander",
+        modeAgent: "agent",
+        askHint: "Posez des questions (lecture seule)",
+        agentHint: "Faire des modifications (à vérifier avant application)",
+        untitled: "Sans titre",
+        selection: "sélection",
+        connect: "Connectez un fournisseur d’IA pour discuter de votre note.",
+        openSettings: "Ouvrir les paramètres IA",
+        emptyAskTitle: "Posez une question sur cette note",
+        emptyAgentTitle: "Que dois-je modifier ?",
+        emptyAskBody: "Résumés, questions, suggestions, tout ce que vous voulez.",
+        emptyAgentBody: "Je proposerai des modifications que vous pourrez vérifier et accepter.",
+        docChangedDuring: "Le document a changé pendant la génération de la réponse. Aucune modification n’a été proposée. Renvoyez le message pour le document actuel.",
+        proposed: (p: Record<string, string | number>) => `**${p.count} ${Number(p.count) === 1 ? "modification proposée" : "modifications proposées"}.** Vérifiez-les dans l’éditeur, puis acceptez-les ou refusez-les.`,
+        notApplied: (p: Record<string, string | number>) => `⚠️ ${p.count} ${Number(p.count) === 1 ? "modification n’a pas pu être appliquée" : "modifications n’ont pas pu être appliquées"}, le texte a peut-être bougé. Réessayez.`,
+        noneMatched: "J’ai préparé des modifications, mais aucune ne correspond au document actuel (il a peut-être changé depuis). Veuillez réessayer.",
+        noEdits: "Aucune modification du document n’a été proposée. La réponse ne contient aucun bloc de modification valide. Reformulez votre demande, ou examinez ci-dessous la réponse complète comme document de remplacement.",
+        docChangedReview: "Le document a changé. Renvoyez le message avant d’examiner un remplacement.",
+        reviewFull: "Examiner la réponse complète comme document de remplacement",
+        editing: "Modification du message. L’envoi le remplace, ainsi que les réponses suivantes.",
+        cancelEdit: "Annuler la modification",
+        placeholderAsk: "Posez une question sur cette note…",
+        placeholderAgent: "Décrivez la modification…",
+        send: "Envoyer",
+        sendTitle: "Envoyer (Entrée)",
+        tapToSend: "Touchez ➤ pour envoyer",
+        hintSend: "pour envoyer",
+        hintNewline: "pour un retour à la ligne",
+    },
+
+    encoding: {
+        notSaved: "Non enregistré : « {name} » est en {stored}, qui ne peut pas contenir {character}",
+        refused: "{problem}.",
+        saveYourself: "{problem}. Enregistrez vous-même pour le convertir en UTF-8.",
+        question: "« {name} » est en {stored}, qui ne peut pas contenir {character}.\n\nConvertir le fichier en UTF-8 ? Tout votre texte est conservé, mais les programmes qui attendent du {stored} pourraient mal le lire.\n\n« Ne pas enregistrer » laisse le fichier tel quel sur le disque. Votre texte reste dans l’éditeur.",
+        title: "Convertir en UTF-8 ?",
+        convert: "Convertir en UTF-8",
+        dontSave: "Ne pas enregistrer",
+        changedWhileAsking: "Non enregistré : « {name} » a changé sur le disque pendant que Paperling posait la question.",
     },
 };
 

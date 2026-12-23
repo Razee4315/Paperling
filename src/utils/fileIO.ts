@@ -5,6 +5,8 @@ import { pathKey } from "./tabsModel";
 import { fileHistory } from "./fileHistory";
 import { IS_MOBILE } from "./platform";
 import { isAndroidCachePath, syncToSource, syncToSourceAvailable } from "./nativePicker";
+import { t } from "../i18n";
+import { ReadyMadeError } from "./fileErrors";
 
 /**
  * Text-file I/O for documents, layered on the Rust read_file / save_file
@@ -239,11 +241,8 @@ async function performWrite(
     if (!skipExternalSync && (IS_MOBILE || syncToSourceAvailable()) && isAndroidCachePath(args.path)) {
         const synced = await syncToSource(args.path, args.content);
         if (!synced.ok) {
-            throw new Error(
-                synced.error && synced.error !== "not-available"
-                    ? synced.error
-                    : "Could not save back to the original file on this device. Use Save As to save a copy.",
-            );
+            if (!synced.error || synced.error === "not-available") throw new ReadyMadeError(t("fileError.writeBackUnavailable"));
+            throw synced.readyMade ? new ReadyMadeError(synced.error) : new Error(synced.error);
         }
     }
     const mtime = await invoke<number>("save_file", args);
@@ -287,20 +286,19 @@ async function convertToUtf8(path: string, content: string, refusal: RegExpExecA
     const name = path.replace(/\\/g, "/").split("/").pop() || path;
     const stored = ENCODING_NAMES[refusal[1] as FileEncoding] ?? refusal[1];
     const character = `"${String.fromCodePoint(parseInt(refusal[2], 16))}" (U+${refusal[2]})`;
-    const problem = `Not saved: "${name}" is stored as ${stored}, which can't hold ${character}`;
-    if (background) throw new Error(`${problem}. Save it yourself to convert it to UTF-8.`);
+    const problem = t("encoding.notSaved", { name, stored, character });
+    if (background) throw new ReadyMadeError(t("encoding.saveYourself", { problem }), true);
 
     const seenMtime = await diskMtime(path);
-    const convert = await ask(
-        `"${name}" is stored as ${stored}, which can't hold ${character}.\n\n` +
-            "Convert the file to UTF-8? All your text is kept, but programs that expect " +
-            `${stored} may not read it correctly.\n\n` +
-            "Don't save leaves the file on disk as it is. Your text stays in the editor.",
-        { title: "Convert to UTF-8?", kind: "warning", okLabel: "Convert to UTF-8", cancelLabel: "Don't save" },
-    );
-    if (!convert) throw new Error(`${problem}.`);
+    const convert = await ask(t("encoding.question", { name, stored, character }), {
+        title: t("encoding.title"),
+        kind: "warning",
+        okLabel: t("encoding.convert"),
+        cancelLabel: t("encoding.dontSave"),
+    });
+    if (!convert) throw new ReadyMadeError(t("encoding.refused", { problem }), true);
     if ((await diskMtime(path)) !== seenMtime) {
-        throw new Error(`Not saved: "${name}" changed on disk while Paperling was asking.`);
+        throw new ReadyMadeError(t("encoding.changedWhileAsking", { name }), true);
     }
     const mtime = await writeDocument({ path, content, encoding: "utf-8" }, { openDocument });
     rememberEncoding(pathKey(path), "utf-8");

@@ -1,7 +1,7 @@
 import { streamChat } from "./aiChat";
 import type { AIConfig } from "./aiConfig";
 import { t } from "../i18n";
-export { isValidEndpoint, endpointLeaksKey, INSECURE_KEY_MESSAGE, type AIConfig } from "./aiConfig";
+export { isValidEndpoint, endpointLeaksKey, type AIConfig } from "./aiConfig";
 
 export type AIAction = "rewrite" | "shorten" | "expand" | "continue" | "translate" | "explain";
 

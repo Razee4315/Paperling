@@ -22,7 +22,7 @@ import {
 } from "../utils/chatSessions";
 import { PanelResizeHandle } from "./PanelResizeHandle";
 import { AISetupError } from "../utils/aiErrors";
-import { t } from "../i18n";
+import { t, useI18n } from "../i18n";
 import { IS_MOBILE } from "../utils/platform";
 import mascotWizard from "../assets/mascot/mascot-wizard.png";
 
@@ -67,6 +67,7 @@ const AI_REMOTE_IMAGE_RE = /^(?:https?:)?\/\//i;
 const AI_SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/i;
 
 function AiMarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>) {
+    useI18n();
     const [allowed, setAllowed] = useState(getRemoteImages);
     useEffect(() => {
         const onToggle = () => setAllowed(getRemoteImages());
@@ -78,7 +79,7 @@ function AiMarkdownImage({ src, alt }: React.ImgHTMLAttributes<HTMLImageElement>
         if (!allowed) {
             return (
                 <span className="inline-flex items-center px-2 py-1 text-xs border border-[var(--border-subtle)] rounded-lg text-[var(--text-muted)]">
-                    Remote image blocked — enable "Load remote images" in Settings
+                    {t("aiPanel.remoteBlocked")}
                 </span>
             );
         }
@@ -134,14 +135,16 @@ const ChatMessageRow = memo(function ChatMessageRow({
     onRegenerate: (text: string, idx: number) => void;
     onCopy: (idx: number, content: string) => void;
 }) {
+    // Re-render on a language switch: the row is memoised.
+    useI18n();
     return (
         <div className={m.role === "user" ? "flex justify-end" : "flex justify-start"}>
             {m.role === "user" ? (
                 <div className="max-w-[85%] px-3 py-2 rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-text)] text-sm whitespace-pre-wrap break-words">
                     {m.content}
                     <div className="flex gap-2 mt-1 text-xs">
-                        <button disabled={busy} onClick={() => onEdit(i)} aria-label={`Edit message ${i + 1}`} className="underline disabled:opacity-40">Edit</button>
-                        {canRegenerate && <button disabled={busy} onClick={() => onRegenerate(m.content, i)} aria-label="Regenerate reply" className="underline disabled:opacity-40">Regenerate</button>}
+                        <button disabled={busy} onClick={() => onEdit(i)} aria-label={t("aiPanel.editMessage", { number: i + 1 })} className="underline disabled:opacity-40">{t("editMenu.label")}</button>
+                        {canRegenerate && <button disabled={busy} onClick={() => onRegenerate(m.content, i)} aria-label={t("aiPanel.regenerateReply")} className="underline disabled:opacity-40">{t("aiPanel.regenerate")}</button>}
                     </div>
                 </div>
             ) : (
@@ -156,11 +159,11 @@ const ChatMessageRow = memo(function ChatMessageRow({
                                     <button
                                         type="button"
                                         onClick={() => onCopy(i, m.content)}
-                                        aria-label={`Copy reply ${i + 1}`}
+                                        aria-label={t("aiPanel.copyReply", { number: i + 1 })}
                                         className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                                     >
                                         <span className="material-symbols-outlined text-[13px]">{copied ? "check" : "content_copy"}</span>
-                                        <span>{copied ? "Copied" : "Copy"}</span>
+                                        <span>{copied ? t("common.copied") : t("common.copy")}</span>
                                     </button>
                                 </div>
                             )}
@@ -168,7 +171,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
                     ) : (
                         <span className="inline-flex gap-1 text-[var(--text-muted)]">
                             <span className="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
-                            Thinking…
+                            {t("aiPanel.thinking")}
                         </span>
                     )}
                 </div>
@@ -178,6 +181,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
 });
 
 function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, aiConfig, onProposeEdit, onDiscardEdit, docKey, width, onWidthChange, maxWidth }: AIPanelProps) {
+    useI18n();
     // Stored chats (#111). Closing the panel unmounts it, so message state used
     // to die with it. Read the saved history once, then resume the most recent
     // chat, which makes close/reopen and app restarts non-destructive.
@@ -401,7 +405,7 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
             // that briefly streamed into the bubble with a clean summary).
             if (mode === "agent") {
                 if (readNote() !== currentNote || contextRef.current.docKey !== docKey) {
-                    setError("The document changed while the reply was generated. No changes were proposed; send again for the current document.");
+                    setError(t("aiPanel.docChangedDuring"));
                     return;
                 }
                 const res = parseEdits(full, currentNote);
@@ -409,9 +413,9 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                     let summary: string;
                     if (res.applied > 0) {
                         onProposeEdit?.(res.proposedDoc);
-                        summary = `${res.explanation ? res.explanation + "\n\n" : ""}**Proposed ${res.applied} change${res.applied !== 1 ? "s" : ""}.** Review and Accept/Reject them in the editor.${res.failed ? `\n\n⚠️ ${res.failed} change${res.failed !== 1 ? "s" : ""} couldn't be applied, the text may have shifted. Try again.` : ""}`;
+                        summary = `${res.explanation ? res.explanation + "\n\n" : ""}${t("aiPanel.proposed", { count: res.applied })}${res.failed ? `\n\n${t("aiPanel.notApplied", { count: res.failed })}` : ""}`;
                     } else {
-                        summary = "I drafted changes but none matched the current document (it may have changed since). Please try again.";
+                        summary = t("aiPanel.noneMatched");
                     }
                     setMessages((prev) => {
                         const copy = prev.slice();
@@ -420,7 +424,7 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                     });
                 }
                 else {
-                    setError("No document changes were proposed. This reply contains no valid edit blocks. You can retry with a clearer request, or review the full reply as a replacement document below.");
+                    setError(t("aiPanel.noEdits"));
                     if (full.trim()) setReplyReview({ text: full, note: currentNote, docKey });
                 }
             }
@@ -610,7 +614,7 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
     return (
         <aside
             role="complementary"
-            aria-label="AI assistant"
+            aria-label={t("titleBar.aiAssistant")}
             data-panel="right"
             // Width is a persisted user setting dragged from the left edge (#111).
             // max-w keeps it on screen if the window is narrower than the stored px.
@@ -626,14 +630,14 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                     max={AI_PANEL_WIDTH_MAX}
                     onResize={onWidthChange}
                     onCommit={setAIPanelWidth}
-                    label="Resize AI panel"
+                    label={t("aiPanel.resize")}
                 />
             )}
 
             {/* Header */}
             <div className="h-10 shrink-0 px-3 flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-titlebar)]">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)] no-select tracking-tight">
-                    <span>AI Assistant</span>
+                    <span>{t("aiPanel.title")}</span>
                 </div>
                 <div className="flex items-center gap-1">
                     {/* Chat history (#111): past chats stay reachable instead of
@@ -641,8 +645,8 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                     <div ref={historyRef} className="relative">
                         <button
                             onClick={() => setHistoryOpen((v) => !v)}
-                            title="Chat history"
-                            aria-label="Chat history"
+                            title={t("aiPanel.history")}
+                            aria-label={t("aiPanel.history")}
                             aria-haspopup="menu"
                             aria-expanded={historyOpen}
                             disabled={sessions.length === 0}
@@ -653,7 +657,7 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                         {historyOpen && sessions.length > 0 && (
                             <div
                                 role="menu"
-                                aria-label="Previous chats"
+                                aria-label={t("aiPanel.previousChats")}
                                 className="absolute right-0 top-8 w-64 max-h-80 overflow-y-auto z-20 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-[var(--radius-md)] shadow-2xl py-1 animate-fade-in"
                             >
                                 {sessions.map((s) => (
@@ -671,8 +675,8 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                                         </button>
                                         <button
                                             onClick={() => deleteSession(s.id)}
-                                            title="Delete chat"
-                                            aria-label={`Delete chat: ${s.title}`}
+                                            title={t("aiPanel.deleteChat")}
+                                            aria-label={t("aiPanel.deleteChatNamed", { title: s.title })}
                                             className={`shrink-0 w-6 h-6 rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger)]/10 flex items-center justify-center focus:opacity-100 transition-opacity ${
                                                 // A hover-only delete is unreachable on
                                                 // touch — keep it permanently visible there.
@@ -687,11 +691,11 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                         )}
                     </div>
                     {messages.length > 0 && (
-                        <button onClick={newChat} title="New chat" aria-label="New chat" className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors">
+                        <button onClick={newChat} title={t("aiPanel.newChat")} aria-label={t("aiPanel.newChat")} className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors">
                             <span className="material-symbols-outlined text-[18px]">add_comment</span>
                         </button>
                     )}
-                    <button onClick={onClose} title="Close" aria-label="Close AI panel" className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors">
+                    <button onClick={onClose} title={t("common.close")} aria-label={t("aiPanel.close")} className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors">
                         <span className="material-symbols-outlined text-[18px]">close</span>
                     </button>
                 </div>
@@ -700,19 +704,19 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
             {/* Context indicator + Ask/Agent mode toggle */}
             <div className="px-3 py-1.5 shrink-0 border-b border-[var(--border-subtle)] flex items-center gap-1.5">
                 <span className="material-symbols-outlined text-[13px] text-[var(--text-muted)]">description</span>
-                <span className="truncate text-[11px] text-[var(--text-muted)] min-w-0">{fileName || "Untitled"}</span>
+                <span className="truncate text-[11px] text-[var(--text-muted)] min-w-0">{fileName || t("aiPanel.untitled")}</span>
                 {selectionText.trim() && (
-                    <span className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[var(--accent)] text-[11px] shrink-0">selection</span>
+                    <span className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[var(--accent)] text-[11px] shrink-0">{t("aiPanel.selection")}</span>
                 )}
                 <div className="ml-auto flex items-center gap-0.5 bg-[var(--bg-input)] rounded-[var(--radius-sm)] p-0.5 border border-[var(--border-subtle)] shrink-0">
                     {(["ask", "agent"] as const).map((md) => (
                         <button
                             key={md}
                             onClick={() => setMode(md)}
-                            title={md === "ask" ? "Ask questions (read-only)" : "Make edits (review before applying)"}
+                            title={md === "ask" ? t("aiPanel.askHint") : t("aiPanel.agentHint")}
                             className={`px-2 py-0.5 text-[11px] rounded-[var(--radius-sm)] capitalize transition-colors ${mode === md ? "bg-[var(--accent)] text-[var(--accent-text)]" : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}
                         >
-                            {md}
+                            {md === "ask" ? t("aiPanel.modeAsk") : t("aiPanel.modeAgent")}
                         </button>
                     ))}
                 </div>
@@ -730,12 +734,12 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                 {!configured ? (
                     <div className="flex flex-col items-center justify-center h-full text-center gap-3 text-sm text-[var(--text-secondary)]">
                         <span className="material-symbols-outlined text-[32px] opacity-40">key</span>
-                        <p>Connect an AI provider to start chatting about your note.</p>
+                        <p>{t("aiPanel.connect")}</p>
                         <button
                             onClick={() => window.dispatchEvent(new CustomEvent("paperling:open-settings"))}
                             className="px-3 py-1.5 text-sm rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90"
                         >
-                            Open AI settings
+                            {t("aiPanel.openSettings")}
                         </button>
                     </div>
                 ) : messages.length === 0 ? (
@@ -748,12 +752,12 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                             className="w-24 h-24 object-contain select-none mb-1"
                         />
                         <p className="text-sm font-medium text-[var(--text-primary)]">
-                            {mode === "agent" ? "What should I change?" : "Ask about this note"}
+                            {mode === "agent" ? t("aiPanel.emptyAgentTitle") : t("aiPanel.emptyAskTitle")}
                         </p>
                         <p className="text-xs text-[var(--text-muted)] leading-relaxed">
                             {mode === "agent"
-                                ? "I'll propose edits you can review and accept."
-                                : "Summaries, questions, suggestions, anything."}
+                                ? t("aiPanel.emptyAgentBody")
+                                : t("aiPanel.emptyAskBody")}
                         </p>
                     </div>
                 ) : (
@@ -786,19 +790,19 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                 )}
                 {replyReview && <button className="text-xs underline text-[var(--text-primary)]" onClick={() => {
                     if (readNote() !== replyReview.note || contextRef.current.docKey !== replyReview.docKey) {
-                        setError("The document changed. Send again before reviewing a replacement.");
+                        setError(t("aiPanel.docChangedReview"));
                         setReplyReview(null);
                         return;
                     }
                     onProposeEdit?.(replyReview.text);
                     setReplyReview(null);
-                }}>Review full reply as replacement document</button>}
+                }}>{t("aiPanel.reviewFull")}</button>}
             </div>
 
             {/* Input */}
             {configured && (
                 <div className="shrink-0 p-3 pt-2">
-                    {editingIndex != null && <div className="text-xs mb-2 text-[var(--text-secondary)]">Editing message. Sending replaces it and later replies. <button onClick={cancelEdit} className="underline">Cancel edit</button></div>}
+                    {editingIndex != null && <div className="text-xs mb-2 text-[var(--text-secondary)]">{t("aiPanel.editing")} <button onClick={cancelEdit} className="underline">{t("aiPanel.cancelEdit")}</button></div>}
                     <div className="ai-composer flex items-end gap-2 bg-[var(--bg-input)] border border-[var(--border)] rounded-[var(--radius-lg)] px-3 py-2 shadow-sm transition-all duration-150">
                         {/* Uncontrolled on purpose: a controlled textarea has React
                             re-assign value/defaultValue on renders, which WebKitGTK
@@ -811,25 +815,25 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
                             onChange={(e) => { inputDraftRef.current = e.target.value; setInput(e.target.value); }}
                             onKeyDown={onKeyDown}
                             rows={1}
-                            placeholder={mode === "agent" ? "Describe the change…" : "Ask about this note…"}
+                            placeholder={mode === "agent" ? t("aiPanel.placeholderAgent") : t("aiPanel.placeholderAsk")}
                             className="flex-1 block w-full bg-transparent text-sm leading-relaxed text-[var(--text-primary)] outline-none focus:outline-none focus-visible:outline-none resize-none placeholder:text-[var(--text-muted)] py-0.5"
                         />
                         {busy ? (
-                            <button onClick={stop} title="Stop" aria-label="Stop generating" className="shrink-0 w-8 h-8 rounded-[var(--radius-md)] bg-[var(--bg-hover)] text-[var(--text-primary)] flex items-center justify-center hover:bg-[var(--border)] transition-colors">
+                            <button onClick={stop} title={t("aiBubble.stop")} aria-label={t("aiBubble.stop")} className="shrink-0 w-8 h-8 rounded-[var(--radius-md)] bg-[var(--bg-hover)] text-[var(--text-primary)] flex items-center justify-center hover:bg-[var(--border)] transition-colors">
                                 <span className="material-symbols-outlined text-[18px]">stop</span>
                             </button>
                         ) : (
-                            <button onClick={() => void send()} disabled={!input.trim()} title="Send (Enter)" aria-label="Send" className="shrink-0 w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-text)] flex items-center justify-center enabled:hover:opacity-90 enabled:active:scale-95 transition-all disabled:opacity-30 disabled:cursor-not-allowed">
+                            <button onClick={() => void send()} disabled={!input.trim()} title={t("aiPanel.sendTitle")} aria-label={t("aiPanel.send")} className="shrink-0 w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-text)] flex items-center justify-center enabled:hover:opacity-90 enabled:active:scale-95 transition-all disabled:opacity-30 disabled:cursor-not-allowed">
                                 <span className="material-symbols-outlined text-[18px]">arrow_upward</span>
                             </button>
                         )}
                     </div>
                     <p className="px-1 pt-1.5 text-[10px] text-[var(--text-muted)] no-select">
                         {IS_MOBILE ? (
-                            "Tap ➤ to send"
+                            t("aiPanel.tapToSend")
                         ) : (
                             <>
-                                <kbd className="font-sans">Enter</kbd> to send · <kbd className="font-sans">Shift+Enter</kbd> for newline
+                                <kbd className="font-sans">Enter</kbd> {t("aiPanel.hintSend")} · <kbd className="font-sans">Shift+Enter</kbd> {t("aiPanel.hintNewline")}
                             </>
                         )}
                     </p>

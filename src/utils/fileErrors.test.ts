@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeExportError, describeFileError, fileErrorKind, needsTheUser } from "./fileErrors";
+import { describeExportError, describeFileError, fileErrorKind, needsTheUser, ReadyMadeError } from "./fileErrors";
 
 describe("fileErrorKind (ERR-01)", () => {
     it("reads the operating system's number, which differs per system", () => {
@@ -34,9 +34,15 @@ describe("describeFileError (ERR-01)", () => {
     });
 
     it("leaves sentences alone that were already written for people", () => {
-        const message = "Not saved: \"a.md\" is stored as Windows-1252, which can't hold \"x\"";
-        expect(describeFileError(new Error(message), "a.md", "save")).toBe(message);
-        expect(needsTheUser(new Error(message))).toBe(true);
+        // Any language: the class marks it, not the words.
+        const message = "Nicht gespeichert: \"a.md\" ist als Windows-1252 gespeichert";
+        expect(describeFileError(new ReadyMadeError(message, true), "a.md", "save")).toBe(message);
+        expect(needsTheUser(new ReadyMadeError(message, true))).toBe(true);
+        // A copy back that failed is shown as it is, and may still be retried.
+        expect(describeFileError(new ReadyMadeError(message), "a.md", "save")).toBe(message);
+        expect(needsTheUser(new ReadyMadeError(message))).toBe(false);
+        const native = "Could not save back to the original file";
+        expect(describeFileError(native, "a.md", "save")).toBe(native);
         expect(needsTheUser("Failed to write file: the file is read-only")).toBe(true);
         expect(needsTheUser("Failed to write file: busy")).toBe(false);
     });

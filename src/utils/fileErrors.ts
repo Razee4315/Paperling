@@ -52,24 +52,30 @@ export function fileErrorKind(message: string, windows = onWindows()): FileError
     return (code && (windows ? WINDOWS_CODES : UNIX_CODES)[Number(code[1])]) || "unknown";
 }
 
-/** Already written for people (the encoding question, Android's copy back):
- *  shown as it is. ENC-04 / ANDR-02. */
-const READY_MADE = /^(Not saved: |Could not save back )/;
+/** A refusal already written for people, in the UI's language: shown as it is.
+ *  The class says so, not the wording, which differs per language. ENC-04. */
+export class ReadyMadeError extends Error {
+    constructor(message: string, readonly needsUser = false) {
+        super(message);
+    }
+}
+
+/** Android's own sentence about its copy back, which arrives from native code as
+ *  plain text (scripts/patch-android-open-with.mjs). ANDR-02. */
+const NATIVE_COPY_BACK = /^Could not save back /;
 
 /** Only the user can settle these, so trying again by itself is pointless, and
  *  "Paperling keeps trying" under "it is read-only" was a false promise. The next
  *  edit tries once more anyway. */
-export const needsTheUser = (error: unknown): boolean => {
-    const message = errMessage(error);
-    return /^Not saved: /.test(message) || ["readOnly", "tooLarge"].includes(fileErrorKind(message));
-};
+export const needsTheUser = (error: unknown): boolean =>
+    (error instanceof ReadyMadeError && error.needsUser) || ["readOnly", "tooLarge"].includes(fileErrorKind(errMessage(error)));
 
 const baseName = (path: string): string => path.replace(/\\/g, "/").split("/").pop() || path;
 
 /** The sentence for a file that would not open or save. `path` may be a bare name. */
 export function describeFileError(error: unknown, path: string, action: "open" | "save"): string {
     const message = errMessage(error);
-    if (READY_MADE.test(message)) return message;
+    if (error instanceof ReadyMadeError || NATIVE_COPY_BACK.test(message)) return message;
     const name = baseName(path);
     const kind = fileErrorKind(message);
     if (action === "open") {

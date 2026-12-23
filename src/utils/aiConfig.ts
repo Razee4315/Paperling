@@ -23,5 +23,3 @@ export function endpointLeaksKey(endpoint: string, apiKey: string | undefined | 
         return url.protocol === "http:" && !isLoopbackHost(url.hostname);
     } catch { return false; }
 }
-
-export const INSECURE_KEY_MESSAGE = "Refusing to send your API key unencrypted to a remote host. Use an https:// endpoint, or clear the API key if this server does not need one.";

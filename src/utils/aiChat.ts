@@ -4,7 +4,7 @@
  * with `stream: true` so the panel can render tokens as they arrive.
  */
 
-import { isValidEndpoint, endpointLeaksKey, INSECURE_KEY_MESSAGE, type AIConfig } from "./aiConfig";
+import { isValidEndpoint, endpointLeaksKey, type AIConfig } from "./aiConfig";
 import { aiStatusError, aiTransportError, AISetupError } from "./aiErrors";
 import { t } from "../i18n";
 import { aiFetch } from "./aiTransport";
@@ -63,7 +63,7 @@ export async function streamChat(
 ): Promise<string> {
     if (!cfg.endpoint) throw new AISetupError(t("aiError.notSetUp"));
     if (!isValidEndpoint(cfg.endpoint)) throw new AISetupError(t("aiError.badAddress"));
-    if (endpointLeaksKey(cfg.endpoint, cfg.apiKey)) throw new AISetupError(INSECURE_KEY_MESSAGE);
+    if (endpointLeaksKey(cfg.endpoint, cfg.apiKey)) throw new AISetupError(t("aiError.insecureKey"));
     if (!cfg.model) throw new AISetupError(t("aiError.noModel"));
 
     let status = 0;

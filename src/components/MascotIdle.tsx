@@ -1,6 +1,7 @@
 import { useState } from "react";
 import blinkOpen from "../assets/mascot/mascot-blink-open.png";
 import blinkClosed from "../assets/mascot/mascot-blink-closed.png";
+import { useI18n } from "../i18n";
 
 interface MascotIdleProps {
     className?: string;
@@ -15,12 +16,13 @@ interface MascotIdleProps {
  * that is pixel-stable, so that's all that remains.
  */
 export function MascotIdle({ className }: MascotIdleProps) {
+    const { t } = useI18n();
     const [hovered, setHovered] = useState(false);
 
     return (
         <img
             src={hovered ? blinkClosed : blinkOpen}
-            alt="Paperling mascot"
+            alt={t("welcome.mascotAlt")}
             draggable={false}
             onMouseEnter={() => setHovered(true)}
             onMouseLeave={() => setHovered(false)}

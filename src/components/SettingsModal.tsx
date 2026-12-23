@@ -716,13 +716,15 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                             >
                                                 {t("settings.accentThemeDefault")}
                                             </button>
-                                            {ACCENT_CHOICES.filter((a) => a.id !== "default").map((a) => (
+                                            {ACCENT_CHOICES.filter((a) => a.id !== "default").map((a) => {
+                                                const name = t(`settings.accent${a.id.charAt(0).toUpperCase()}${a.id.slice(1)}` as TKey);
+                                                return (
                                                 <button
                                                     key={a.id}
                                                     onClick={() => setAccent(a.id)}
                                                     aria-pressed={accent === a.id}
-                                                    title={a.name}
-                                                    aria-label={t("settings.accentColorAria", { name: a.name })}
+                                                    title={name}
+                                                    aria-label={t("settings.accentColorAria", { name })}
                                                     className={`w-8 h-8 rounded-full transition-all ${
                                                         accent === a.id
                                                             ? "ring-2 ring-[var(--text-primary)] ring-offset-2 ring-offset-[var(--bg-primary)]"
@@ -730,7 +732,8 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                                     }`}
                                                     style={{ backgroundColor: a.color ?? undefined }}
                                                 />
-                                            ))}
+                                                );
+                                            })}
                                         </div>
                                     </section>
                                 )}

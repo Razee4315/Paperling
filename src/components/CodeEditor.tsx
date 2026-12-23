@@ -71,7 +71,7 @@ import { linkAt, type EditorLink } from "../utils/editorLinks";
 import { locateText } from "../utils/revealText";
 import { highlightCaretLine } from "../utils/caretLineHighlight";
 import { loadEmojiNames, matchEmojiPrefix, rankEmoji } from "../utils/emoji";
-import { EDITOR_COMMAND_EVENT, TEXT_COMMAND_HINTS, textCommandSpec, type FoldCommandId, type TextCommandId } from "../utils/textCommands";
+import { EDITOR_COMMAND_EVENT, textCommandHint, textCommandSpec, type FoldCommandId, type TextCommandId } from "../utils/textCommands";
 import type { HandoffOptions, Scroller } from "../utils/scrollSync";
 
 interface CodeEditorProps {
@@ -1359,7 +1359,7 @@ function CodeEditorImpl({
             if (reviewingRef.current) return;
             const spec = textCommandSpec(view.state, id, new Date());
             if (spec) view.dispatch(spec);
-            else onNoticeRef.current?.(TEXT_COMMAND_HINTS[id] ?? "Nothing to do here");
+            else onNoticeRef.current?.(textCommandHint(id));
             view.focus();
         };
         window.addEventListener(EDITOR_COMMAND_EVENT, onCommand);

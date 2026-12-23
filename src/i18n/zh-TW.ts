@@ -73,6 +73,10 @@ const zhTW: Dict = {
         updateScoop: "如果是透過 Scoop 安裝的，請改為執行：",
         openDownloadPage: "開啟下載頁面",
         updateFailedNext: "Paperling 仍可照常使用。請重試，或自行下載新版本。",
+        replaceNoteTitle: "取代筆記",
+        replaceNoteBody: "「{name}」已存在。要取代嗎？",
+        createNoteTitle: "新增筆記",
+        createNoteBody: "「{name}」尚不存在。要建立嗎？",
     },
 
     tableToolbar: {
@@ -159,6 +163,7 @@ const zhTW: Dict = {
         tabsUnreachable: "無法重新開啟 {count} 篇筆記：{names}。它們可能已被移動或刪除，或者所在的磁碟機未連接。",
         exportBlocked: "無法寫入 {format} 檔案。如果它正在其他程式中開啟，請先關閉再重新匯出，或換一個名稱或資料夾。",
         exportDiskFull: "無法匯出 {format}：磁碟已滿。請騰出一些空間後重試。",
+        fullscreenOn: "已進入全螢幕，按 {shortcut} 離開",
     },
 
     explorer: {
@@ -197,6 +202,11 @@ const zhTW: Dict = {
         undoTrashDismiss: "關閉提示",
         untrashed: "已還原「{name}」",
         nameTaken: "這裡已經有名為「{name}」的項目。請換一個名稱。",
+        refreshTitle: "重新整理",
+        noMatches: "這裡沒有符合「{query}」的內容",
+        list: "檔案和資料夾",
+        moreActions: "{name} 的更多操作",
+        more: "更多",
     },
 
     toc: {
@@ -216,6 +226,8 @@ const zhTW: Dict = {
         refresh: "重新整理反向連結",
         close: "關閉反向連結",
         empty: "尚無筆記連結到這裡。",
+        list: "連結到此檔案的筆記",
+        openAtLine: "開啟 {name} 的第 {line} 行",
     },
 
     search: {
@@ -245,6 +257,8 @@ const zhTW: Dict = {
         searching: "搜尋中…",
         noMatches: "沒有相符項目。",
         matchesIn: (p: Record<string, string | number>) => `${p.files} 個檔案中有 ${p.matches} 處相符`,
+        replacedMatches: (p: Record<string, string | number>) => `已在 ${p.files} 個檔案中取代 ${p.matches} 處`,
+        openInTabs: "（{count} 個已在分頁中開啟：已在編輯器中修改，尚未儲存）",
     },
 
     palette: {
@@ -287,6 +301,7 @@ const zhTW: Dict = {
         sectionHelp: "說明",
         sectionFolder: "此資料夾中的檔案",
         results: (p: Record<string, string | number>) => `${p.count} 個結果`,
+        currentTab: "{name}（目前）",
     },
 
     stats: {
@@ -384,6 +399,10 @@ const zhTW: Dict = {
         close: "關閉",
         newTab: "新增分頁",
         newTabTitle: "新增分頁（{shortcut}）",
+        moveLeft: "左移",
+        moveRight: "右移",
+        closeOthers: "關閉其他",
+        closeRight: "關閉右側",
     },
 
     editMenu: {
@@ -418,6 +437,9 @@ const zhTW: Dict = {
         copyHtml: "複製為 HTML",
         copyRichTitle: "貼上到 Word、Gmail 或 Google 文件時保留格式",
         exportHtml: "匯出為 HTML…",
+        wordDocument: "Word 文件",
+        footer: "{date} 由 Paperling 匯出",
+        copyUnavailable: "此處無法複製",
     },
 
     // 檔案的舊版本（HIST-01）。
@@ -564,6 +586,10 @@ const zhTW: Dict = {
             pasteHtml: "轉換為 Markdown",
             pasteTable: "轉換為 GFM 表格",
         },
+        click: "點一下",
+        pasteUrlKeys: "在選取範圍貼上網址",
+        pasteHtmlKeys: "貼上格式化 HTML",
+        pasteTableKeys: "貼上定位字元分隔內容",
     },
 
     titleBar: {
@@ -584,6 +610,7 @@ const zhTW: Dict = {
         exitFullscreen: "離開全螢幕",
         exitFullscreenTitle: "離開全螢幕（{shortcut}）",
         close: "關閉",
+        documentFilter: "Markdown、文字和 HTML",
     },
 
     settingsMenu: {
@@ -763,6 +790,13 @@ const zhTW: Dict = {
         accentThemeDefault: "跟隨主題",
         aiShowKey: "顯示 API 金鑰",
         aiHideKey: "隱藏 API 金鑰",
+        accentBlue: "藍色",
+        accentViolet: "紫色",
+        accentMagenta: "洋紅色",
+        accentGreen: "綠色",
+        accentAmber: "琥珀色",
+        accentOrange: "橘色",
+        accentCyan: "青色",
     },
 
     tour: {
@@ -868,6 +902,7 @@ const zhTW: Dict = {
         hoursAgo: "{n} 小時前",
         daysAgo: "{n} 天前",
         mobileHintFirst: "上。點按「{name}」寫下第一篇。",
+        mascotAlt: "Paperling 吉祥物",
     },
 
     findBar: {
@@ -950,6 +985,12 @@ const zhTW: Dict = {
         linkPlaceholder: "https://example.com 或 note.md",
         linkInvalid: "請使用網頁、郵件或筆記連結。",
         applyLink: "套用連結",
+        readerUpdating: "預覽正在更新，請稍後再試。",
+        readerSpecial: "此區塊使用了特殊的 Markdown。請切換到「編輯」進行修改。",
+        readerBlock: "閱讀檢視文字區塊",
+        changedClickAgain: "筆記已在別處被修改。請再次點選文字以安全地繼續。",
+        changedClick: "筆記已在別處被修改。點選文字以繼續。",
+        selectForCode: "請選取要設為行內程式碼的文字。",
     },
 
     slashMenu: {
@@ -981,6 +1022,10 @@ const zhTW: Dict = {
         aiTextChanged: "AI 處理期間所選文字有變動，因此沒有取代任何內容。請使用插入，或重新執行。",
         saveBeforeImage: "請先儲存檔案，再貼上圖片。",
         imageSaveFailed: "圖片儲存失敗，請再試一次。",
+        hintSortLines: "請選取兩行或更多行進行排序",
+        hintSelectText: "請先選取文字",
+        hintAddHeadings: "請先新增一些標題",
+        hintNothing: "這裡沒有可執行的動作",
     },
 
     mermaid: {
@@ -1000,6 +1045,17 @@ const zhTW: Dict = {
         fullscreenDialogAria: "圖表全螢幕檢視",
         closeFullscreenAria: "關閉全螢幕圖表",
         viewportAria: "圖表 — 按 + 或 - 縮放，按 0 重設",
+        renderFailed: "圖表算繪失敗",
+        rasterFailed: "無法將圖表轉換為圖片",
+        canvasUnavailable: "無法使用 Canvas",
+        encodeFailed: "無法產生 PNG",
+        copiedPng: "圖表已複製為 PNG",
+        copyFailed: "複製失敗",
+        copyFailedReason: "複製失敗：{message}",
+        savedSvg: "圖表已儲存為 SVG",
+        saveFailed: "儲存失敗",
+        saveFailedReason: "儲存失敗：{message}",
+        svgImage: "SVG 圖片",
     },
 
     // Why a file could not be opened or saved, and what to do next. ERR-01.
@@ -1017,6 +1073,14 @@ const zhTW: Dict = {
         saveDiskFull: "無法儲存「{name}」：磁碟已滿。請騰出一些空間後再儲存。",
         saveTooLarge: "「{name}」超過 50 MB 上限，未能儲存。請將它拆分成較小的筆記。",
         saveFailed: "無法儲存「{name}」：{message}",
+        writeBackUnavailable: "無法在此裝置上存回原始檔案。請使用「另存新檔」儲存副本。",
+        writeBackFailed: "無法存回原始檔案",
+        writeBackTimeout: "存回原始檔案逾時",
+        writeBackStartFailed: "無法開始存回原始檔案。",
+        downloadsTimeout: "儲存到「下載」逾時",
+        downloadsFailed: "儲存失敗",
+        downloadsStartFailed: "無法開始儲存到「下載」。請重試或重新啟動 Paperling。",
+        downloadsBusy: "正在儲存到「下載」",
     },
 
     // Why an AI request failed, and what to do next. AI-16.
@@ -1038,6 +1102,63 @@ const zhTW: Dict = {
         dropped: "回覆完成前連線中斷了。請重試。",
         empty: "AI 傳回了空白回覆。請重試，或在設定 → AI 中選擇其他模型。",
         openSettings: "開啟設定",
+        insecureKey: "不會以未加密方式將你的 API 金鑰傳送到遠端伺服器。請使用 https:// 位址，或在此伺服器不需要金鑰時清除 API 金鑰。",
+    },
+
+    aiPanel: {
+        title: "AI 助手",
+        close: "關閉 AI 面板",
+        resize: "調整 AI 面板大小",
+        history: "聊天記錄",
+        previousChats: "先前的聊天",
+        newChat: "新聊天",
+        deleteChat: "刪除聊天",
+        deleteChatNamed: "刪除聊天：{title}",
+        remoteBlocked: "已封鎖遠端圖片。請在設定中啟用「載入遠端圖片」",
+        editMessage: "編輯訊息 {number}",
+        regenerate: "重新產生",
+        regenerateReply: "重新產生回覆",
+        copyReply: "複製回覆 {number}",
+        thinking: "思考中…",
+        modeAsk: "提問",
+        modeAgent: "代理",
+        askHint: "提問（唯讀）",
+        agentHint: "修改內容（套用前先審閱）",
+        untitled: "未命名",
+        selection: "選取範圍",
+        connect: "連接 AI 供應商，即可就你的筆記開始對話。",
+        openSettings: "開啟 AI 設定",
+        emptyAskTitle: "詢問這篇筆記",
+        emptyAgentTitle: "要我改什麼？",
+        emptyAskBody: "摘要、提問、建議，什麼都行。",
+        emptyAgentBody: "我會提出修改建議，供你審閱和接受。",
+        docChangedDuring: "產生回覆時文件已有變動，因此沒有提出任何修改。請針對目前文件重新傳送。",
+        proposed: (p: Record<string, string | number>) => `**已提出 ${p.count} 處修改。**請在編輯器中審閱並接受或拒絕。`,
+        notApplied: (p: Record<string, string | number>) => `⚠️ 有 ${p.count} 處修改無法套用，文字位置可能已變動。請再試一次。`,
+        noneMatched: "我擬好了修改，但沒有任何一處符合目前的文件（文件可能已有變動）。請再試一次。",
+        noEdits: "沒有提出任何文件修改。此回覆不包含有效的編輯區塊。你可以換個更明確的要求再試一次，或在下方將完整回覆當作取代文件來審閱。",
+        docChangedReview: "文件已有變動。請重新傳送後再審閱取代內容。",
+        reviewFull: "將完整回覆當作取代文件審閱",
+        editing: "正在編輯訊息。傳送後將取代它及之後的回覆。",
+        cancelEdit: "取消編輯",
+        placeholderAsk: "詢問這篇筆記…",
+        placeholderAgent: "描述要做的修改…",
+        send: "傳送",
+        sendTitle: "傳送 (Enter)",
+        tapToSend: "點按 ➤ 傳送",
+        hintSend: "傳送",
+        hintNewline: "換行",
+    },
+
+    encoding: {
+        notSaved: "未儲存：「{name}」使用 {stored} 編碼，無法容納 {character}",
+        refused: "{problem}。",
+        saveYourself: "{problem}。請手動儲存以將其轉換為 UTF-8。",
+        question: "「{name}」使用 {stored} 編碼，無法容納 {character}。\n\n要將檔案轉換為 UTF-8 嗎？你的文字會全部保留，但需要 {stored} 的程式可能無法正確讀取。\n\n選擇「不儲存」會讓磁碟上的檔案維持原狀。你的文字仍留在編輯器中。",
+        title: "轉換為 UTF-8？",
+        convert: "轉換為 UTF-8",
+        dontSave: "不儲存",
+        changedWhileAsking: "未儲存：在 Paperling 詢問期間，「{name}」在磁碟上有變動。",
     },
 };
 

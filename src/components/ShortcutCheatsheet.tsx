@@ -30,7 +30,7 @@ interface ShortcutGroup {
 // handler actually listens for. Built dynamically so rebinds and disabled
 // shortcuts reflect immediately. Labels read the same `shortcuts` entries as
 // Settings → Shortcuts; see en.ts/zh-CN.ts for the wording.
-function buildGroups(directionChordEnabled: boolean): ShortcutGroup[] {
+function buildGroups(directionChordEnabled: boolean, t: (key: TKey) => string): ShortcutGroup[] {
     const zoomKeys = [formatShortcut("zoomIn"), formatShortcut("zoomOut")].filter(Boolean).join(" / ");
     const raw: ShortcutGroup[] = [
     {
@@ -101,7 +101,7 @@ function buildGroups(directionChordEnabled: boolean): ShortcutGroup[] {
             { keys: "Tab", descKey: "shortcuts.desc.indent" },
             { keys: "Shift+Tab", descKey: "shortcuts.desc.outdent" },
             { keys: "Enter", descKey: "shortcuts.desc.listContinue" },
-            { keys: withMod("Click"), descKey: "shortcuts.desc.followLink" },
+            { keys: withMod(t("shortcuts.click")), descKey: "shortcuts.desc.followLink" },
             { keys: formatShortcut("find"), descKey: "shortcuts.item.find" },
             { keys: formatShortcut("replace"), descKey: "shortcuts.item.replace" },
             { keys: formatShortcut("gotoLine"), descKey: "shortcuts.desc.gotoLineLong" },
@@ -133,9 +133,9 @@ function buildGroups(directionChordEnabled: boolean): ShortcutGroup[] {
         titleKey: "shortcuts.group.slash",
         items: [
             { keys: "/", descKey: "shortcuts.desc.slashMenu" },
-            { keys: "Paste URL on selection", descKey: "shortcuts.desc.pasteUrl" },
-            { keys: "Paste rich HTML", descKey: "shortcuts.desc.pasteHtml" },
-            { keys: "Paste tab-separated", descKey: "shortcuts.desc.pasteTable" },
+            { keys: t("shortcuts.pasteUrlKeys"), descKey: "shortcuts.desc.pasteUrl" },
+            { keys: t("shortcuts.pasteHtmlKeys"), descKey: "shortcuts.desc.pasteHtml" },
+            { keys: t("shortcuts.pasteTableKeys"), descKey: "shortcuts.desc.pasteTable" },
         ],
     },
     ];
@@ -199,7 +199,7 @@ export function ShortcutCheatsheet({ isOpen, onClose }: ShortcutCheatsheetProps)
 
     if (!isOpen) return null;
 
-    const groups = buildGroups(directionChordEnabled);
+    const groups = buildGroups(directionChordEnabled, t);
     const q = filter.trim().toLowerCase();
     const filtered = q
         ? groups

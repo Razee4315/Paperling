@@ -397,7 +397,7 @@ function FileExplorerImpl({
 
     const directoryName = currentViewDir
         ? currentViewDir.replace(/\\/g, "/").split("/").pop()
-        : "Files";
+        : t("mobileNav.files");
 
     return (
         <aside
@@ -412,7 +412,7 @@ function FileExplorerImpl({
             }`}
         >
             {/* Header */}
-            {onOpenFolder && !IS_MOBILE && <button onClick={onOpenFolder} className="px-4 py-2 text-left text-sm hover:bg-[var(--bg-hover)]">Open folder…</button>}
+            {onOpenFolder && !IS_MOBILE && <button onClick={onOpenFolder} className="px-4 py-2 text-left text-sm hover:bg-[var(--bg-hover)]">{t("moreMenu.openFolder")}</button>}
             <div className="h-10 shrink-0 px-4 flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-titlebar)]">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)] no-select">
                     <button
@@ -453,7 +453,7 @@ function FileExplorerImpl({
                     <button
                         onClick={() => currentViewDir && void refreshViewAndExpanded(currentViewDir)}
                         aria-label={t("explorer.refresh")}
-                        title="Refresh"
+                        title={t("explorer.refreshTitle")}
                         className="btn-press flex items-center justify-center w-7 h-7 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                     >
                         <span className="material-symbols-outlined text-[18px]">
@@ -527,7 +527,7 @@ function FileExplorerImpl({
                 )}
                 {isLoading ? (
                     <div className="flex items-center justify-center h-32 text-[var(--text-secondary)] text-sm">
-                        Loading...
+                        {t("common.loading")}
                     </div>
                 ) : error ? (
                     <div className="flex flex-col items-center justify-center gap-3 py-10 text-sm" role="alert">
@@ -540,9 +540,9 @@ function FileExplorerImpl({
                         <span>{t("explorer.empty")}</span>
                     </div>
                 ) : visibleFiles.length === 0 ? (
-                    <div className="py-8 text-center text-sm text-[var(--text-secondary)]">Nothing here matches "{filter.trim()}"</div>
+                    <div className="py-8 text-center text-sm text-[var(--text-secondary)]">{t("explorer.noMatches", { query: filter.trim() })}</div>
                 ) : (
-                    <ul className="py-2" role="listbox" aria-label="Files and folders">
+                    <ul className="py-2" role="listbox" aria-label={t("explorer.list")}>
                         {(() => {
                             const renderEntries = (entries: FileEntry[], depth: number): React.ReactNode =>
                                 entries.map((file, index) => {
@@ -617,8 +617,8 @@ function FileExplorerImpl({
                                                     <span className="truncate">{file.name}</span>
                                                 </button>
                                                 <button
-                                                    aria-label={`More actions for ${file.name}`}
-                                                    title="More"
+                                                    aria-label={t("explorer.moreActions", { name: file.name })}
+                                                    title={t("explorer.more")}
                                                     onClick={(e) => {
                                                         const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
                                                         setMenu({ entry: file, x: r.left, y: r.bottom });

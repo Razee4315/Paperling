@@ -58,6 +58,10 @@ const ko: Dict = {
         updateScoop: "Scoop으로 설치했다면 다음을 실행하세요:",
         openDownloadPage: "다운로드 페이지 열기",
         updateFailedNext: "Paperling은 이전처럼 계속 사용할 수 있습니다. 다시 시도하거나 새 버전을 직접 다운로드하세요.",
+        replaceNoteTitle: "노트 바꾸기",
+        replaceNoteBody: "\"{name}\"이(가) 이미 있습니다. 바꿀까요?",
+        createNoteTitle: "노트 만들기",
+        createNoteBody: "\"{name}\"은(는) 아직 없습니다. 만들까요?",
     },
 
     tableToolbar: {
@@ -144,6 +148,7 @@ const ko: Dict = {
         tabsUnreachable: "노트 {count}개를 다시 열 수 없습니다: {names}. 이동되거나 삭제되었거나 드라이브가 연결되지 않았을 수 있습니다.",
         exportBlocked: "{format} 파일을 쓸 수 없습니다. 다른 프로그램에서 열려 있다면 닫은 뒤 다시 내보내거나, 다른 이름이나 폴더를 선택하세요.",
         exportDiskFull: "{format}(으)로 내보낼 수 없습니다. 디스크가 가득 찼습니다. 공간을 확보한 뒤 다시 시도하세요.",
+        fullscreenOn: "전체 화면입니다. 나가려면 {shortcut}을(를) 누르세요",
     },
 
     explorer: {
@@ -182,6 +187,11 @@ const ko: Dict = {
         undoTrashDismiss: "닫기",
         untrashed: "\"{name}\" 복원됨",
         nameTaken: "여기에 \"{name}\" 이름의 항목이 이미 있습니다. 다른 이름을 사용해 보세요.",
+        refreshTitle: "새로 고침",
+        noMatches: "\"{query}\"에 맞는 항목이 없습니다",
+        list: "파일 및 폴더",
+        moreActions: "{name}의 추가 작업",
+        more: "더보기",
     },
 
     toc: {
@@ -201,6 +211,8 @@ const ko: Dict = {
         refresh: "백링크 새로 고침",
         close: "백링크 닫기",
         empty: "여기를 연결한 노트가 아직 없습니다.",
+        list: "이 파일에 링크한 노트",
+        openAtLine: "{name}의 {line}번째 줄 열기",
     },
 
     search: {
@@ -230,6 +242,8 @@ const ko: Dict = {
         searching: "검색 중…",
         noMatches: "일치 항목 없음.",
         matchesIn: (p: Record<string, string | number>) => `${p.files}개 파일에서 ${p.matches}개 일치`,
+        replacedMatches: (p: Record<string, string | number>) => `${p.files}개 파일에서 ${p.matches}개를 바꾸었습니다`,
+        openInTabs: " ({count}개는 탭에 열려 있음: 편집기에서 수정됨, 저장 안 됨)",
     },
 
     palette: {
@@ -272,6 +286,7 @@ const ko: Dict = {
         sectionHelp: "도움말",
         sectionFolder: "이 폴더의 파일",
         results: (p: Record<string, string | number>) => `결과 ${p.count}개`,
+        currentTab: "{name} (현재)",
     },
 
     stats: {
@@ -369,6 +384,10 @@ const ko: Dict = {
         close: "닫기",
         newTab: "새 탭",
         newTabTitle: "새 탭 ({shortcut})",
+        moveLeft: "왼쪽으로 이동",
+        moveRight: "오른쪽으로 이동",
+        closeOthers: "다른 탭 닫기",
+        closeRight: "오른쪽 탭 닫기",
     },
 
     editMenu: {
@@ -403,6 +422,9 @@ const ko: Dict = {
         copyHtml: "HTML로 복사",
         copyRichTitle: "서식을 유지한 채 Word, Gmail, Google 문서에 붙여넣습니다",
         exportHtml: "HTML로 내보내기…",
+        wordDocument: "Word 문서",
+        footer: "{date}에 Paperling에서 내보냄",
+        copyUnavailable: "여기서는 복사할 수 없습니다",
     },
 
     history: {
@@ -545,6 +567,10 @@ const ko: Dict = {
             pasteHtml: "Markdown으로 변환",
             pasteTable: "GFM 표로 변환",
         },
+        click: "클릭",
+        pasteUrlKeys: "선택 영역에 URL 붙여넣기",
+        pasteHtmlKeys: "서식 있는 HTML 붙여넣기",
+        pasteTableKeys: "탭 구분 텍스트 붙여넣기",
     },
 
     titleBar: {
@@ -565,6 +591,7 @@ const ko: Dict = {
         exitFullscreen: "전체 화면 종료",
         exitFullscreenTitle: "전체 화면 종료 ({shortcut})",
         close: "닫기",
+        documentFilter: "Markdown, 텍스트, HTML",
     },
 
     settingsMenu: {
@@ -743,6 +770,13 @@ const ko: Dict = {
         accentThemeDefault: "테마 기본값",
         aiShowKey: "API 키 표시",
         aiHideKey: "API 키 숨기기",
+        accentBlue: "파랑",
+        accentViolet: "보라",
+        accentMagenta: "마젠타",
+        accentGreen: "초록",
+        accentAmber: "호박색",
+        accentOrange: "주황",
+        accentCyan: "청록",
     },
 
     tour: {
@@ -848,6 +882,7 @@ const ko: Dict = {
         hoursAgo: "{n}시간 전",
         daysAgo: "{n}일 전",
         mobileHintFirst: " 저장됩니다. {name}를 눌러 첫 노트를 써 보세요.",
+        mascotAlt: "Paperling 마스코트",
     },
 
     findBar: {
@@ -930,6 +965,12 @@ const ko: Dict = {
         linkPlaceholder: "https://example.com 또는 note.md",
         linkInvalid: "웹, 이메일 또는 노트 링크를 입력하세요.",
         applyLink: "링크 적용",
+        readerUpdating: "미리보기를 업데이트하는 중입니다. 잠시 후 다시 시도하세요.",
+        readerSpecial: "이 블록은 특수 Markdown을 사용합니다. 바꾸려면 편집으로 전환하세요.",
+        readerBlock: "읽기 화면의 텍스트 블록",
+        changedClickAgain: "노트가 다른 곳에서 변경되었습니다. 안전하게 계속하려면 텍스트를 다시 클릭하세요.",
+        changedClick: "노트가 다른 곳에서 변경되었습니다. 계속하려면 텍스트를 클릭하세요.",
+        selectForCode: "인라인 코드로 만들 텍스트를 선택하세요.",
     },
 
     slashMenu: {
@@ -961,6 +1002,10 @@ const ko: Dict = {
         aiTextChanged: "AI가 작업하는 동안 선택한 텍스트가 바뀌어 아무것도 바꾸지 않았습니다. 삽입을 쓰거나 다시 실행하세요.",
         saveBeforeImage: "이미지를 붙여넣기 전에 파일을 저장하세요.",
         imageSaveFailed: "이미지를 저장할 수 없습니다. 다시 시도하세요.",
+        hintSortLines: "정렬하려면 두 줄 이상 선택하세요",
+        hintSelectText: "먼저 텍스트를 선택하세요",
+        hintAddHeadings: "먼저 제목을 추가하세요",
+        hintNothing: "여기서는 할 작업이 없습니다",
     },
 
     mermaid: {
@@ -980,6 +1025,17 @@ const ko: Dict = {
         fullscreenDialogAria: "다이어그램 전체 화면 보기",
         closeFullscreenAria: "전체 화면 닫기",
         viewportAria: "다이어그램 — + 또는 -로 확대/축소, 0으로 재설정",
+        renderFailed: "다이어그램을 그리지 못했습니다",
+        rasterFailed: "다이어그램을 이미지로 바꾸지 못했습니다",
+        canvasUnavailable: "Canvas를 사용할 수 없습니다",
+        encodeFailed: "PNG를 만들지 못했습니다",
+        copiedPng: "다이어그램을 PNG로 복사했습니다",
+        copyFailed: "복사하지 못했습니다",
+        copyFailedReason: "복사하지 못했습니다: {message}",
+        savedSvg: "다이어그램을 SVG로 저장했습니다",
+        saveFailed: "저장하지 못했습니다",
+        saveFailedReason: "저장하지 못했습니다: {message}",
+        svgImage: "SVG 이미지",
     },
 
     // Why a file could not be opened or saved, and what to do next. ERR-01.
@@ -997,6 +1053,14 @@ const ko: Dict = {
         saveDiskFull: "\"{name}\"을(를) 저장할 수 없습니다. 디스크가 가득 찼습니다. 공간을 확보한 뒤 다시 저장하세요.",
         saveTooLarge: "\"{name}\"은(는) 50MB 제한을 넘어 저장되지 않았습니다. 더 작은 노트로 나눠 주세요.",
         saveFailed: "\"{name}\"을(를) 저장할 수 없습니다: {message}",
+        writeBackUnavailable: "이 기기에서는 원본 파일에 저장할 수 없습니다. 다른 이름으로 저장을 사용해 복사본을 저장하세요.",
+        writeBackFailed: "원본 파일에 저장하지 못했습니다",
+        writeBackTimeout: "원본 파일에 저장하는 시간이 초과되었습니다",
+        writeBackStartFailed: "원본 파일에 저장을 시작하지 못했습니다.",
+        downloadsTimeout: "다운로드 폴더에 저장하는 시간이 초과되었습니다",
+        downloadsFailed: "저장하지 못했습니다",
+        downloadsStartFailed: "다운로드 폴더에 저장을 시작하지 못했습니다. 다시 시도하거나 Paperling을 다시 시작하세요.",
+        downloadsBusy: "다운로드 폴더에 이미 저장 중입니다",
     },
 
     // Why an AI request failed, and what to do next. AI-16.
@@ -1018,6 +1082,63 @@ const ko: Dict = {
         dropped: "답변이 끝나기 전에 연결이 끊어졌습니다. 다시 시도하세요.",
         empty: "AI가 빈 답변을 보냈습니다. 다시 시도하거나 설정 → AI에서 다른 모델을 선택하세요.",
         openSettings: "설정 열기",
+        insecureKey: "API 키를 암호화하지 않은 채 원격 서버로 보내지 않습니다. https:// 주소를 사용하거나, 이 서버에 키가 필요 없다면 API 키를 지우세요.",
+    },
+
+    aiPanel: {
+        title: "AI 도우미",
+        close: "AI 패널 닫기",
+        resize: "AI 패널 크기 조절",
+        history: "채팅 기록",
+        previousChats: "이전 채팅",
+        newChat: "새 채팅",
+        deleteChat: "채팅 삭제",
+        deleteChatNamed: "채팅 삭제: {title}",
+        remoteBlocked: "원격 이미지를 차단했습니다. 설정에서 '원격 이미지 불러오기'를 켜세요",
+        editMessage: "메시지 {number} 편집",
+        regenerate: "다시 생성",
+        regenerateReply: "답변 다시 생성",
+        copyReply: "답변 {number} 복사",
+        thinking: "생각하는 중…",
+        modeAsk: "질문",
+        modeAgent: "에이전트",
+        askHint: "질문하기 (읽기 전용)",
+        agentHint: "편집하기 (적용 전에 검토)",
+        untitled: "제목 없음",
+        selection: "선택 영역",
+        connect: "AI 제공업체를 연결하면 노트에 대해 대화할 수 있습니다.",
+        openSettings: "AI 설정 열기",
+        emptyAskTitle: "이 노트에 대해 물어보세요",
+        emptyAgentTitle: "무엇을 바꿀까요?",
+        emptyAskBody: "요약, 질문, 제안 등 무엇이든 좋습니다.",
+        emptyAgentBody: "검토하고 수락할 수 있는 수정안을 제안합니다.",
+        docChangedDuring: "답변을 만드는 동안 문서가 바뀌어 변경 사항을 제안하지 않았습니다. 현재 문서에 대해 다시 보내세요.",
+        proposed: (p: Record<string, string | number>) => `**${p.count}개의 변경을 제안했습니다.** 편집기에서 검토하고 수락하거나 거절하세요.`,
+        notApplied: (p: Record<string, string | number>) => `⚠️ ${p.count}개의 변경은 적용하지 못했습니다. 텍스트 위치가 바뀌었을 수 있습니다. 다시 시도하세요.`,
+        noneMatched: "수정안을 만들었지만 현재 문서와 맞는 것이 없습니다(그 사이에 바뀌었을 수 있습니다). 다시 시도해 주세요.",
+        noEdits: "문서 변경이 제안되지 않았습니다. 답변에 올바른 편집 블록이 없습니다. 더 분명하게 요청해 다시 시도하거나, 아래에서 전체 답변을 대체 문서로 검토하세요.",
+        docChangedReview: "문서가 바뀌었습니다. 대체 문서를 검토하기 전에 다시 보내세요.",
+        reviewFull: "전체 답변을 대체 문서로 검토",
+        editing: "메시지를 편집 중입니다. 보내면 이 메시지와 이후 답변이 바뀝니다.",
+        cancelEdit: "편집 취소",
+        placeholderAsk: "이 노트에 대해 질문…",
+        placeholderAgent: "바꿀 내용을 설명하세요…",
+        send: "보내기",
+        sendTitle: "보내기 (Enter)",
+        tapToSend: "➤를 눌러 보내기",
+        hintSend: "보내기",
+        hintNewline: "줄바꿈",
+    },
+
+    encoding: {
+        notSaved: "저장 안 됨: \"{name}\"은(는) {stored} 형식이라 {character}을(를) 담을 수 없습니다",
+        refused: "{problem}.",
+        saveYourself: "{problem}. UTF-8로 변환하려면 직접 저장하세요.",
+        question: "\"{name}\"은(는) {stored} 형식이라 {character}을(를) 담을 수 없습니다.\n\n파일을 UTF-8로 변환할까요? 텍스트는 모두 유지되지만 {stored}을(를) 기대하는 프로그램에서는 제대로 읽히지 않을 수 있습니다.\n\n'저장 안 함'을 선택하면 디스크의 파일은 그대로입니다. 텍스트는 편집기에 남습니다.",
+        title: "UTF-8로 변환할까요?",
+        convert: "UTF-8로 변환",
+        dontSave: "저장 안 함",
+        changedWhileAsking: "저장 안 됨: Paperling이 묻는 동안 디스크의 \"{name}\"이(가) 변경되었습니다.",
     },
 };
 

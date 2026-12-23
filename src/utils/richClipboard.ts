@@ -6,6 +6,9 @@
  * Both flavours go on the clipboard: rich apps take the HTML, plain-text fields
  * get the Markdown source.
  */
+
+import { t } from "../i18n";
+
 export async function writeRichClipboard(html: string, text: string): Promise<void> {
     if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
         try {
@@ -27,7 +30,7 @@ export async function writeRichClipboard(html: string, text: string): Promise<vo
     };
     document.addEventListener("copy", onCopy);
     try {
-        if (!document.execCommand("copy")) throw new Error("Copying isn't available here");
+        if (!document.execCommand("copy")) throw new Error(t("exportMenu.copyUnavailable"));
     } finally {
         document.removeEventListener("copy", onCopy);
     }

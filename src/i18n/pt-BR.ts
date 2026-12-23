@@ -58,6 +58,10 @@ const ptBR: Dict = {
         updateScoop: "Instalou pelo Scoop? Execute isto:",
         openDownloadPage: "Abrir página de download",
         updateFailedNext: "O Paperling continua funcionando como antes. Tente de novo ou baixe a nova versão você mesmo.",
+        replaceNoteTitle: "Substituir nota",
+        replaceNoteBody: "\"{name}\" já existe. Substituir?",
+        createNoteTitle: "Criar nota",
+        createNoteBody: "\"{name}\" ainda não existe. Criar?",
     },
 
     tableToolbar: {
@@ -147,6 +151,7 @@ const ptBR: Dict = {
         tabsUnreachable: "Não foi possível reabrir {count} notas: {names}. Elas podem ter sido movidas ou excluídas, ou a unidade não está conectada.",
         exportBlocked: "Não foi possível gravar o arquivo {format}. Se ele estiver aberto em outro programa, feche-o e exporte de novo, ou escolha outro nome ou pasta.",
         exportDiskFull: "Não foi possível exportar {format}: o disco está cheio. Libere espaço e tente de novo.",
+        fullscreenOn: "Tela cheia ativada. Pressione {shortcut} para sair",
     },
 
     explorer: {
@@ -185,6 +190,11 @@ const ptBR: Dict = {
         undoTrashDismiss: "Dispensar",
         untrashed: "\"{name}\" restaurado",
         nameTaken: "Já existe algo chamado \"{name}\" aqui. Tente outro nome.",
+        refreshTitle: "Atualizar",
+        noMatches: "Nada aqui corresponde a \"{query}\"",
+        list: "Arquivos e pastas",
+        moreActions: "Mais ações para {name}",
+        more: "Mais",
     },
 
     toc: {
@@ -204,6 +214,8 @@ const ptBR: Dict = {
         refresh: "Atualizar backlinks",
         close: "Fechar backlinks",
         empty: "Nenhuma nota aponta para cá ainda.",
+        list: "Notas com link para este arquivo",
+        openAtLine: "Abrir {name} na linha {line}",
     },
 
     search: {
@@ -239,6 +251,8 @@ const ptBR: Dict = {
         noMatches: "Nenhuma correspondência.",
         matchesIn: (p: Record<string, string | number>) =>
             `${p.matches} ${Number(p.matches) === 1 ? "correspondência" : "correspondências"} em ${p.files} ${Number(p.files) === 1 ? "arquivo" : "arquivos"}`,
+        replacedMatches: (p: Record<string, string | number>) => `${p.matches} ${Number(p.matches) === 1 ? "ocorrência substituída" : "ocorrências substituídas"} em ${p.files} ${Number(p.files) === 1 ? "arquivo" : "arquivos"}`,
+        openInTabs: " ({count} abertos em abas: editados no editor, não salvos)",
     },
 
     palette: {
@@ -281,6 +295,7 @@ const ptBR: Dict = {
         sectionHelp: "Ajuda",
         sectionFolder: "Arquivos desta pasta",
         results: (p: Record<string, string | number>) => `${p.count} ${Number(p.count) === 1 ? "resultado" : "resultados"}`,
+        currentTab: "{name} (atual)",
     },
 
     stats: {
@@ -381,6 +396,10 @@ const ptBR: Dict = {
         close: "Fechar",
         newTab: "Nova aba",
         newTabTitle: "Nova aba ({shortcut})",
+        moveLeft: "Mover para a esquerda",
+        moveRight: "Mover para a direita",
+        closeOthers: "Fechar as outras",
+        closeRight: "Fechar à direita",
     },
 
     editMenu: {
@@ -415,6 +434,9 @@ const ptBR: Dict = {
         copyHtml: "Copiar como HTML",
         copyRichTitle: "Cole no Word, Gmail ou Google Docs mantendo a formatação",
         exportHtml: "Exportar como HTML…",
+        wordDocument: "Documento do Word",
+        footer: "Exportado do Paperling em {date}",
+        copyUnavailable: "Não é possível copiar aqui",
     },
 
     history: {
@@ -558,6 +580,10 @@ const ptBR: Dict = {
             pasteHtml: "Converte para Markdown",
             pasteTable: "Converte para tabela GFM",
         },
+        click: "Clique",
+        pasteUrlKeys: "Colar URL na seleção",
+        pasteHtmlKeys: "Colar HTML formatado",
+        pasteTableKeys: "Colar texto tabulado",
     },
 
     titleBar: {
@@ -578,6 +604,7 @@ const ptBR: Dict = {
         exitFullscreen: "Sair da tela cheia",
         exitFullscreenTitle: "Sair da tela cheia ({shortcut})",
         close: "Fechar",
+        documentFilter: "Markdown, texto e HTML",
     },
 
     settingsMenu: {
@@ -756,6 +783,13 @@ const ptBR: Dict = {
         accentThemeDefault: "Padrão do tema",
         aiShowKey: "Mostrar chave de API",
         aiHideKey: "Ocultar chave de API",
+        accentBlue: "Azul",
+        accentViolet: "Violeta",
+        accentMagenta: "Magenta",
+        accentGreen: "Verde",
+        accentAmber: "Âmbar",
+        accentOrange: "Laranja",
+        accentCyan: "Ciano",
     },
 
     tour: {
@@ -861,6 +895,7 @@ const ptBR: Dict = {
         hoursAgo: "há {n} h",
         daysAgo: "há {n} d",
         mobileHintFirst: ". Toque em {name} para escrever a primeira.",
+        mascotAlt: "Mascote do Paperling",
     },
 
     findBar: {
@@ -943,6 +978,12 @@ const ptBR: Dict = {
         linkPlaceholder: "https://example.com ou nota.md",
         linkInvalid: "Use um link da web, de e-mail ou de uma nota.",
         applyLink: "Aplicar link",
+        readerUpdating: "A visualização está sendo atualizada. Tente de novo em instantes.",
+        readerSpecial: "Este bloco usa Markdown especial. Mude para Editar para alterá-lo.",
+        readerBlock: "Bloco de texto na Leitura",
+        changedClickAgain: "A nota mudou em outro lugar. Clique no texto novamente para continuar com segurança.",
+        changedClick: "A nota mudou em outro lugar. Clique no texto para continuar.",
+        selectForCode: "Selecione o texto para formatar como código em linha.",
     },
 
     slashMenu: {
@@ -974,6 +1015,10 @@ const ptBR: Dict = {
         aiTextChanged: "O texto selecionado mudou enquanto a IA trabalhava, então nada foi substituído. Use Inserir ou tente de novo.",
         saveBeforeImage: "Salve o arquivo antes de colar imagens.",
         imageSaveFailed: "Não foi possível salvar a imagem. Tente novamente.",
+        hintSortLines: "Selecione duas ou mais linhas para ordenar",
+        hintSelectText: "Selecione um texto primeiro",
+        hintAddHeadings: "Adicione alguns títulos primeiro",
+        hintNothing: "Nada a fazer aqui",
     },
 
     mermaid: {
@@ -993,6 +1038,17 @@ const ptBR: Dict = {
         fullscreenDialogAria: "Visualização em tela cheia do diagrama",
         closeFullscreenAria: "Fechar tela cheia",
         viewportAria: "Diagrama — pressione + ou - para zoom, 0 para redefinir",
+        renderFailed: "Não foi possível desenhar o diagrama",
+        rasterFailed: "Não foi possível converter o diagrama em imagem",
+        canvasUnavailable: "Canvas indisponível",
+        encodeFailed: "Não foi possível gerar o PNG",
+        copiedPng: "Diagrama copiado como PNG",
+        copyFailed: "Falha ao copiar",
+        copyFailedReason: "Falha ao copiar: {message}",
+        savedSvg: "Diagrama salvo como SVG",
+        saveFailed: "Falha ao salvar",
+        saveFailedReason: "Falha ao salvar: {message}",
+        svgImage: "Imagem SVG",
     },
 
     // Why a file could not be opened or saved, and what to do next. ERR-01.
@@ -1010,6 +1066,14 @@ const ptBR: Dict = {
         saveDiskFull: "Não foi possível salvar \"{name}\": o disco está cheio. Libere espaço e salve de novo.",
         saveTooLarge: "\"{name}\" passa do limite de 50 MB e não foi salvo. Divida o texto em notas menores.",
         saveFailed: "Não foi possível salvar \"{name}\": {message}",
+        writeBackUnavailable: "Não foi possível salvar no arquivo original neste dispositivo. Use Salvar como para salvar uma cópia.",
+        writeBackFailed: "Não foi possível salvar no arquivo original",
+        writeBackTimeout: "O tempo para salvar no arquivo original se esgotou",
+        writeBackStartFailed: "Não foi possível começar a salvar no arquivo original.",
+        downloadsTimeout: "O tempo para salvar em Downloads se esgotou",
+        downloadsFailed: "Falha ao salvar",
+        downloadsStartFailed: "Não foi possível começar a salvar em Downloads. Tente de novo ou reinicie o Paperling.",
+        downloadsBusy: "Já há um salvamento em Downloads em andamento",
     },
 
     // Why an AI request failed, and what to do next. AI-16.
@@ -1031,6 +1095,63 @@ const ptBR: Dict = {
         dropped: "A conexão caiu antes de a resposta terminar. Tente de novo.",
         empty: "A IA enviou uma resposta vazia. Tente de novo ou escolha outro modelo em Configurações → IA.",
         openSettings: "Abrir configurações",
+        insecureKey: "Sua chave de API não será enviada sem criptografia a um servidor remoto. Use um endereço https:// ou apague a chave se este servidor não precisar dela.",
+    },
+
+    aiPanel: {
+        title: "Assistente de IA",
+        close: "Fechar painel de IA",
+        resize: "Redimensionar painel de IA",
+        history: "Histórico de conversas",
+        previousChats: "Conversas anteriores",
+        newChat: "Nova conversa",
+        deleteChat: "Excluir conversa",
+        deleteChatNamed: "Excluir conversa: {title}",
+        remoteBlocked: "Imagem remota bloqueada. Ative \"Carregar imagens remotas\" nas Configurações",
+        editMessage: "Editar mensagem {number}",
+        regenerate: "Gerar novamente",
+        regenerateReply: "Gerar a resposta novamente",
+        copyReply: "Copiar resposta {number}",
+        thinking: "Pensando…",
+        modeAsk: "perguntar",
+        modeAgent: "agente",
+        askHint: "Faça perguntas (somente leitura)",
+        agentHint: "Fazer alterações (revisadas antes de aplicar)",
+        untitled: "Sem título",
+        selection: "seleção",
+        connect: "Conecte um provedor de IA para começar a conversar sobre sua nota.",
+        openSettings: "Abrir configurações de IA",
+        emptyAskTitle: "Pergunte sobre esta nota",
+        emptyAgentTitle: "O que devo mudar?",
+        emptyAskBody: "Resumos, perguntas, sugestões, o que quiser.",
+        emptyAgentBody: "Vou propor alterações para você revisar e aceitar.",
+        docChangedDuring: "O documento mudou enquanto a resposta era gerada. Nenhuma alteração foi proposta; envie novamente para o documento atual.",
+        proposed: (p: Record<string, string | number>) => `**${p.count} ${Number(p.count) === 1 ? "alteração proposta" : "alterações propostas"}.** Revise no editor e aceite ou rejeite.`,
+        notApplied: (p: Record<string, string | number>) => `⚠️ ${p.count} ${Number(p.count) === 1 ? "alteração não pôde ser aplicada" : "alterações não puderam ser aplicadas"}; o texto pode ter mudado de lugar. Tente de novo.`,
+        noneMatched: "Preparei alterações, mas nenhuma corresponde ao documento atual (ele pode ter mudado). Tente de novo.",
+        noEdits: "Nenhuma alteração no documento foi proposta. A resposta não contém blocos de edição válidos. Tente um pedido mais claro ou revise abaixo a resposta completa como documento substituto.",
+        docChangedReview: "O documento mudou. Envie novamente antes de revisar uma substituição.",
+        reviewFull: "Revisar a resposta completa como documento substituto",
+        editing: "Editando a mensagem. Enviar substitui esta e as respostas seguintes.",
+        cancelEdit: "Cancelar edição",
+        placeholderAsk: "Pergunte sobre esta nota…",
+        placeholderAgent: "Descreva a alteração…",
+        send: "Enviar",
+        sendTitle: "Enviar (Enter)",
+        tapToSend: "Toque em ➤ para enviar",
+        hintSend: "para enviar",
+        hintNewline: "para nova linha",
+    },
+
+    encoding: {
+        notSaved: "Não salvo: \"{name}\" está em {stored}, que não comporta {character}",
+        refused: "{problem}.",
+        saveYourself: "{problem}. Salve você mesmo para converter para UTF-8.",
+        question: "\"{name}\" está em {stored}, que não comporta {character}.\n\nConverter o arquivo para UTF-8? Todo o seu texto é mantido, mas programas que esperam {stored} podem não lê-lo corretamente.\n\n\"Não salvar\" deixa o arquivo no disco como está. Seu texto continua no editor.",
+        title: "Converter para UTF-8?",
+        convert: "Converter para UTF-8",
+        dontSave: "Não salvar",
+        changedWhileAsking: "Não salvo: \"{name}\" mudou no disco enquanto o Paperling perguntava.",
     },
 };
 

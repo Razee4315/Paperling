@@ -19,6 +19,8 @@
  * instead of no-op'ing silently.
  */
 
+import { t } from "../i18n";
+
 interface PaperlingBridge {
     openDocument?: () => void;
     /** mime is optional and defaults to text/markdown on the native side
@@ -89,17 +91,17 @@ function waitSaveResult(requestId: string, start: () => void): Promise<Downloads
             savePending = false;
             resolve(result);
         };
-        const timer = window.setTimeout(() => finish({ ok: false, error: "Saving to Downloads timed out" }), 15_000);
+        const timer = window.setTimeout(() => finish({ ok: false, error: t("fileError.downloadsTimeout") }), 15_000);
         w.__paperlingOnSaveResult = (ok, a, b, resultId) => {
             // SAF-03: a slow result after timeout must never acknowledge a
             // newer save (which would mark a different note as saved).
             if (resultId !== requestId) return;
-            finish(ok ? { ok: true, path: a ?? undefined, name: b ?? undefined } : { ok: false, error: a ?? "Save failed" });
+            finish(ok ? { ok: true, path: a ?? undefined, name: b ?? undefined } : { ok: false, error: a ?? t("fileError.downloadsFailed") });
         };
         // SAF-02: install the callback BEFORE invoking native code, and clean
         // it up on synchronous Java errors. A second save cannot steal it.
         try { start(); } catch {
-            finish({ ok: false, error: "Could not start saving to Downloads. Try again or restart Paperling." });
+            finish({ ok: false, error: t("fileError.downloadsStartFailed") });
         }
     });
 }
@@ -111,7 +113,7 @@ export async function saveToDownloads(
 ): Promise<DownloadsSaveResult> {
     const bridge = getBridge();
     if (!bridge?.saveToDownloads) return { ok: false, error: "not-available" };
-    if (savePending) return { ok: false, error: "A Downloads save is already in progress" };
+    if (savePending) return { ok: false, error: t("fileError.downloadsBusy") };
     savePending = true;
     const requestId = `${Date.now()}-${++nextSaveId}`;
     return waitSaveResult(requestId, () => bridge.saveToDownloads!(name, content, mime, requestId));
@@ -124,6 +126,8 @@ export function downloadsSaveAvailable(): boolean {
 export interface SyncSourceResult {
     ok: boolean;
     error?: string;
+    /** `error` is a whole sentence for the user, to be shown as it is. */
+    readyMade?: boolean;
 }
 
 /**
@@ -164,19 +168,19 @@ export async function syncToSource(cachePath: string, content: string): Promise<
             resolve(result);
         };
         const timer = window.setTimeout(
-            () => finish({ ok: false, error: "Saving back to the original file timed out" }),
+            () => finish({ ok: false, error: t("fileError.writeBackTimeout") }),
             15_000,
         );
         pendingSyncs.set(requestId, finish);
         w.__paperlingOnSyncResult = (ok, error, resultId) => {
             const target = pendingSyncs.get(resultId);
             if (!target) return;
-            target(ok ? { ok: true } : { ok: false, error: error ?? "Could not save back to the original file" });
+            target(ok ? { ok: true } : error != null ? { ok: false, error } : { ok: false, error: t("fileError.writeBackFailed"), readyMade: true });
         };
         try {
             bridge.syncToSource!(cachePath, content, requestId);
         } catch {
-            finish({ ok: false, error: "Could not start saving back to the original file." });
+            finish({ ok: false, error: t("fileError.writeBackStartFailed") });
         }
     });
 }

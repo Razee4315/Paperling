@@ -441,8 +441,8 @@ function AppContent() {
       // needs the replace confirmation.
       try {
         await invoke("get_file_info", { path });
-        const ok = await ask(`"${choice.name}" already exists. Replace it?`, {
-          title: "Replace note",
+        const ok = await ask(t("dialog.replaceNoteBody", { name: choice.name }), {
+          title: t("dialog.replaceNoteTitle"),
           kind: "warning",
         });
         if (!ok) {
@@ -1149,8 +1149,8 @@ function AppContent() {
   // Offer to create a note that a link points at but doesn't exist yet, then
   // open it. Used by both wikilinks and relative links. NAV-07.
   const offerCreateNote = useCallback(async (path: string, displayName: string) => {
-    const confirmed = await ask(`"${displayName}" doesn't exist yet. Create it?`, {
-      title: "Create note",
+    const confirmed = await ask(t("dialog.createNoteBody", { name: displayName }), {
+      title: t("dialog.createNoteTitle"),
       kind: "info",
     });
     if (!confirmed) return;
@@ -2399,14 +2399,17 @@ function AppContent() {
       filePath: t.id === activeTabId ? filePath : t.filePath,
     }));
     const labels = computeTabLabels(resolved);
-    return tabs.map((t) => ({
-      id: `opentab.${t.id}`,
-      label: `${labels.get(t.id) ?? t.fileName}${t.id === activeTabId ? " (current)" : ""}`,
-      section: "Open tabs",
-      icon: "tab",
-      keywords: "switch tab open file",
-      run: () => activateTab(t.id),
-    }));
+    return tabs.map((tab) => {
+      const name = labels.get(tab.id) ?? tab.fileName;
+      return {
+        id: `opentab.${tab.id}`,
+        label: tab.id === activeTabId ? t("palette.currentTab", { name }) : name,
+        section: "Open tabs",
+        icon: "tab",
+        keywords: "switch tab open file",
+        run: () => activateTab(tab.id),
+      };
+    });
   }, [showPalette, tabs, activeTabId, fileName, filePath, activateTab]);
 
   // Concatenated list passed to the palette. Same `paletteItems` shape as
@@ -2958,7 +2961,7 @@ function AppContent() {
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-[var(--bg-primary)]/80 backdrop-blur-sm">
           <div className="flex flex-col items-center gap-3">
             <span className="material-symbols-outlined text-[32px] text-[var(--accent)] animate-spin">progress_activity</span>
-            <span className="text-sm text-[var(--text-secondary)]">Loading...</span>
+            <span className="text-sm text-[var(--text-secondary)]">{t("common.loading")}</span>
           </div>
         </div>
       )}
@@ -3040,20 +3043,20 @@ function AppContent() {
               // Explicit move actions: the phone's only reorder route (drag
               // never fires on touch), and a keyboard-free fallback for
               // dragging on desktop. TABS-24.
-              { label: "Move left", icon: "arrow_back", disabled: idx <= 0, onClick: () => handleReorderTab(idx, idx - 1) },
-              { label: "Move right", icon: "arrow_forward", disabled: !hasRight, onClick: () => handleReorderTab(idx, idx + 1) },
-              { label: "Close", icon: "close", onClick: () => closeTab(tabMenu.id) },
-              { label: "Close others", icon: "close_fullscreen", disabled: !others, onClick: () => handleTabMenuAction("closeOthers", tabMenu.id) },
-              { label: "Close to the right", icon: "keyboard_tab", disabled: !hasRight, onClick: () => handleTabMenuAction("closeRight", tabMenu.id) },
+              { label: t("tabBar.moveLeft"), icon: "arrow_back", disabled: idx <= 0, onClick: () => handleReorderTab(idx, idx - 1) },
+              { label: t("tabBar.moveRight"), icon: "arrow_forward", disabled: !hasRight, onClick: () => handleReorderTab(idx, idx + 1) },
+              { label: t("tabBar.close"), icon: "close", onClick: () => closeTab(tabMenu.id) },
+              { label: t("tabBar.closeOthers"), icon: "close_fullscreen", disabled: !others, onClick: () => handleTabMenuAction("closeOthers", tabMenu.id) },
+              { label: t("tabBar.closeRight"), icon: "keyboard_tab", disabled: !hasRight, onClick: () => handleTabMenuAction("closeRight", tabMenu.id) },
               {
-                label: "Copy path", icon: "content_copy", dividerBefore: true, disabled: !menuPath,
+                label: t("explorer.copyPath"), icon: "content_copy", dividerBefore: true, disabled: !menuPath,
                 onClick: () => { if (menuPath) navigator.clipboard.writeText(menuPath).then(() => showToast(t("toast.pathCopied"), "success"), () => showToast(t("toast.couldNotCopyPath"), "error")); },
               },
               // "Reveal in folder" opens the OS file manager — desktop only.
               ...(!IS_MOBILE
                 ? [
                     {
-                      label: "Reveal in folder", icon: "folder_open", disabled: !menuPath,
+                      label: t("explorer.revealInFolder"), icon: "folder_open", disabled: !menuPath,
                       onClick: () => { if (menuPath) revealItemInDir(menuPath).catch(() => showToast(t("toast.couldNotReveal"), "error")); },
                     },
                   ]

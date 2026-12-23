@@ -1,6 +1,7 @@
 import { save } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "./platform";
+import { t } from "../i18n";
 
 /**
  * Diagram export for rendered Mermaid SVGs (MMV-07): copy as PNG to the
@@ -58,21 +59,21 @@ export async function copyDiagramAsPng(svg: string): Promise<void> {
         url = URL.createObjectURL(new Blob([markup], { type: "image/svg+xml;charset=utf-8" }));
         await new Promise<void>((resolve, reject) => {
             img.onload = () => resolve();
-            img.onerror = () => reject(new Error("Could not rasterise the diagram"));
+            img.onerror = () => reject(new Error(t("mermaid.rasterFailed")));
             img.src = url!;
         });
         const canvas = document.createElement("canvas");
         canvas.width = Math.ceil(width * scale);
         canvas.height = Math.ceil(height * scale);
         const ctx = canvas.getContext("2d");
-        if (!ctx) throw new Error("Canvas unavailable");
+        if (!ctx) throw new Error(t("mermaid.canvasUnavailable"));
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-        if (!blob) throw new Error("Could not encode PNG");
+        if (!blob) throw new Error(t("mermaid.encodeFailed"));
         await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-        notify("Diagram copied as PNG", "success");
+        notify(t("mermaid.copiedPng"), "success");
     } catch (err) {
-        notify(err instanceof Error ? `Copy failed: ${err.message}` : "Copy failed", "error");
+        notify(err instanceof Error ? t("mermaid.copyFailedReason", { message: err.message }) : t("mermaid.copyFailed"), "error");
     } finally {
         if (url) URL.revokeObjectURL(url);
     }
@@ -92,11 +93,11 @@ export async function saveDiagramSvg(svg: string, baseName: string): Promise<voi
             URL.revokeObjectURL(a.href);
             return;
         }
-        const path = await save({ defaultPath: `${baseName}.svg`, filters: [{ name: "SVG image", extensions: ["svg"] }] });
+        const path = await save({ defaultPath: `${baseName}.svg`, filters: [{ name: t("mermaid.svgImage"), extensions: ["svg"] }] });
         if (!path) return;
         await invoke("write_export_file", { path, data: Array.from(data) });
-        notify("Diagram saved as SVG", "success");
+        notify(t("mermaid.savedSvg"), "success");
     } catch (err) {
-        notify(err instanceof Error ? `Save failed: ${err.message}` : "Save failed", "error");
+        notify(err instanceof Error ? t("mermaid.saveFailedReason", { message: err.message }) : t("mermaid.saveFailed"), "error");
     }
 }

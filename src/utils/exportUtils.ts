@@ -2,6 +2,7 @@ import { Theme, FontFamily, FontSize } from '../context/ThemeContext';
 import { save } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import { getFontName, getFontStack } from './fontFamily';
+import { t, formatDate } from "../i18n";
 
 // All export writes go through the validated Rust command `write_export_file`
 // (dialog-chosen path, atomic write) instead of the fs plugin, so the webview
@@ -651,14 +652,10 @@ export function generateHTML(
 ): string {
     const css = generateExportCSS(theme, font, fontSize, customFont);
     const safeTitle = escapeHtml(title);
-    const date = new Date().toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric'
-    });
+    const date = formatDate(new Date());
 
     const footer = includeFooter
-        ? `<footer class="export-footer">Exported from Paperling on ${date}</footer>`
+        ? `<footer class="export-footer">${escapeHtml(t("exportMenu.footer", { date }))}</footer>`
         : '';
 
     const katexCss = htmlContent.includes('katex') ? (katexCssOverride ?? katexCssCache ?? '') : '';
@@ -784,7 +781,7 @@ export async function exportToDocx(
     // work when the user is just going to cancel.
     const filePath = await save({
         defaultPath: `${title}.docx`,
-        filters: [{ name: 'Word Document', extensions: ['docx'] }],
+        filters: [{ name: t("exportMenu.wordDocument"), extensions: ['docx'] }],
     });
     if (!filePath) return false;
 
