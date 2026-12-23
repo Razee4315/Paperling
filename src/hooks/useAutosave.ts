@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { saveTextFile } from "../utils/fileIO";
 
 export interface UseAutosaveOptions {
@@ -32,7 +32,9 @@ export interface UseAutosaveOptions {
    */
   onSaved: (mtime: number, content: string, savedPath: string) => void;
   /** Called when a write fails (already throttled to at most once per 30s). */
-  onError: (message: string) => void;
+  onError: (error: unknown, path: string) => void;
+  /** False when a repeat can't succeed without the user, so none is tried. */
+  canRetry?: (error: unknown) => boolean;
   /**
    * Optional pre-write guard (must be stable). Resolve false to skip this
    * write — used to stat the file first so a change made by another program
@@ -46,13 +48,20 @@ const AUTOSAVE_DELAY_MS = 1500;
 /** Don't surface autosave failures more than once per this window. */
 const ERROR_THROTTLE_MS = 30_000;
 
+/** Wait before repeating a failed write: 5 s, doubling up to a minute. SAVE-10. */
+export const autosaveRetryDelay = (failures: number): number => Math.min(5000 * 2 ** (failures - 1), 60_000);
+
 /**
  * Autosave: once enabled, persist the buffer a moment after the user stops
  * typing. Silent on success (the status dot already flips to "Saved"); failures
  * surface through `onError`, throttled so a broken disk keeps reminding the user
  * without spamming on every debounce tick. A successful save clears the throttle.
  *
- * `onSaved`/`onError` must be stable (wrap in useCallback) — they're effect deps,
+ * A failed write is repeated by itself (SAVE-10). It used to wait for the next
+ * keystroke, so a sync tool holding the file for one second left the last edit
+ * unsaved for as long as the user only read on.
+ *
+ * `onSaved`/`onError`/`canRetry` must be stable (wrap in useCallback) — they're effect deps,
  * so a fresh identity each render would reset the debounce timer continuously and
  * autosave would never fire.
  */
@@ -66,13 +75,17 @@ export function useAutosave({
   onSaved,
   onError,
   beforeWrite,
+  canRetry,
 }: UseAutosaveOptions): void {
-  const lastErrorRef = useRef(0);
+  const lastErrorRef = useRef({ at: 0, path: "", content: "" });
+  const failuresRef = useRef(0);
+  const [retry, setRetry] = useState(0);
   const inFlightRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     if (!enabled || !filePath || content === originalContent || isReviewActive || conflictPending) return;
     let cancelled = false;
+    let retryId = 0;
     const id = window.setTimeout(() => {
       const run = (async () => {
         try {
@@ -82,15 +95,22 @@ export function useAutosave({
           if (cancelled) return;
           const mtime = await saveTextFile(filePath, content, { background: true, openDocument: true });
           onSaved(mtime, content, filePath);
-          lastErrorRef.current = 0;
+          lastErrorRef.current.at = 0;
+          failuresRef.current = 0;
         } catch (err) {
           if (cancelled) return;
           const now = Date.now();
-          if (now - lastErrorRef.current > ERROR_THROTTLE_MS) {
-            lastErrorRef.current = now;
-            const msg = typeof err === "string" ? err : (err as { message?: string })?.message;
-            onError(msg || "Autosave failed");
+          const last = lastErrorRef.current;
+          // Another file's failure is news; the same text failing again in a
+          // quiet repeat is not.
+          if (last.path !== filePath) failuresRef.current = 0;
+          if (last.at === 0 || last.path !== filePath || (last.content !== content && now - last.at > ERROR_THROTTLE_MS)) {
+            lastErrorRef.current = { at: now, path: filePath, content };
+            onError(err, filePath);
           }
+          if (canRetry && !canRetry(err)) return;
+          failuresRef.current += 1;
+          retryId = window.setTimeout(() => setRetry((n) => n + 1), autosaveRetryDelay(failuresRef.current));
         }
       })();
       inFlightRef.current = run;
@@ -98,6 +118,7 @@ export function useAutosave({
     return () => {
       cancelled = true;
       window.clearTimeout(id);
+      window.clearTimeout(retryId);
     };
-  }, [enabled, filePath, content, originalContent, isReviewActive, conflictPending, onSaved, onError, beforeWrite]);
+  }, [enabled, filePath, content, originalContent, isReviewActive, conflictPending, onSaved, onError, beforeWrite, canRetry, retry]);
 }

@@ -41,3 +41,10 @@ describe("settings search (SET-07)", () => {
         expect(paneText(container)).toBe("No settings match “zzzqq”.");
     });
 });
+
+describe("settings opened for a reason (SET-12)", () => {
+    it("starts on the section that was asked for", () => {
+        render(<ThemeProvider><SettingsModal isOpen onClose={vi.fn()} initialSection="ai" /></ThemeProvider>);
+        expect(screen.getByRole("heading", { name: "AI" })).toBeInTheDocument();
+    });
+});

@@ -21,6 +21,7 @@ export const features = [
     slug: "live-preview",
     title: "Markdown, beautifully rendered.",
     name: "Live preview",
+    pageTitle: "Markdown Live Preview: Read, Edit or Split View",
     description:
       "Read Markdown, edit the source, or keep both side by side with a synchronized live preview.",
     intro: "Read, write, or see both at once.",
@@ -31,7 +32,7 @@ export const features = [
       ],
       [
         "Keep the source in sight",
-        "Split view pairs your source with a synchronized preview. Code view gives the editor the full window.",
+        "Split view pairs your source with a synchronized preview. Edit view gives the editor the full window.",
       ],
       [
         "Keep everyday Markdown portable",
@@ -43,6 +44,7 @@ export const features = [
     slug: "math-and-diagrams",
     title: "Big ideas. Clear notation.",
     name: "Math & diagrams",
+    pageTitle: "Markdown Editor with Math, Chemistry & Mermaid",
     description:
       "Write KaTeX math, mhchem chemistry, and Mermaid diagrams directly in your Markdown documents.",
     intro: "Keep the equation, diagram, and explanation in one file.",
@@ -65,13 +67,14 @@ export const features = [
     slug: "focused-writing",
     title: "A little room to think.",
     name: "Focused writing",
+    pageTitle: "Focused Markdown Writing: Typewriter & Zen Mode",
     description:
-      "Write with focus and typewriter modes, slash commands, visual table tools, and seven built-in themes.",
+      "Write in typewriter or Zen mode, with slash commands, visual table tools, and seven built-in themes.",
     intro: "A comfortable page, with the tools close by.",
     sections: [
       [
         "Find your writing rhythm",
-        "Focus mode dims surrounding lines. Typewriter mode centers your caret. Zen mode clears the surrounding interface.",
+        "Typewriter mode keeps your caret in the middle of the page. Zen mode clears away everything around it.",
       ],
       [
         "Make structure feel natural",
@@ -79,7 +82,7 @@ export const features = [
       ],
       [
         "Make the page feel like yours",
-        "Seven themes, adjustable reading fonts, right-to-left text support, custom shortcuts, and an optional Vim mode.",
+        "Seven themes, adjustable reading fonts and width, right-to-left text support, custom shortcuts, and an optional Vim mode. The app itself speaks nine languages.",
       ],
     ],
   },
@@ -87,6 +90,7 @@ export const features = [
     slug: "ai-assistant",
     title: "A second pair of eyes. Your final say.",
     name: "Optional AI",
+    pageTitle: "Markdown Editor with Optional AI You Control",
     description:
       "Connect an OpenAI-compatible provider, ask about a document, and review proposed AI edits inside Paperling.",
     intro: "A little help when you want it. Off when you do not.",
@@ -109,17 +113,18 @@ export const features = [
     slug: "local-files",
     title: "Your files. In your folders.",
     name: "Local files",
+    pageTitle: "Open Local Markdown Files Without a Vault",
     description:
       "Open ordinary Markdown files, browse a folder, follow wikilinks, and keep your notes in a portable text format.",
     intro: "Open the files you already have. No vault required.",
     sections: [
       [
         "Start with one file",
-        "Open a .md file or browse a folder, and create, rename or trash notes from the file panel. Unsaved changes survive a crash.",
+        "Open a .md file or browse a folder, and create, rename or trash notes from the file panel. Unsaved changes survive a crash, and earlier versions of a file stay on your computer for 30 days.",
       ],
       [
         "Give your notes a little context",
-        "Navigate headings with the outline. Same-folder wikilinks and backlinks connect related notes.",
+        "Navigate headings with the outline. Wikilinks reach notes in subfolders too, and backlinks show which notes point to this one.",
       ],
       [
         "Keep sync a separate choice",
@@ -131,6 +136,7 @@ export const features = [
     slug: "export",
     title: "From your page to theirs.",
     name: "Export & sharing",
+    pageTitle: "Export Markdown to PDF, Word & HTML",
     description:
       "Share Markdown documents with HTML, PDF, and Word export options, with platform-specific printing behavior.",
     intro: "Keep the Markdown original. Share a copy in another format.",
@@ -173,6 +179,10 @@ export const faqs = [
     "Yes. Arabic, Hebrew, Persian and Urdu lines read right-to-left automatically in the editor and the reader, while code stays left-to-right. You can also force a direction in Settings → Editor → Text direction.",
   ],
   [
+    "Which languages is the app available in?",
+    "Nine: English, Simplified Chinese, Traditional Chinese, Spanish, French, German, Japanese, Korean, and Portuguese. Paperling follows your system language, and you can change it in Settings → Appearance.",
+  ],
+  [
     "Can I use my existing Markdown notes?",
     "Yes. Open existing .md files directly. App-specific plugins, embeds, and some Markdown extensions from other editors may render differently. Keep a backup when trying a new workflow.",
   ],
@@ -193,6 +203,8 @@ export const faqs = [
 export const utilityPages = [
   "download",
   "guide",
+  "open-md-files",
+  "markdown-viewer-android",
   "shortcuts",
   "faq",
   "privacy",

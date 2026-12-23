@@ -63,7 +63,8 @@ function BacklinksPanelImpl({
         } catch (err) {
             if (id !== requestRef.current) return;
             setResults([]);
-            setError(String(err));
+            console.error("Failed to find backlinks:", err);
+            setError(t("explorer.loadFailed"));
         } finally {
             if (id === requestRef.current) setIsLoading(false);
         }
@@ -99,7 +100,7 @@ function BacklinksPanelImpl({
         <aside
             ref={panelRef}
             role="navigation"
-            aria-label="Backlinks"
+            aria-label={t("backlinks.title")}
             tabIndex={-1}
             data-panel={IS_MOBILE ? "left" : "right"}
             style={IS_MOBILE ? undefined : { width: "var(--sidebar-width)" }}
@@ -133,7 +134,7 @@ function BacklinksPanelImpl({
 
             <div className="flex-1 min-h-0 overflow-y-auto">
                 {isLoading ? (
-                    <div className="py-8 text-center text-sm text-[var(--text-secondary)]">Loading…</div>
+                    <div className="py-8 text-center text-sm text-[var(--text-secondary)]">{t("common.loading")}</div>
                 ) : error ? (
                     <div className="flex flex-col items-center justify-center gap-3 py-8 px-4 text-center text-sm" role="alert">
                         <img src={mascotMagnify} alt="" aria-hidden="true" draggable={false} className="w-20 h-20 object-contain select-none opacity-90" />
@@ -145,7 +146,7 @@ function BacklinksPanelImpl({
                         <span>{t("backlinks.empty")}</span>
                     </div>
                 ) : (
-                    <ul className="py-2" aria-label="Notes linking to this file">
+                    <ul className="py-2" aria-label={t("backlinks.list")}>
                         {results.map((result) => (
                             <li key={result.path} className="border-b border-[var(--border-subtle)] last:border-b-0">
                                 <div className="px-4 pt-2 pb-1 flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
@@ -158,7 +159,7 @@ function BacklinksPanelImpl({
                                             <button
                                                 onClick={() => handleResultClick(result.path, match.line)}
                                                 className="btn-press w-full px-4 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
-                                                aria-label={`Open ${result.name} at line ${match.line}`}
+                                                aria-label={t("backlinks.openAtLine", { name: result.name, line: match.line })}
                                             >
                                                 <span className="mr-2 text-[10px] text-[var(--text-muted)]">{match.line}</span>
                                                 <span className="line-clamp-2">{match.text}</span>

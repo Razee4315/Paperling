@@ -55,8 +55,14 @@ describe("bufferBackup store", () => {
     expect(loadBufferBackups()).toEqual([]);
   });
 
+  it("backs up a single long manuscript (HOT-09)", () => {
+    const long = "x".repeat(2_500_000);
+    saveBufferBackups([{ filePath: "C:/book.md", fileName: "book.md", content: long, originalContent: "" }]);
+    expect(loadBufferBackups()[0]?.content.length).toBe(long.length);
+  });
+
   it("skips oversized buffers instead of truncating them", () => {
-    const big = "x".repeat(1_000_001);
+    const big = "x".repeat(3_000_001);
     saveBufferBackups([
       { filePath: null, fileName: "big.md", content: big, originalContent: "" },
       { filePath: null, fileName: "ok.md", content: "small", originalContent: "" },

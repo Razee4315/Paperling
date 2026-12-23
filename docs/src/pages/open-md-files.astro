@@ -1,0 +1,88 @@
+---
+import Base from "../layouts/Base.astro";
+import Aside from "../components/Aside.astro";
+import { url } from "../lib/site";
+---
+
+<Base
+  title="How to Open .md Files on Windows, Mac & Linux | Paperling"
+  description="What a .md file is, how to read one, and how to choose the app that opens it when you double-click on Windows, macOS, or Linux. Phone steps included."
+  path="open-md-files/"
+  crumbs={[{ label: "Open .md files", path: "open-md-files/" }]}
+>
+  <div class="wrap">
+    <header class="page-heading">
+      <h1>How to open a .md file</h1>
+      <p>
+        It is a text file with a little formatting. Any computer can open one.
+        Reading it comfortably takes a Markdown app.
+      </p>
+    </header>
+    <div class="article-layout">
+      <article class="prose">
+        <h2>What is a .md file?</h2>
+        <p>
+          The letters stand for Markdown, a way to write headings, lists, and
+          links in plain text. A line that starts with # is a heading, and
+          **two asterisks** make words bold. README files, notes, and answers
+          saved from AI chats often arrive as .md files.
+        </p>
+        <h2>The quickest look, with nothing to install</h2>
+        <p>
+          Open the file in any text editor, such as Notepad on Windows or
+          TextEdit on a Mac. You may see the Markdown symbols instead of the
+          finished formatting, but all of the text is there. You can also paste
+          a short note into <a href={url() + "#demo"}>the live demo</a> on this
+          site to see it formatted. The text stays in your browser.
+        </p>
+        <h2>Open .md files on Windows with a double-click</h2>
+        <ol>
+          <li>
+            <a href={url("download/")}>Download and install Paperling</a>, or
+            another Markdown app you like.
+          </li>
+          <li>Right-click any .md file and choose Open with.</li>
+          <li>Pick Choose another app, then select Paperling.</li>
+          <li>
+            Choose Always. On Windows 10, tick “Always use this app to open .md
+            files” before you confirm.
+          </li>
+        </ol>
+        <p>
+          If Paperling is not in the list, open it first and use Ctrl+O to find
+          your file.
+        </p>
+        <h2>Open .md files on a Mac</h2>
+        <ol>
+          <li>Copy Paperling into your Applications folder.</li>
+          <li>Select a .md file in Finder and press Cmd+I.</li>
+          <li>Under Open with, choose Paperling.</li>
+          <li>Click Change All to use it for every .md file.</li>
+        </ol>
+        <h2>Open .md files on Linux</h2>
+        <p>
+          Right-click a .md file in your file manager, open its Properties, and
+          look for Open With. Choose Paperling and set it as the default. The
+          exact words depend on your desktop. The .deb and .rpm packages add
+          Paperling to that list for you.
+        </p>
+        <h2>Open .md files on a phone</h2>
+        <p>
+          On Android, tap the file in your file manager and choose Paperling.{" "}
+          <a href={url("markdown-viewer-android/")}>
+            Here is how to set it up
+          </a>
+          . There is no iPhone or iPad version of Paperling.
+        </p>
+        <h2>What you get in Paperling</h2>
+        <p>
+          The file opens as a finished page, with headings, tables, code, math,
+          and diagrams in place. Switch to Edit or Split view to edit it. The
+          file stays an ordinary .md file in the folder where you keep it, so
+          every other app can still open it.
+        </p>
+      </article>
+      <Aside />
+    </div>
+  </div>
+</Base>

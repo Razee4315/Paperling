@@ -77,6 +77,39 @@ it("expands and collapses folders inline without navigating away", async () => {
     expect(screen.queryByRole("option", { name: /b.md/ })).toBeNull();
 });
 
+it("offers a deleted note back until it is dismissed (FILES-13)", async () => {
+    let deleted = false;
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+        if (cmd === "list_directory_files") {
+            const all = listings[(args as { directory: string }).directory] ?? [];
+            return deleted ? all.filter((entry) => entry.name !== "a.md") : all;
+        }
+        if (cmd === "trash_path") { deleted = true; return "C:/notes/.trash/a.md"; }
+        if (cmd === "restore_path") { deleted = false; return null; }
+        return null;
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const onPathChanged = vi.fn();
+    const props = { isOpen: true, onClose: vi.fn(), onFileSelect: vi.fn(), onPathChanged };
+    const { unmount } = render(<FileExplorer {...props} currentFilePath="C:/notes/a.md" />);
+    fireEvent.keyDown(await screen.findByRole("option", { name: /a.md/ }), { key: "Delete" });
+    await screen.findByRole("button", { name: "Undo" });
+    // Closing the panel must not take the promised way back with it.
+    unmount();
+    const { rerender } = render(<FileExplorer {...props} currentFilePath="C:/notes/a.md" />);
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    expect(onPathChanged).toHaveBeenCalledWith("C:/notes/a.md", null);
+
+    // Its tab closed, and the note now on screen lives in another folder.
+    rerender(<FileExplorer {...props} currentFilePath="C:/notes/sub/b.md" />);
+    await screen.findByRole("option", { name: /b.md/ });
+    fireEvent.click(undo);
+    await waitFor(() =>
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith("restore_path", { trashed: "C:/notes/.trash/a.md", original: "C:/notes/a.md" }),
+    );
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+});
+
 it("offers Duplicate, Copy path, and Reveal in folder and duplicates files cleanly", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd, args) => {
         if (cmd === "list_directory_files") return listings[(args as { directory: string }).directory] ?? [];

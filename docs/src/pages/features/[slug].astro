@@ -34,7 +34,7 @@ const shot = shots[feature.slug];
 ---
 
 <Base
-  title={feature.name + " for Markdown | Paperling"}
+  title={feature.pageTitle + " | Paperling"}
   description={feature.description}
   path={"features/" + feature.slug + "/"}
   crumbs={[
@@ -68,7 +68,7 @@ const shot = shots[feature.slug];
             <h2>Try it in a note</h2>
             <pre><code>{'Inline math: $E = mc^2$\n\nChemistry: $\\ce{2 H2 + O2 -> 2 H2O}$\n\n```mermaid\nflowchart LR\n  Thought --> Draft --> Share\n```'}</code></pre>
             <p>
-              Paste this into Code view, then open Split view to see the result.
+              Paste this into Edit view, then open Split view to see the result.
             </p>
           </>
         )}

@@ -21,7 +21,7 @@ export const comparisons = [
       ],
       [
         "Links",
-        "Same-folder wikilinks and backlinks",
+        "Wikilinks across subfolders, and backlinks",
         "Linked notes, graph view, and an extensible ecosystem",
       ],
       ["Sync", "No built-in sync service", "Optional Obsidian Sync service"],
@@ -49,7 +49,7 @@ export const comparisons = [
     rows: [
       [
         "Editing style",
-        "Reader, Code, and side-by-side Split views",
+        "Reader, Edit, and side-by-side Split views",
         "Seamless inline editing with a source-code mode",
       ],
       [
@@ -64,7 +64,7 @@ export const comparisons = [
       ],
       [
         "Focus tools",
-        "Focus, typewriter, and Zen modes",
+        "Typewriter and Zen modes",
         "Focus and typewriter modes",
       ],
       [
@@ -141,19 +141,19 @@ export const comparisons = [
       ],
       [
         "Editing approach",
-        "Reader, Code, and Split views",
+        "Reader, Split, and Edit views",
         "Real-time inline preview and source-code mode",
       ],
       ["Math", "KaTeX math and mhchem chemistry", "KaTeX math"],
       [
         "Writing tools",
-        "Focus, typewriter, slash commands, and table tools",
+        "Typewriter and Zen modes, slash commands, and table tools",
         "Focus, typewriter, and table editing",
       ],
       ["Export", "HTML, PDF, and Word with rendering caveats", "HTML and PDF"],
     ],
     verdict:
-      "Pick Paperling for Reader, Code, and Split views. Pick MarkText if you prefer inline preview.",
+      "Pick Paperling for Reader, Split, and Edit views. Pick MarkText if you prefer inline preview.",
     sources: [
       [
         "MarkText official repository and feature list",

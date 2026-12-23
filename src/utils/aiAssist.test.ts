@@ -64,13 +64,13 @@ describe("endpointLeaksKey", () => {
 
 describe("runAIAction config guards", () => {
     it("throws when endpoint missing", async () => {
-        await expect(runAIAction("rewrite", "hi", cfg({ endpoint: "" }))).rejects.toThrow(/endpoint not configured/i);
+        await expect(runAIAction("rewrite", "hi", cfg({ endpoint: "" }))).rejects.toThrow(/isn't set up yet/i);
     });
     it("throws for an invalid endpoint URL", async () => {
-        await expect(runAIAction("rewrite", "hi", cfg({ endpoint: "nope" }))).rejects.toThrow(/valid http/i);
+        await expect(runAIAction("rewrite", "hi", cfg({ endpoint: "nope" }))).rejects.toThrow(/isn't a valid link/i);
     });
     it("throws when model missing", async () => {
-        await expect(runAIAction("rewrite", "hi", cfg({ model: "" }))).rejects.toThrow(/model not configured/i);
+        await expect(runAIAction("rewrite", "hi", cfg({ model: "" }))).rejects.toThrow(/no ai model is chosen/i);
     });
     it("refuses to send a key over plain http to a remote host", async () => {
         const insecure = cfg({ endpoint: "http://192.168.1.50:11434/v1", apiKey: "sk-abc" });
@@ -113,12 +113,12 @@ describe("runAIAction request handling", () => {
 
     it("maps a 401 to an actionable message", async () => {
         respond(401, "unauthorized");
-        await expect(runAIAction("rewrite", "x", cfg())).rejects.toThrow(/api key invalid or unauthorized/i);
+        await expect(runAIAction("rewrite", "x", cfg())).rejects.toThrow(/didn't accept your api key/i);
     });
 
     it("throws on an empty response", async () => {
         respond(200, { choices: [{ message: { content: "" } }] });
-        await expect(runAIAction("rewrite", "x", cfg())).rejects.toThrow(/empty response/i);
+        await expect(runAIAction("rewrite", "x", cfg())).rejects.toThrow(/empty reply/i);
     });
 
     it("truncates a runaway response", async () => {
@@ -130,7 +130,7 @@ describe("runAIAction request handling", () => {
 
     it("maps a transport timeout to the shared header budget", async () => {
         mockAiFetch.mockRejectedValue(new Error("timed out"));
-        await expect(runAIAction("rewrite", "x", cfg())).rejects.toThrow("AI endpoint did not respond within 120s.");
+        await expect(runAIAction("rewrite", "x", cfg())).rejects.toThrow("The AI service didn't answer within 120 seconds.");
     });
 
     it("lets a user abort propagate as AbortError", async () => {

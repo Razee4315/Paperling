@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type Keyb
 import { parseFrontmatter } from "../utils/frontmatter";
 import { matchesBinding, isMac } from "../config/keybindings";
 import { applyReaderChange, applyReaderEdit, computeLineStarts, preloadReaderConverter, readerChange, readerEditRange, readerHtmlToMarkdown, readerIslands, READER_ISLAND_ATTR, type ReaderChange, type ReaderEditRange, type ReaderIsland, type ReaderIslandKind } from "../utils/readerEdits";
+import { t } from "../i18n";
 
 interface Cursor { start: number; anchor: number; focus: number }
 interface HistoryEntry { change: ReaderChange; before: Cursor; after: Cursor; group: string; time: number }
@@ -284,10 +285,10 @@ export function useReaderEditor(options: Options) {
     function activate(element: HTMLElement, position?: { anchor: number; focus: number }) {
         if (!latest.current.enabled || !latest.current.onChange) return;
         if (active.current?.element === element) return;
-        if (!initialize()) { setNotice("The preview is updating. Try again in a moment."); return; }
+        if (!initialize()) { setNotice(t("preview.readerUpdating")); return; }
         const range = resolveElement(element);
         if (!range || source().slice(range.start, range.end) !== range.source) {
-            setNotice("This block uses specialized Markdown. Edit it in Code.");
+            setNotice(t("preview.readerSpecial"));
             // A failed activation must not pin a snapshot without an active editor.
             if (!active.current) clearSnapshotState();
             return;
@@ -304,7 +305,7 @@ export function useReaderEditor(options: Options) {
         element.querySelectorAll("li").forEach((item) => knownItems.add(item));
         element.setAttribute("contenteditable", "true");
         element.setAttribute("role", "textbox");
-        element.setAttribute("aria-label", "Reader text block");
+        element.setAttribute("aria-label", t("preview.readerBlock"));
         element.setAttribute("aria-multiline", "true");
         element.classList.add("reader-editing-block");
         active.current = { element, range, original: range.source, html: cleanHtml(element), selection: { start: range.start, anchor: position?.anchor ?? 0, focus: position?.focus ?? position?.anchor ?? 0 } };
@@ -359,7 +360,7 @@ export function useReaderEditor(options: Options) {
 
     function replace(range: ReaderEditRange, replacement: string): { before: string; after: string } | null {
         const before = source(), after = applyReaderEdit(before, range, replacement);
-        if (after == null) { finish(); setNotice("The note changed elsewhere. Click the text again to continue safely."); return null; }
+        if (after == null) { finish(); setNotice(t("preview.changedClickAgain")); return null; }
         const end = range.end, delta = replacement.length - (end - range.start);
         if (delta !== 0) shiftsRef.current.push({ end, delta });
         for (const [element, other] of ranges.current) {
@@ -478,7 +479,7 @@ export function useReaderEditor(options: Options) {
         const position = cursor();
         selectText(edit.element, position.anchor, position.focus);
         const text = window.getSelection()?.toString() ?? "";
-        if (!text) { setNotice("Select the text to format as inline code."); return; }
+        if (!text) { setNotice(t("preview.selectForCode")); return; }
         const code = document.createElement("code"); code.textContent = text;
         command("insertHTML", code.outerHTML); // generated/escaped HTML, never clipboard HTML
     }
@@ -637,7 +638,7 @@ export function useReaderEditor(options: Options) {
         if (external) { h.undo = []; h.redo = []; h.expected = options.content; touch(); }
         if ((snapshot.current != null && (external || !options.enabled)) || (active.current && !active.current.element.isConnected)) {
             pending.current = null; finish();
-            if (external) setNotice("The note changed elsewhere. Click the text to continue.");
+            if (external) setNotice(t("preview.changedClick"));
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [options.content, options.docKey, options.enabled]);

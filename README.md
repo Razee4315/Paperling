@@ -76,8 +76,7 @@ Dark, Graphite, Nord, Midnight, Light, Paper, and Dracula — all tuned for WCAG
 ### <img src="images/art/icon-pencil.png" width="26" alt=""> Writing
 
 - **Clean Interface** — minimal UI that stays out of your way
-- **Reader / Code / Split view** — Ctrl+E to toggle, Ctrl+\\ for split with bidirectional scroll sync
-- **Focus mode** — dim non-active lines so you can think
+- **Reader / Split / Edit views** — Ctrl+E to toggle, Ctrl+\\ for split with bidirectional scroll sync
 - **Typewriter mode** — caret stays vertically centered
 - **Formatting toolbar** (toggleable) and shortcuts: Ctrl+B / Ctrl+I / Ctrl+K / Ctrl+/
 - **Slash commands** — type `/` at line start for headings, lists, tables, math, mermaid, callouts, and more
@@ -254,7 +253,7 @@ A few essentials — press `?` inside the app for the full searchable list.
 | Open file               | Ctrl+O                             |
 | Save                    | Ctrl+S                             |
 | Save As                 | Ctrl+Shift+S                       |
-| Toggle Reader / Code    | Ctrl+E                             |
+| Toggle Reader / Edit    | Ctrl+E                             |
 | Toggle Split view       | Ctrl+\\                            |
 | File explorer / Outline | Ctrl+Shift+E / Ctrl+Shift+O        |
 | Find / Replace          | Ctrl+F / Ctrl+H                    |

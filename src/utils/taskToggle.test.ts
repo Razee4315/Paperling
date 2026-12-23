@@ -1,0 +1,32 @@
+import { describe, expect, it } from "vitest";
+import { setTaskAtLine } from "./taskToggle";
+
+describe("setTaskAtLine (TASK-02)", () => {
+    it.each([
+        ["- [ ] a", "- [x] a"],
+        ["* [ ] a", "* [x] a"],
+        ["1. [ ] a", "1. [x] a"],
+        ["12) [ ] a", "12) [x] a"],
+        ["    3. [ ] nested", "    3. [x] nested"],
+        ["> - [ ] quoted", "> - [x] quoted"],
+        ["> > 1. [ ] deep", "> > 1. [x] deep"],
+        [">- [ ] tight", ">- [x] tight"],
+        ["- 1. [ ] item in item", "- 1. [x] item in item"],
+    ])("ticks %j", (before, after) => {
+        expect(setTaskAtLine(`x\n${before}\ny`, 2, true)).toBe(`x\n${after}\ny`);
+        expect(setTaskAtLine(`x\n${after}\ny`, 2, false)).toBe(`x\n${before}\ny`);
+    });
+
+    it("keeps CRLF line endings and every other byte", () => {
+        expect(setTaskAtLine("a\r\n1. [ ] b\r\n- [ ] c\r\n", 2, true)).toBe("a\r\n1. [x] b\r\n- [ ] c\r\n");
+    });
+
+    it.each(["plain", "> [ ] not a task", "[ ] not a task", "- [link](x)", "- [ ]no space", ""])("refuses %j", (line) => {
+        expect(setTaskAtLine(line, 1, true)).toBeNull();
+    });
+
+    it("refuses a line outside the document", () => {
+        expect(setTaskAtLine("- [ ] a", 2, true)).toBeNull();
+        expect(setTaskAtLine("- [ ] a", 0, true)).toBeNull();
+    });
+});

@@ -59,7 +59,7 @@ import { TableToolbar } from "./TableToolbar";
 import { pasteUrlOnSelection, pasteUrlAutolink, pasteTsvAsTable, htmlToMarkdown } from "../utils/smartPaste";
 import { livePreview as livePreviewExtension } from "../utils/livePreview";
 import { getAIEnabled, setTextDirection } from "../utils/persistence";
-import { t as tr } from "../i18n";
+import { t as tr, useI18n } from "../i18n";
 import { createDirectionChord, type TextDirection } from "../utils/textDirection";
 import { textDirectionExtension } from "../utils/editorDirection";
 import { IS_MOBILE } from "../utils/platform";
@@ -71,7 +71,7 @@ import { linkAt, type EditorLink } from "../utils/editorLinks";
 import { locateText } from "../utils/revealText";
 import { highlightCaretLine } from "../utils/caretLineHighlight";
 import { loadEmojiNames, matchEmojiPrefix, rankEmoji } from "../utils/emoji";
-import { EDITOR_COMMAND_EVENT, TEXT_COMMAND_HINTS, textCommandSpec, type FoldCommandId, type TextCommandId } from "../utils/textCommands";
+import { EDITOR_COMMAND_EVENT, textCommandHint, textCommandSpec, type FoldCommandId, type TextCommandId } from "../utils/textCommands";
 import type { HandoffOptions, Scroller } from "../utils/scrollSync";
 
 interface CodeEditorProps {
@@ -391,6 +391,8 @@ function CodeEditorImpl({
     docKey = null,
     onOpenLink,
 }: CodeEditorProps) {
+    // Re-renders on a language switch; strings come from the module-level `tr`.
+    const { locale } = useI18n();
     const containerRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<EditorView | null>(null);
 
@@ -588,14 +590,14 @@ function CodeEditorImpl({
         const view = viewRef.current;
         if (!view) return;
         if (!aiConfigRef.current?.endpoint) {
-            onNoticeRef.current?.("AI isn't set up yet: add an endpoint in Settings, AI section, to enable AI assist.");
+            onNoticeRef.current?.(tr("editor.aiNotSetUp"));
             return;
         }
         const sel = view.state.selection.main;
         if (sel.from === sel.to) {
             // Every remaining AI action needs a selection; opening the bubble with
             // an empty selection would show no action buttons at all.
-            onNoticeRef.current?.("Select some text to use AI assist.");
+            onNoticeRef.current?.(tr("editor.aiNeedsSelection"));
             return;
         }
         const coords = view.coordsAtPos(sel.head);
@@ -836,6 +838,8 @@ function CodeEditorImpl({
             foldKeys,
             updateListener,
             pasteHandler,
+            // A function, so the name follows the interface language. A11Y-04.
+            EditorView.contentAttributes.of(() => ({ "aria-label": tr("editor.ariaLabel") })),
             EditorView.theme({ "&": { outline: "none" } }),
         ];
 
@@ -909,6 +913,14 @@ function CodeEditorImpl({
         // Created once; prop changes flow in via the effects + refs below.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+
+    // An empty transaction makes the view read its translated name again.
+    const namedInRef = useRef(locale);
+    useEffect(() => {
+        if (namedInRef.current === locale) return;
+        namedInRef.current = locale;
+        viewRef.current?.dispatch({});
+    }, [locale]);
 
     // Helper used by the editing keymap: run a (tested) editorActions function and
     // apply its result, or fall through to CodeMirror's default if it returns null.
@@ -1063,7 +1075,7 @@ function CodeEditorImpl({
         const imageFile = getImageFromClipboard(event);
         if (imageFile) {
             event.preventDefault();
-            if (!filePathRef.current) { onErrorRef.current?.("Please save your file first before pasting images."); return true; }
+            if (!filePathRef.current) { onErrorRef.current?.(tr("editor.saveBeforeImage")); return true; }
             const targetPath = filePathRef.current;
             const originDocKey = docKeyRef.current;
             const sel = view.state.selection.main;
@@ -1080,7 +1092,7 @@ function CodeEditorImpl({
                     onImagePasteRef.current?.();
                 } catch (error) {
                     const msg = typeof error === "string" ? error : (error as { message?: string })?.message;
-                    onErrorRef.current?.(msg || "Failed to save image. Please try again.");
+                    onErrorRef.current?.(msg || tr("editor.imageSaveFailed"));
                 }
             })();
             return true;
@@ -1347,7 +1359,7 @@ function CodeEditorImpl({
             if (reviewingRef.current) return;
             const spec = textCommandSpec(view.state, id, new Date());
             if (spec) view.dispatch(spec);
-            else onNoticeRef.current?.(TEXT_COMMAND_HINTS[id] ?? "Nothing to do here");
+            else onNoticeRef.current?.(textCommandHint(id));
             view.focus();
         };
         window.addEventListener(EDITOR_COMMAND_EVENT, onCommand);
@@ -1925,11 +1937,11 @@ function CodeEditorImpl({
             {reviewActive && (
                 <div className="flex items-center gap-2 px-3 h-9 shrink-0 bg-[var(--bg-secondary)] border-b border-[var(--accent)] text-xs no-select">
                     <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse"></span>
-                    <span className="text-[var(--text-primary)] font-medium">AI suggested changes</span>
-                    <span className="text-[var(--text-muted)] hidden sm:inline">accept or reject each below, or all at once:</span>
+                    <span className="text-[var(--text-primary)] font-medium">{tr("editor.reviewTitle")}</span>
+                    <span className="text-[var(--text-muted)] hidden sm:inline">{tr("editor.reviewHint")}</span>
                     <div className="ml-auto flex items-center gap-1.5">
-                        <button onClick={rejectAllChanges} className="px-2.5 py-1 rounded-[var(--radius-sm)] font-medium text-[var(--danger)] hover:bg-[var(--danger)]/10 transition-colors">Reject all</button>
-                        <button onClick={acceptAllChanges} className="px-2.5 py-1 rounded-[var(--radius-sm)] font-medium bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 transition-colors">Accept all</button>
+                        <button onClick={rejectAllChanges} className="px-2.5 py-1 rounded-[var(--radius-sm)] font-medium text-[var(--danger)] hover:bg-[var(--danger)]/10 transition-colors">{tr("editor.rejectAll")}</button>
+                        <button onClick={acceptAllChanges} className="px-2.5 py-1 rounded-[var(--radius-sm)] font-medium bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 transition-colors">{tr("editor.acceptAll")}</button>
                     </div>
                 </div>
             )}
@@ -1974,7 +1986,7 @@ function CodeEditorImpl({
                             if (v && range && v.state.doc.sliceString(range.from, range.to) === range.text) {
                                 v.dispatch({ changes: { from: range.from, to: range.to, insert: out }, selection: { anchor: range.from + out.length } });
                             } else {
-                                onNoticeRef.current?.("The selected text changed while AI was working, so nothing was replaced. Use Insert, or run it again.");
+                                onNoticeRef.current?.(tr("editor.aiTextChanged"));
                             }
                             aiRangeRef.current = null;
                             setAIBubble(null);

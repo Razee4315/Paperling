@@ -8,6 +8,7 @@
 
 import { EditorSelection, type EditorState, type TransactionSpec } from "@codemirror/state";
 import { upsertToc } from "./tableOfContents";
+import { t } from "../i18n";
 
 export type SortMode = "asc" | "desc" | "unique";
 export type CaseMode = "upper" | "lower" | "title";
@@ -88,7 +89,7 @@ function insertSpec(state: EditorState, text: string): TransactionSpec {
 }
 
 /** The transaction for a command, or null when the selection gives it nothing
- *  to work on (see TEXT_COMMAND_HINTS). */
+ *  to work on (see textCommandHint). */
 export function textCommandSpec(state: EditorState, id: TextCommandId, now: Date): TransactionSpec | null {
     switch (id) {
         case "sortAsc": return sortSpec(state, "asc");
@@ -111,13 +112,17 @@ export function textCommandSpec(state: EditorState, id: TextCommandId, now: Date
     }
 }
 
-/** What to tell the user when a command returns null. */
-export const TEXT_COMMAND_HINTS: Partial<Record<TextCommandId, string>> = {
-    sortAsc: "Select two or more lines to sort",
-    sortDesc: "Select two or more lines to sort",
-    sortUnique: "Select two or more lines to sort",
-    upper: "Select some text first",
-    lower: "Select some text first",
-    title: "Select some text first",
-    toc: "Add some headings first",
-};
+/** What to tell the user when a command returns null. A function, so the
+ *  sentence follows the current language. */
+export function textCommandHint(id: TextCommandId): string {
+    switch (id) {
+        case "sortAsc":
+        case "sortDesc":
+        case "sortUnique": return t("editor.hintSortLines");
+        case "upper":
+        case "lower":
+        case "title": return t("editor.hintSelectText");
+        case "toc": return t("editor.hintAddHeadings");
+        default: return t("editor.hintNothing");
+    }
+}

@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import { Window } from "@tauri-apps/api/window";
 import { formatShortcut } from "../config/keybindings";
 import { MAC_WINDOW } from "../utils/platform";
+import { t } from "../i18n";
 
 // Fullscreen-transition timing. The cover fades IN over FS_FADE_IN_MS (kept in
 // sync with the cover's Tailwind duration class) and we wait that long before
@@ -136,7 +137,7 @@ export function useFullscreen(notify: (message: string) => void): FullscreenCont
         wasMaximizedRef.current = await w.isMaximized();
         if (wasMaximizedRef.current) await w.unmaximize();
         await w.setFullscreen(true);
-        notify(`Fullscreen on — press ${formatShortcut("fullscreen")} to exit`);
+        notify(t("toast.fullscreenOn", { shortcut: formatShortcut("fullscreen") }));
       } else {
         await w.setFullscreen(false);
         if (wasMaximizedRef.current) await w.maximize();

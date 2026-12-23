@@ -34,7 +34,7 @@ import {
     getAIHistoryTurns, setAIHistoryTurns, AI_HISTORY_TURNS_MAX,
     getAIIconAnimation, setAIIconAnimation,
 } from "../utils/persistence";
-import { AI_PROVIDERS, matchProvider, type AIProvider } from "../utils/aiProviders";
+import { matchProvider, visibleProviders, type AIProvider } from "../utils/aiProviders";
 import { attachFocusTrap } from "../utils/focusTrap";
 import {
     changeLocale,
@@ -65,13 +65,15 @@ const AI_SHORTCUT = IS_MAC ? "⌘J" : "Alt+J";
 interface SettingsModalProps {
     isOpen: boolean;
     onClose: () => void;
+    /** Section to show first: an AI error's "Open settings" goes to AI. SET-12. */
+    initialSection?: SettingsSection;
 }
 
-type Section = "appearance" | "editor" | "shortcuts" | "ai" | "about";
+export type SettingsSection = "appearance" | "editor" | "shortcuts" | "ai" | "about";
 
 // Labels are translation KEYS, resolved at render: the list itself is
 // module-level (it never changes), the language does.
-const sections: Array<{ id: Section; labelKey: TKey; icon: string }> = [
+const sections: Array<{ id: SettingsSection; labelKey: TKey; icon: string }> = [
     { id: "appearance", labelKey: "settings.sectionAppearance", icon: "palette" },
     { id: "editor", labelKey: "settings.sectionEditor", icon: "edit" },
     { id: "shortcuts", labelKey: "settings.sectionShortcuts", icon: "keyboard" },
@@ -87,14 +89,14 @@ const sections: Array<{ id: Section; labelKey: TKey; icon: string }> = [
 // rows). Kept dictionary-driven across the upstream 1.2.0 merge.
 // The names printed on the rows are searchable too: "reading width", copied
 // straight off the screen, used to answer "No settings match". SET-07.
-const SECTION_LABELS: Record<Section, TKey[]> = {
+const SECTION_LABELS: Record<SettingsSection, TKey[]> = {
     appearance: ["settings.sectionAppearance", "settings.language", "settings.theme", "settings.themeSystem", "settings.themeLight", "settings.themePaper", "settings.themeGraphite", "settings.themeDark", "settings.themeNord", "settings.themeMidnight", "settings.themeDracula", "settings.accentColor", "settings.font", "settings.fontSize"],
     editor: ["settings.sectionEditor", "settings.toolbar", "settings.livePreview", "settings.spellCheck", "settings.autoCloseBrackets", "settings.wordWrap", "settings.folding", "settings.typewriter", "settings.vim", "settings.autosave", "settings.openInReader", "settings.keepHistory", "settings.clearHistory", "settings.reopenSession", "settings.readingWidth", "settings.readableLength", "settings.readerEditing", "settings.remoteImages", "settings.textDirection", "settings.directionChord", "settings.zenMode", "settings.customCss"],
     shortcuts: ["settings.sectionShortcuts"],
     ai: ["settings.sectionAi", "settings.aiProvider", "settings.aiEndpoint", "settings.aiModel", "settings.aiApiKey", "settings.aiHistoryDepth"],
     about: ["settings.sectionAbout"],
 };
-const sectionKeywords = (id: Section): string =>
+const sectionKeywords = (id: SettingsSection): string =>
     `${t(`settings.keywords.${id}` as TKey)} ${SECTION_LABELS[id].map((key) => t(key)).join(" ")}`.toLowerCase();
 
 // Theme names are translated; the ones that are proper nouns (Nord, Dracula)
@@ -380,11 +382,11 @@ function LanguageRow({ value, onChange }: { value: LocalePreference; onChange: (
     );
 }
 
-export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
+export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }: SettingsModalProps) {
     const dialogRef = useRef<HTMLDivElement>(null);
     const { t } = useI18n();
     const preference = useLocalePreference();
-    const [section, setSection] = useState<Section>("appearance");
+    const [section, setSection] = useState<SettingsSection>(initialSection);
     const [filter, setFilter] = useState("");
     const { theme, setTheme, followSystem, setFollowSystem, accent, setAccent, font, setFont, customFont, setCustomFont, fontSize, setFontSize } = useTheme();
 
@@ -716,13 +718,15 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                             >
                                                 {t("settings.accentThemeDefault")}
                                             </button>
-                                            {ACCENT_CHOICES.filter((a) => a.id !== "default").map((a) => (
+                                            {ACCENT_CHOICES.filter((a) => a.id !== "default").map((a) => {
+                                                const name = t(`settings.accent${a.id.charAt(0).toUpperCase()}${a.id.slice(1)}` as TKey);
+                                                return (
                                                 <button
                                                     key={a.id}
                                                     onClick={() => setAccent(a.id)}
                                                     aria-pressed={accent === a.id}
-                                                    title={a.name}
-                                                    aria-label={t("settings.accentColorAria", { name: a.name })}
+                                                    title={name}
+                                                    aria-label={t("settings.accentColorAria", { name })}
                                                     className={`w-8 h-8 rounded-full transition-all ${
                                                         accent === a.id
                                                             ? "ring-2 ring-[var(--text-primary)] ring-offset-2 ring-offset-[var(--bg-primary)]"
@@ -730,7 +734,8 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                                     }`}
                                                     style={{ backgroundColor: a.color ?? undefined }}
                                                 />
-                                            ))}
+                                                );
+                                            })}
                                         </div>
                                     </section>
                                 )}
@@ -1012,7 +1017,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                                     <div>
                                         <span className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">{t("settings.aiProvider")}</span>
                                         <div className="mt-1 flex flex-wrap gap-2" role="group" aria-label={t("settings.aiProviderPresets")}>
-                                            {AI_PROVIDERS.map((p) => {
+                                            {visibleProviders(ai.endpoint).map((p) => {
                                                 const active = activeProvider?.id === p.id;
                                                 return (
                                                     <button

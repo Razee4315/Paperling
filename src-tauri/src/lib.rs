@@ -6,100 +6,101 @@ mod text_encoding;
 use commands::{
     create_folder, exit_app, find_backlinks, get_ai_key, get_file_info, get_incoming_file,
     get_notes_dir, import_dropped_image, list_directory_files, list_workspace_notes, read_file,
-    read_image_file, rename_path, save_file, save_image, search_files, set_ai_key, trash_path,
-    write_export_file,
+    read_image_file, rename_path, restore_path, save_file, save_image, search_files, set_ai_key,
+    trash_path, write_export_file,
 };
+use std::collections::VecDeque;
 use std::sync::Mutex;
-// Both traits are only exercised by the desktop single-instance closure and
-// the macOS open-documents path (state + window lookup, event emit); on mobile
-// they would be unused imports.
+// Both traits are only exercised by `hand_over` below (state + window lookup,
+// event emit); on mobile they would be unused imports.
 #[cfg(desktop)]
 use tauri::{Emitter, Manager};
 
-/// File the OS asked us to open at launch (double-clicking a .md): from argv
-/// on Windows/Linux, from an open-documents event on macOS. Held until the
-/// frontend asks for it via `get_cli_file`.
-#[derive(Default)]
-struct LaunchFile {
-    file: Option<String>,
-    /// Set once the frontend has pulled. After that, a macOS open-documents
-    /// event must be pushed to the running window instead of stashed. BOOT-02.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pulled: bool,
-}
-
-struct CliFile(Mutex<LaunchFile>);
+/// Files the OS asked us to open (double-clicking a .md): from argv on
+/// Windows/Linux, from an open-documents event on macOS. They wait here until
+/// the frontend takes them, one per `get_cli_file` call.
+///
+/// Every path goes through this queue, also while the app is running. Opening
+/// three selected notes with the app closed starts three processes on Windows:
+/// the first becomes the app, and the other two hand over their path while the
+/// first is still starting. Those were pushed as events that no listener heard
+/// yet, so only one note opened. BOOT-07.
+struct OsFiles(Mutex<VecDeque<String>>);
 
 /// Markdown under its common extensions, compared case-insensitively. A
 /// double-clicked `README.MD` (common on Windows) used to be ignored, so the
-/// app opened the last session instead of the file. BOOT-04. Plain `.txt` is
-/// deliberately absent: Paperling is not registered for it. HTML is here for
-/// "Open with", though not in fileAssociations: Paperling must not compete with
-/// the browser as the default app for web pages (#295).
-const LAUNCH_EXTENSIONS: [&str; 7] = ["md", "markdown", "mdown", "mkd", "mdx", "html", "htm"];
+/// app opened the last session instead of the file. BOOT-04. Plain text and HTML
+/// are here for "Open with", though not in fileAssociations: Paperling must not
+/// compete with the system's text editor or browser as the default app (#295).
+/// "Open with" on a .txt used to start the app and then ignore the file. BOOT-08.
+const LAUNCH_EXTENSIONS: [&str; 9] =
+    ["md", "markdown", "mdown", "mkd", "mdx", "txt", "text", "html", "htm"];
 
-fn is_markdown(path: &str) -> bool {
+fn is_document(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| LAUNCH_EXTENSIONS.iter().any(|known| ext.eq_ignore_ascii_case(known)))
 }
 
-/// First markdown path among the process arguments (skipping argv[0]).
-fn md_arg(args: &[String]) -> Option<String> {
-    args.iter().skip(1).find(|a| is_markdown(a)).cloned()
+/// Every document among the process arguments (skipping argv[0]), as absolute
+/// paths. `paperling notes.md` in a terminal names a file next to that
+/// terminal's folder, which a running Paperling started elsewhere could not
+/// find, and which the next launch's session restore could not find either.
+/// BOOT-08.
+fn document_args(args: &[String], cwd: &str) -> Vec<String> {
+    args.iter()
+        .skip(1)
+        .filter(|a| is_document(a))
+        .map(|a| {
+            let joined = std::path::Path::new(cwd).join(a);
+            let absolute = std::path::absolute(&joined).unwrap_or(joined);
+            absolute.to_string_lossy().into_owned()
+        })
+        .collect()
 }
 
-/// First markdown file among the URLs of a macOS open-documents event.
+/// Every document among the URLs of a macOS open-documents event.
 /// `to_file_path` percent-decodes, so paths with spaces come back intact.
 #[cfg(target_os = "macos")]
-fn md_url(urls: &[tauri::Url]) -> Option<String> {
+fn document_urls(urls: &[tauri::Url]) -> Vec<String> {
     urls.iter()
         .filter(|u| u.scheme() == "file")
         .filter_map(|u| u.to_file_path().ok())
         .map(|p| p.to_string_lossy().into_owned())
-        .find(|p| is_markdown(p))
+        .filter(|p| is_document(p))
+        .collect()
 }
 
-/// Stash the path for the frontend's pull, or hand it back to be pushed when
-/// the frontend has already pulled.
-#[cfg(any(target_os = "macos", test))]
-fn stash_unless_pulled(launch: &mut LaunchFile, path: String) -> Option<String> {
-    if launch.pulled {
-        return Some(path);
-    }
-    launch.file = Some(path);
-    None
-}
-
-fn take_launch_file(launch: &mut LaunchFile) -> Option<String> {
-    launch.pulled = true;
-    launch.file.take()
-}
-
-/// macOS never puts a double-clicked file in argv. Finder launches (or
-/// re-activates) the app and then sends an open-documents Apple Event, which
-/// Tauri surfaces as `RunEvent::Opened`. Without this the file was dropped and
-/// the last session restored, cold or warm; the single-instance plugin can't
-/// help because macOS doesn't start a second process. BOOT-02.
-///
-/// Before the frontend has pulled (cold start), stash the path for
-/// `get_cli_file`, the same PULL model argv uses. After that, push it through
-/// the existing `file-open-from-cli` listener. Deciding under the lock means a
-/// path can't slip between the stash and the pull.
-#[cfg(target_os = "macos")]
-fn open_os_file(app: &tauri::AppHandle, path: String) {
-    let forward = stash_unless_pulled(
-        &mut app.state::<CliFile>().0.lock().unwrap_or_else(|e| e.into_inner()),
-        path,
-    );
-    let Some(path) = forward else { return };
-    if let Some(window) = app.get_webview_window("main") {
+/// Surface the window, queue the files and tell the frontend to look. The event
+/// carries nothing: a frontend that is not listening yet finds the files in the
+/// queue when it starts, so it does not matter which side is ready first.
+#[cfg(desktop)]
+fn hand_over(app: &tauri::AppHandle, paths: Vec<String>) {
+    let window = app.get_webview_window("main");
+    if let Some(window) = &window {
         let _ = window.unminimize();
         let _ = window.set_focus();
-        let _ = window.emit("file-open-from-cli", path);
+    }
+    if paths.is_empty() {
+        return;
+    }
+    app.state::<OsFiles>()
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(paths);
+    if let Some(window) = &window {
+        let _ = window.emit("file-open-from-cli", ());
     }
 }
+
+// macOS never puts a double-clicked file in argv. Finder launches (or
+// re-activates) the app and then sends an open-documents Apple Event, which
+// Tauri surfaces as `RunEvent::Opened`. Without this the file was dropped and
+// the last session restored, cold or warm; the single-instance plugin can't
+// help because macOS doesn't start a second process. BOOT-02.
+// The run loop at the end of `run` hands those files to `hand_over`.
 
 /// PULL model for the OS-opened file. The old design pushed an event after a
 /// fixed 500 ms sleep, which raced the webview: on slow cold starts the event
@@ -107,15 +108,45 @@ fn open_os_file(app: &tauri::AppHandle, path: String) {
 /// last-session restore won and the app showed the previous file instead of
 /// the one the user double-clicked. Now the frontend asks for the path when
 /// it is actually ready, before deciding whether to restore the last session.
-/// `take()` so a webview reload doesn't re-open it.
+/// Taken from the queue, so a webview reload doesn't re-open it.
 #[tauri::command]
-fn get_cli_file(state: tauri::State<CliFile>) -> Option<String> {
-    take_launch_file(&mut state.0.lock().unwrap_or_else(|e| e.into_inner()))
+fn get_cli_file(state: tauri::State<OsFiles>) -> Option<String> {
+    state.0.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
+}
+
+/// Id of the macOS menu's Quit item, see `mac_menu`.
+#[cfg(target_os = "macos")]
+const QUIT_ID: &str = "paperling-quit";
+
+/// Tauri's default macOS menu with a Quit that asks first. CLOSE-04.
+///
+/// The default Quit item sends `terminate:` to NSApp. tao's delegate implements
+/// only `applicationWillTerminate:`, so AppKit ends the process there and then:
+/// no window close request, no exit request, and Cmd+Q walked past the
+/// unsaved-changes dialog. This one closes the main window instead, which is
+/// what the red button does.
+#[cfg(target_os = "macos")]
+fn mac_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+    let menu = Menu::default(app)?;
+    // The app's own menu comes first, and Quit is its last item.
+    if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
+        let count = app_menu.items()?.len();
+        if count > 0 {
+            app_menu.remove_at(count - 1)?;
+        }
+        let quit = MenuItem::with_id(app, QUIT_ID, "Quit Paperling", true, Some("CmdOrCtrl+Q"))?;
+        app_menu.append(&quit)?;
+    }
+    Ok(menu)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let cli_file = md_arg(&std::env::args().collect::<Vec<_>>());
+    let cwd = std::env::current_dir()
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let cli_files = document_args(&std::env::args().collect::<Vec<_>>(), &cwd);
 
     // Desktop reassigns `builder` twice below (single-instance, window-state);
     // both blocks are compiled out on mobile, where the plain chain needs no
@@ -133,14 +164,8 @@ pub fn run() {
     // activity per app — there is no second process to forward from.
     #[cfg(desktop)]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-                if let Some(path) = md_arg(&argv) {
-                    let _ = window.emit("file-open-from-cli", path);
-                }
-            }
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            hand_over(app, document_args(&argv, &cwd));
         }));
     }
 
@@ -178,6 +203,24 @@ pub fn run() {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.menu(mac_menu).on_menu_event(|app, event| {
+            if event.id().as_ref() != QUIT_ID {
+                return;
+            }
+            match app.get_webview_window("main") {
+                Some(window) => {
+                    // The question must be on screen, not in the Dock.
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                    let _ = window.close();
+                }
+                None => app.exit(0),
+            }
+        });
+    }
+
     builder
         .setup(|_app| {
             // Updater (GitHub latest.json) + process (relaunch after install)
@@ -206,10 +249,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .manage(CliFile(Mutex::new(LaunchFile {
-            file: cli_file,
-            ..Default::default()
-        })))
+        .manage(OsFiles(Mutex::new(cli_files.into())))
         .manage(ai::AiCancel::default())
         .invoke_handler(tauri::generate_handler![
             read_file,
@@ -222,6 +262,7 @@ pub fn run() {
             create_folder,
             rename_path,
             trash_path,
+            restore_path,
             save_image,
             import_dropped_image,
             list_workspace_notes,
@@ -241,71 +282,69 @@ pub fn run() {
         .run(|_app, _event| {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = _event {
-                if let Some(path) = md_url(&urls) {
-                    open_os_file(_app, path);
-                }
+                hand_over(_app, document_urls(&urls));
             }
         });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{md_arg, stash_unless_pulled, take_launch_file, LaunchFile};
-
-    #[test]
-    fn os_opened_file_is_stashed_until_the_frontend_pulls() {
-        let mut launch = LaunchFile::default();
-        // Cold start: the event beats the frontend, so the path waits for the pull.
-        assert_eq!(stash_unless_pulled(&mut launch, "/a.md".into()), None);
-        assert_eq!(take_launch_file(&mut launch), Some("/a.md".into()));
-        // Warm: once pulled, later files are handed back to be pushed, not stashed.
-        assert_eq!(stash_unless_pulled(&mut launch, "/b.md".into()), Some("/b.md".into()));
-        assert_eq!(take_launch_file(&mut launch), None);
-    }
+    use super::{document_args, is_document};
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn md_url_decodes_file_urls_and_skips_the_rest() {
+    fn document_urls_decodes_file_urls_and_skips_the_rest() {
         let u = |s: &str| tauri::Url::parse(s).unwrap();
         assert_eq!(
-            super::md_url(&[u("file:///Users/me/My%20Notes/a.md")]),
-            Some("/Users/me/My Notes/a.md".into())
+            super::document_urls(&[u("file:///Users/me/My%20Notes/a.md")]),
+            vec!["/Users/me/My Notes/a.md".to_string()]
         );
+        // Several files selected in Finder arrive in one event. BOOT-07.
         assert_eq!(
-            super::md_url(&[u("file:///tmp/a.txt"), u("file:///tmp/b.markdown")]),
-            Some("/tmp/b.markdown".into())
+            super::document_urls(&[u("file:///tmp/a.png"), u("file:///tmp/b.markdown"), u("file:///tmp/c.txt")]),
+            vec!["/tmp/b.markdown".to_string(), "/tmp/c.txt".to_string()]
         );
-        assert_eq!(super::md_url(&[u("https://example.com/a.md")]), None);
+        assert!(super::document_urls(&[u("https://example.com/a.md")]).is_empty());
     }
 
     fn v(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
     }
 
-    #[test]
-    fn md_arg_skips_argv0_and_finds_markdown() {
-        assert_eq!(md_arg(&v(&["paperling.exe", "C:\\notes\\a.md"])), Some("C:\\notes\\a.md".into()));
-        assert_eq!(md_arg(&v(&["paperling.exe", "C:\\notes\\b.markdown"])), Some("C:\\notes\\b.markdown".into()));
-        // BOOT-04: extension case and the other Markdown extensions.
-        assert_eq!(md_arg(&v(&["paperling.exe", "README.MD"])), Some("README.MD".into()));
-        assert_eq!(md_arg(&v(&["paperling.exe", "page.mdx"])), Some("page.mdx".into()));
-        assert_eq!(md_arg(&v(&["paperling.exe", "notes.mdown"])), Some("notes.mdown".into()));
-        assert_eq!(md_arg(&v(&["paperling.exe", "notes.md.bak"])), None);
+    /// An absolute path in this system's spelling.
+    fn abs(name: &str) -> String {
+        std::env::temp_dir().join(name).to_string_lossy().into_owned()
     }
 
     #[test]
-    fn md_arg_ignores_non_markdown_and_flags() {
-        assert_eq!(md_arg(&v(&["paperling.exe"])), None);
-        assert_eq!(md_arg(&v(&["paperling.exe", "--flag", "notes.txt"])), None);
+    fn is_document_knows_the_extensions() {
+        // BOOT-04: extension case and the other Markdown extensions. BOOT-08:
+        // plain text, for "Open with".
+        for name in ["README.MD", "page.mdx", "notes.mdown", "b.markdown", "todo.txt", "page.html"] {
+            assert!(is_document(name), "{name}");
+        }
+        for name in ["notes.md.bak", "photo.png", "--flag", ""] {
+            assert!(!is_document(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn document_args_skips_argv0_flags_and_other_files() {
         // argv[0] itself never matches, even if the exe path looked odd
-        assert_eq!(md_arg(&v(&["weird.md"])), None);
+        assert!(document_args(&v(&["weird.md"]), "").is_empty());
+        assert!(document_args(&v(&["paperling.exe", "--flag", "photo.png"]), "").is_empty());
     }
 
     #[test]
-    fn md_arg_takes_first_markdown_among_args() {
-        assert_eq!(
-            md_arg(&v(&["paperling.exe", "--verbose", "x.md", "y.md"])),
-            Some("x.md".into())
-        );
+    fn document_args_takes_every_document_in_order() {
+        let (x, y) = (abs("x.md"), abs("y.txt"));
+        let found = document_args(&v(&["paperling.exe", "--verbose", &x, &y]), "");
+        assert_eq!(found, vec![x, y]);
+    }
+
+    #[test]
+    fn document_args_resolves_a_relative_path_against_the_callers_folder() {
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        assert_eq!(document_args(&v(&["paperling", "./notes.md"]), &cwd), vec![abs("notes.md")]);
     }
 }

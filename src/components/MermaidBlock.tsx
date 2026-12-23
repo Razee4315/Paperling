@@ -395,6 +395,7 @@ const MermaidView = memo(function MermaidView({
             {onFullscreen && (
                 <button
                     type="button"
+                    data-diagram-fullscreen
                     aria-label={t("mermaid.fullscreenAria")}
                     title={t("mermaid.fullscreenTitle")}
                     className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -530,7 +531,7 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
             .catch((err: unknown) => {
                 removeRenderLeftovers(renderId);
                 if (cancelled) return;
-                const msg = err instanceof Error ? err.message : "Diagram failed to render";
+                const msg = err instanceof Error ? err.message : t("mermaid.renderFailed");
                 setError(msg);
             });
         return () => { cancelled = true; };
@@ -551,7 +552,7 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
         document.addEventListener("keydown", onKey, true);
         return () => {
             document.removeEventListener("keydown", onKey, true);
-            fsTriggerRef.current?.querySelector<HTMLElement>('[aria-label="View diagram fullscreen"]')?.focus();
+            fsTriggerRef.current?.querySelector<HTMLElement>("[data-diagram-fullscreen]")?.focus();
         };
     }, [fullscreen]);
 

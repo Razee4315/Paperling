@@ -4,7 +4,9 @@
  * with `stream: true` so the panel can render tokens as they arrive.
  */
 
-import { isValidEndpoint, endpointLeaksKey, INSECURE_KEY_MESSAGE, type AIConfig } from "./aiConfig";
+import { isValidEndpoint, endpointLeaksKey, type AIConfig } from "./aiConfig";
+import { aiStatusError, aiTransportError, AISetupError } from "./aiErrors";
+import { t } from "../i18n";
 import { aiFetch } from "./aiTransport";
 
 export type ChatRole = "system" | "user" | "assistant";
@@ -30,15 +32,18 @@ export function maskKeyLikeStrings(text: string): string {
         .replace(/\b(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9_-]{8,}|xox[bpars]-[A-Za-z0-9_-]{8,})/g, "[redacted]");
 }
 
-function mapHttpError(status: number, body: string): string {
-    const detail = maskKeyLikeStrings(body.trim().slice(0, 200));
-    let msg: string;
-    if (status === 401 || status === 403) msg = "API key invalid or unauthorized — check Settings → AI.";
-    else if (status === 404) msg = "Endpoint not found (404) — check the URL in Settings → AI.";
-    else if (status === 429) msg = "Rate limited (429) — wait a moment and try again.";
-    else if (status >= 500) msg = `AI service unavailable (${status}). Try again later.`;
-    else msg = `AI request failed (${status}).`;
-    return detail ? `${msg}\n${detail}` : msg;
+/** The provider's own sentence out of an error body; the raw body was a wall of
+ *  JSON under every message. AI-16. */
+function providerMessage(body: string): string {
+    try {
+        let data: unknown = JSON.parse(body);
+        if (Array.isArray(data)) data = data[0]; // Gemini wraps its errors in a list
+        const error = (data as { error?: unknown } | null)?.error;
+        const message = typeof error === "string" ? error : (error as { message?: unknown } | undefined)?.message;
+        if (typeof message === "string") return message.trim();
+    } catch { /* not JSON */ }
+    // A wrong address often answers with a web page; its markup helps nobody.
+    return body.trimStart().startsWith("<") ? "" : body.trim();
 }
 
 /** Pull assistant text from a non-streamed completion (OpenAI or Ollama shape). */
@@ -56,10 +61,10 @@ export async function streamChat(
     cfg: AIConfig,
     opts: { signal?: AbortSignal; onToken?: (delta: string) => void; temperature?: number } = {}
 ): Promise<string> {
-    if (!cfg.endpoint) throw new Error("AI endpoint not configured. Open Settings → AI to set one up.");
-    if (!isValidEndpoint(cfg.endpoint)) throw new Error("AI endpoint must be a valid http:// or https:// URL.");
-    if (endpointLeaksKey(cfg.endpoint, cfg.apiKey)) throw new Error(INSECURE_KEY_MESSAGE);
-    if (!cfg.model) throw new Error("AI model not configured.");
+    if (!cfg.endpoint) throw new AISetupError(t("aiError.notSetUp"));
+    if (!isValidEndpoint(cfg.endpoint)) throw new AISetupError(t("aiError.badAddress"));
+    if (endpointLeaksKey(cfg.endpoint, cfg.apiKey)) throw new AISetupError(t("aiError.insecureKey"));
+    if (!cfg.model) throw new AISetupError(t("aiError.noModel"));
 
     let status = 0;
     let sawDataLine = false;
@@ -131,16 +136,12 @@ export async function streamChat(
             }
         );
     } catch (e) {
-        // The transport's raw "timed out" is not user-facing copy. (User
-        // aborts arrive as AbortError and rethrow untouched.)
-        if (e instanceof Error && e.message.includes("timed out")) {
-            throw new Error(`AI endpoint did not respond within ${AI_CONNECT_TIMEOUT_MS / 1000}s.`);
-        }
-        throw e;
+        // The transport's raw words are not user-facing copy. AI-16.
+        throw aiTransportError(e, cfg, AI_CONNECT_TIMEOUT_MS / 1000);
     }
 
     if (status < 200 || status >= 300) {
-        throw new Error(mapHttpError(status, res.body));
+        throw aiStatusError(status, res.body, cfg, maskKeyLikeStrings(providerMessage(res.body).slice(0, 200)));
     }
     if (buffer.trim().startsWith("data:")) parseSseLine(buffer);
 

@@ -141,6 +141,8 @@ export interface SessionTab {
     path: string;
     /** 1-based caret/scroll line to restore. */
     cursorLine?: number;
+    /** Launches in a row on which its folder could not be reached. BOOT-05. */
+    misses?: number;
 }
 export interface SessionState {
     tabs: SessionTab[];

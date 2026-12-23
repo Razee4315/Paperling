@@ -5,6 +5,7 @@ import { useSidePanel } from "../hooks/useSidePanel";
 import { IS_MOBILE } from "../utils/platform";
 import { openSystemFilePicker } from "../utils/nativePicker";
 import { errMessage } from "../utils/errors";
+import { describeFileError } from "../utils/fileErrors";
 import { readTextFile, saveTextFile } from "../utils/fileIO";
 import { TabContextMenu } from "./TabContextMenu";
 import { samePath } from "../utils/tabsModel";
@@ -53,6 +54,10 @@ export function withNoteExtension(name: string): string {
     return isDocumentPath(name.trim()) ? name.trim() : `${name.trim()}.md`;
 }
 
+interface TrashedEntry { name: string; from: string; to: string }
+/** The entry the panel offers to bring back; see `trashed` below. */
+let lastTrashed: TrashedEntry | null = null;
+
 function FileExplorerImpl({
     isOpen,
     currentFilePath,
@@ -77,6 +82,14 @@ function FileExplorerImpl({
     // A filter belongs to the folder it was typed in.
     useEffect(() => setFilter(""), [currentViewDir]);
     useEffect(() => setExpandedDirs({}), [currentViewDir, isOpen]);
+    // The last thing deleted here, offered back until the next delete or a
+    // dismissal. A toast would be gone before the mistake is seen, and .trash is
+    // a hidden folder most people never find. It outlives a folder change:
+    // deleting the open note can move this list to the next note's folder. FILES-13.
+    // And it outlives the panel: closing it, or tapping a note on a phone, unmounts
+    // this component, and the promised Undo went with it.
+    const [trashed, setTrashedState] = useState(lastTrashed);
+    const setTrashed = (next: TrashedEntry | null) => { lastTrashed = next; setTrashedState(next); };
     const visibleFiles = useMemo(() => filterEntries(files, filter), [files, filter]);
     const filesRef = useRef(files);
     filesRef.current = files;
@@ -251,7 +264,7 @@ function FileExplorerImpl({
             await refreshViewAndExpanded(currentViewDir);
             onNotify?.(t("explorer.duplicated", { name: candidateName }), "success");
         } catch (err) {
-            onNotify?.(errMessage(err) || t("explorer.actionFailed"), "error");
+            onNotify?.(describeFileError(err, entry.path, "open"), "error");
         }
     };
 
@@ -316,27 +329,48 @@ function FileExplorerImpl({
             onPathChanged?.(entry.path, newPath);
             await refreshViewAndExpanded(currentViewDir);
         } catch (err) {
-            onNotify?.(errMessage(err) || t("explorer.actionFailed"), "error");
+            // The one refusal people meet all the time gets its own words; the
+            // others name a rule the typed name broke.
+            const taken = /"(.+)" already exists/.exec(errMessage(err));
+            onNotify?.(
+                taken ? t("explorer.nameTaken", { name: taken[1] })
+                    : errMessage(err).replace(/^Failed to write file: /, "").replace(/\s*\(os error \d+\)$/, "") || t("explorer.actionFailed"),
+                "error",
+            );
         }
     };
 
     const trashEntry = async (entry: FileEntry) => {
         if (!currentViewDir) return;
-        const what = entry.is_dir ? `the folder "${entry.name}" and everything in it` : `"${entry.name}"`;
+        const question = t(entry.is_dir ? "explorer.trashAskFolder" : "explorer.trashAskFile", { name: entry.name });
         const { ask } = await import("@tauri-apps/plugin-dialog");
-        const ok = await ask(`Move ${what} to the .trash folder? You can restore it from there.`, {
-            title: "Delete",
-            kind: "warning",
-        }).catch(() => window.confirm(`Move ${what} to the .trash folder?`));
+        const ok = await ask(question, { title: t("explorer.trashTitle"), kind: "warning" }).catch(() => window.confirm(question));
         if (!ok) return;
         try {
-            await invoke<string>("trash_path", { path: entry.path });
+            const to = await invoke<string>("trash_path", { path: entry.path });
             onPathChanged?.(entry.path, null);
-            onNotify?.(`Moved "${entry.name}" to .trash`, "success");
+            setTrashed({ name: entry.name, from: entry.path, to });
             await refreshViewAndExpanded(currentViewDir);
         } catch (err) {
-            onNotify?.(errMessage(err) || t("explorer.deleteFailed"), "error");
+            console.error("Failed to move to the trash:", err);
+            onNotify?.(t("explorer.deleteFailed"), "error");
         }
+    };
+
+    const undoTrash = async () => {
+        if (!trashed || !currentViewDir) return;
+        setTrashed(null);
+        try {
+            await invoke("restore_path", { trashed: trashed.to, original: trashed.from });
+            onNotify?.(t("explorer.untrashed", { name: trashed.name }), "success");
+        } catch (err) {
+            // Nothing is overwritten: a new file under the old name stays, and
+            // the deleted one is still in the trash.
+            const taken = /already exists/.test(errMessage(err));
+            onNotify?.(taken ? t("explorer.nameTaken", { name: trashed.name }) : t("explorer.actionFailed"), "error");
+            setTrashed(trashed);
+        }
+        await refreshViewAndExpanded(currentViewDir);
     };
 
     const handleEntryClick = (entry: FileEntry) => {
@@ -370,7 +404,7 @@ function FileExplorerImpl({
 
     const directoryName = currentViewDir
         ? currentViewDir.replace(/\\/g, "/").split("/").pop()
-        : "Files";
+        : t("mobileNav.files");
 
     return (
         <aside
@@ -385,7 +419,7 @@ function FileExplorerImpl({
             }`}
         >
             {/* Header */}
-            {onOpenFolder && !IS_MOBILE && <button onClick={onOpenFolder} className="px-4 py-2 text-left text-sm hover:bg-[var(--bg-hover)]">Open folder…</button>}
+            {onOpenFolder && !IS_MOBILE && <button onClick={onOpenFolder} className="px-4 py-2 text-left text-sm hover:bg-[var(--bg-hover)]">{t("moreMenu.openFolder")}</button>}
             <div className="h-10 shrink-0 px-4 flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-titlebar)]">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)] no-select">
                     <button
@@ -426,7 +460,7 @@ function FileExplorerImpl({
                     <button
                         onClick={() => currentViewDir && void refreshViewAndExpanded(currentViewDir)}
                         aria-label={t("explorer.refresh")}
-                        title="Refresh"
+                        title={t("explorer.refreshTitle")}
                         className="btn-press flex items-center justify-center w-7 h-7 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                     >
                         <span className="material-symbols-outlined text-[18px]">
@@ -500,7 +534,7 @@ function FileExplorerImpl({
                 )}
                 {isLoading ? (
                     <div className="flex items-center justify-center h-32 text-[var(--text-secondary)] text-sm">
-                        Loading...
+                        {t("common.loading")}
                     </div>
                 ) : error ? (
                     <div className="flex flex-col items-center justify-center gap-3 py-10 text-sm" role="alert">
@@ -513,9 +547,9 @@ function FileExplorerImpl({
                         <span>{t("explorer.empty")}</span>
                     </div>
                 ) : visibleFiles.length === 0 ? (
-                    <div className="py-8 text-center text-sm text-[var(--text-secondary)]">Nothing here matches "{filter.trim()}"</div>
+                    <div className="py-8 text-center text-sm text-[var(--text-secondary)]">{t("explorer.noMatches", { query: filter.trim() })}</div>
                 ) : (
-                    <ul className="py-2" role="listbox" aria-label="Files and folders">
+                    <ul className="py-2" role="listbox" aria-label={t("explorer.list")}>
                         {(() => {
                             const renderEntries = (entries: FileEntry[], depth: number): React.ReactNode =>
                                 entries.map((file, index) => {
@@ -590,8 +624,8 @@ function FileExplorerImpl({
                                                     <span className="truncate">{file.name}</span>
                                                 </button>
                                                 <button
-                                                    aria-label={`More actions for ${file.name}`}
-                                                    title="More"
+                                                    aria-label={t("explorer.moreActions", { name: file.name })}
+                                                    title={t("explorer.more")}
                                                     onClick={(e) => {
                                                         const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
                                                         setMenu({ entry: file, x: r.left, y: r.bottom });
@@ -614,6 +648,24 @@ function FileExplorerImpl({
                     </ul>
                 )}
             </div>
+            {trashed && (
+                <div className="shrink-0 flex items-center gap-2 px-3 py-2 border-t border-[var(--border)] bg-[var(--bg-titlebar)] text-sm text-[var(--text-primary)]">
+                    <span role="status" className="flex-1 min-w-0 truncate" title={trashed.name}>{t("explorer.trashed", { name: trashed.name })}</span>
+                    <button
+                        onClick={() => void undoTrash()}
+                        className="btn-press shrink-0 px-2 py-1 rounded-[var(--radius-sm)] font-medium text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                    >
+                        {t("explorer.undoTrash")}
+                    </button>
+                    <button
+                        onClick={() => setTrashed(null)}
+                        aria-label={t("explorer.undoTrashDismiss")}
+                        className="btn-press shrink-0 w-6 h-6 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
+                    >
+                        <span className="material-symbols-outlined text-[16px]">close</span>
+                    </button>
+                </div>
+            )}
             {menu && (
                 <TabContextMenu
                     x={menu.x}

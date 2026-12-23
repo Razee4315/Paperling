@@ -29,13 +29,17 @@ import { url } from "../lib/site";
           <a href={url("download/")}>Download Paperling</a> for your device and
           launch the app. Open an existing .md file, or create a new document.
           On desktop, Ctrl+O opens a file and Ctrl+N creates a note. Use Cmd
-          instead of Ctrl on macOS.
+          instead of Ctrl on macOS. You can also{" "}
+          <a href={url("open-md-files/")}>
+            have .md files open in Paperling with a double-click
+          </a>
+          .
         </p>
         <h2>2. Make a little structure</h2>
         <p>
           Markdown is plain text with a few conventions. A # starts a heading,
           pairs of asterisks make text bold, and a dash starts a list. Paste
-          this example into Code view.
+          this example into Edit view.
         </p>
         <div class="example">
           <button id="copy" aria-live="polite">
@@ -45,9 +49,9 @@ import { url } from "../lib/site";
         </div>
         <h2>3. Find your favorite view</h2>
         <p>
-          Use Reader view to read the rendered document. Code view gives you the
+          Use Reader view to read the rendered document. Edit view gives you the
           source. Split view keeps both alongside each other. On desktop, Ctrl+E
-          toggles Reader/Code and Ctrl+backslash toggles Split. Use Cmd on
+          toggles Reader/Edit and Ctrl+backslash toggles Split. Use Cmd on
           macOS.
         </p>
         <Image
@@ -70,7 +74,7 @@ import { url } from "../lib/site";
             math and diagram syntax
           </a>{" "}
           for technical notes,{" "}
-          <a href={url("features/focused-writing/")}>focus mode</a> for a longer
+          <a href={url("features/focused-writing/")}>typewriter mode</a> for a longer
           draft, or <a href={url("features/ai-assistant/")}>optional AI</a> when
           you want another perspective.
         </p>
