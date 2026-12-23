@@ -187,11 +187,11 @@ it("blocks a remote image in a reply while 'Load remote images' is off", async (
     });
     render(<AIPanel {...props} />);
     await send("draw me a picture");
-    expect(screen.getByText(/Remote image blocked/)).toBeInTheDocument();
+    expect(screen.getByText(/Remote image not loaded/)).toBeInTheDocument();
     expect(screen.queryByRole("img")).toBeNull();
 });
 
-it("loads a remote image in a reply when 'Load remote images' is on, and honors the toggle live", async () => {
+it("loads a remote image in a reply only when asked to, even with 'Load remote images' on (AI-10)", async () => {
     localStorage.setItem("paperling:remoteImages", "true");
     vi.mocked(streamChat).mockImplementation(async (_m, _c, opts) => {
         opts?.onToken?.("![pic](https://example.com/pic.png)");
@@ -199,13 +199,36 @@ it("loads a remote image in a reply when 'Load remote images' is on, and honors 
     });
     render(<AIPanel {...props} />);
     await send("draw me a picture");
-    expect(screen.getByRole("img", { name: "pic" })).toHaveAttribute("src", "https://example.com/pic.png");
-
-    // The Settings toggle takes effect on the already-rendered reply.
-    localStorage.setItem("paperling:remoteImages", "false");
-    act(() => window.dispatchEvent(new Event("paperling:remote-images-toggle")));
-    expect(screen.getByText(/Remote image blocked/)).toBeInTheDocument();
+    // A hostile note could have the model put the user's text in this address.
     expect(screen.queryByRole("img")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Load image" }));
+    expect(screen.getByRole("img", { name: "pic" })).toHaveAttribute("src", "https://example.com/pic.png");
+});
+
+it("offers to report an answer, without putting any of it in the address (AI-18)", async () => {
+    vi.mocked(openUrl).mockResolvedValue(undefined);
+    vi.mocked(streamChat).mockImplementation(async (_m, _c, opts) => { opts?.onToken?.("bad words"); return "bad words"; });
+    render(<AIPanel {...props} />);
+    await send("say something");
+    expect(screen.getByText(/^Sent to |^Stays on this computer/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Report a harmful or wrong AI answer" }));
+    expect(openUrl).toHaveBeenLastCalledWith("https://github.com/Razee4315/Paperling/issues/new?template=ai_output.yml");
+});
+
+it("ignores Escape pressed elsewhere, and Enter that accepts a word (PANEL-03)", () => {
+    const onClose = vi.fn();
+    render(<AIPanel {...props} onClose={onClose} />);
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, { target: { value: "\u65e5\u672c" } });
+    vi.mocked(streamChat).mockClear();
+    fireEvent.keyDown(box, { key: "Enter", isComposing: true, keyCode: 229 });
+    expect(streamChat).not.toHaveBeenCalled();
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    box.focus();
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
 });
 
 it("opens a link in a reply through the OS opener instead of navigating", async () => {
@@ -228,6 +251,6 @@ it("blocks protocol-relative // remote image URLs when Load remote images is off
     });
     render(<AIPanel {...props} />);
     await send("draw me a tracker");
-    expect(screen.getByText(/Remote image blocked/)).toBeInTheDocument();
+    expect(screen.getByText(/Remote image not loaded/)).toBeInTheDocument();
     expect(screen.queryByRole("img")).toBeNull();
 });

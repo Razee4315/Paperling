@@ -2,6 +2,7 @@ import { Children, useEffect, useRef, useState, useCallback, type ReactNode } fr
 import { useTheme, ACCENT_CHOICES, type Theme, type FontFamily, type FontSize } from "../context/ThemeContext";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { getInstalledFontFamilies } from "../utils/fontDiscovery";
+import { PRIVACY_URL, REPORT_AI_URL } from "../config/links";
 import { IS_MOBILE } from "../utils/platform";
 import type { TextDirection } from "../utils/textDirection";
 import { isMac } from "../config/keybindings";
@@ -10,6 +11,7 @@ import {
     getToolbarEnabled, setToolbarEnabled,
     getAIConfig, setAIConfig, flushPendingAIKey,
     getAIEnabled, setAIEnabled,
+    initAIKey, deleteChatSessions,
     getWordWrap, setWordWrap,
     getCodeFolding, setCodeFolding,
     getAutoCloseBrackets, setAutoCloseBrackets,
@@ -150,6 +152,54 @@ function SettingsGroup({ title, children }: { title: string; children: ReactNode
                 {rows}
             </div>
         </section>
+    );
+}
+
+const openLink = (url: string) => { openUrl(url).catch(() => { window.open(url, "_blank"); }); };
+
+/** The licences of everything that ships inside the app. They have to come with
+ *  it, not only sit in the repository. LEGAL-01. */
+function ThirdPartyNotices() {
+    const { t } = useI18n();
+    const [text, setText] = useState<string | null>(null);
+    useEffect(() => {
+        let gone = false;
+        import("../assets/third-party-notices.txt?raw")
+            .then((m) => { if (!gone) setText(m.default); })
+            .catch((error: Error) => { if (!gone) setText(error.message); });
+        return () => { gone = true; };
+    }, []);
+    return (
+        <pre tabIndex={0} role="region" aria-label={t("settings.aboutLicences")} dir="ltr" className="max-h-64 overflow-auto p-3 text-[11px] leading-relaxed whitespace-pre-wrap rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-secondary)] select-text">
+            {text ?? t("common.loading")}
+        </pre>
+    );
+}
+
+/** Deletes something for good, so the first press only asks. SET-13. */
+function ClearButton({ label, onClear }: { label: string; onClear: () => void | Promise<void> }) {
+    const { t } = useI18n();
+    const [state, setState] = useState<"idle" | "asking" | "busy" | "done">("idle");
+    return (
+        <button
+            type="button"
+            aria-label={state === "asking" ? `${t("search.confirm")}: ${label}` : label}
+            onClick={async () => {
+                if (state === "busy") return;
+                if (state !== "asking") { setState("asking"); return; }
+                setState("busy");
+                try { await onClear(); setState("done"); }
+                catch (error) {
+                    console.error("Could not delete:", error);
+                    window.dispatchEvent(new CustomEvent("paperling:notify", { detail: { messageKey: "settings.clearFailed", type: "error" } }));
+                    setState("idle");
+                }
+            }}
+            onBlur={() => setState((s) => (s === "asking" ? "idle" : s))}
+            className={`shrink-0 px-2.5 py-1 text-xs rounded-[var(--radius-sm)] border hover:bg-[var(--bg-hover)] ${state === "asking" ? "border-[var(--danger)] text-[var(--danger)]" : "border-[var(--border)] text-[var(--text-secondary)]"}`}
+        >
+            {state === "asking" || state === "busy" ? t("search.confirm") : state === "done" ? <span role="status">{t("settings.cleared")}</span> : t("settings.clear")}
+        </button>
     );
 }
 
@@ -397,7 +447,6 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
     const [autoCloseBrackets, setAutoCloseBracketsLocal] = useState(getAutoCloseBrackets);
     const [customCss, setCustomCssLocal] = useState(getCustomCss);
     const [keepHistory, setKeepHistoryLocal] = useState(getFileHistory);
-    const [historyCleared, setHistoryCleared] = useState(false);
     const [spellCheck, setSpellCheckLocal] = useState(getSpellCheck);
     const [livePreview, setLivePreviewLocal] = useState(getLivePreview);
     const [vimMode, setVimModeLocal] = useState(getVimMode);
@@ -446,6 +495,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
 
     const [ai, setAi] = useState(getAIConfig);
     const [showAiKey, setShowAiKey] = useState(false);
+    const [licencesOpen, setLicencesOpen] = useState(false);
     const [aiEnabled, setAiEnabledLocal] = useState(getAIEnabled);
     const [aiHistoryTurns, setAiHistoryTurnsLocal] = useState(getAIHistoryTurns);
     const [aiIconAnimation, setAiIconAnimationLocal] = useState(getAIIconAnimation);
@@ -463,16 +513,45 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
     // (when the endpoint is empty or valid) so edits survive a close-before-blur.
     const updateAi = (patch: Partial<typeof ai>) => {
         const next = { ...ai, ...patch };
-        setAi(next);
+        aiEditedRef.current = true;
+        if (patch.apiKey !== undefined) aiKeyEditedRef.current = true;
+        // The answer to a test of the old values says nothing about these.
+        aiTestAbortRef.current?.abort();
         setAiTest({ state: "idle" });
-        if (!next.endpoint || isValidEndpoint(next.endpoint)) setAIConfig(next);
+        const valid = !next.endpoint || isValidEndpoint(next.endpoint);
+        if (!aiKeyEditedRef.current) {
+            // A stored key stays with the service it was stored for: with another
+            // one the field is empty, and full again when that one is picked. A key
+            // typed just now is for whatever is chosen next. AI-21.
+            if (valid) {
+                setAIConfig({ endpoint: next.endpoint, model: next.model });
+                next.apiKey = getAIConfig().apiKey;
+            }
+        } else if (valid) setAIConfig(next);
+        // Clearing the key always counts, also while the address is half typed.
+        else if (!next.apiKey) setAIConfig({ ...getAIConfig(), apiKey: "" });
+        setAi(next);
     };
+    // The key comes from the system keychain a moment after Settings opens.
+    // Saving the form on close with the field still empty deleted it. AI-20.
+    // The same goes for a changed address while the key is still on its way.
+    const aiEditedRef = useRef(false);
+    const aiKeyEditedRef = useRef(false);
+    useEffect(() => {
+        let gone = false;
+        void initAIKey().then(() => {
+            if (gone || aiKeyEditedRef.current) return;
+            const stored = getAIConfig();
+            setAi((shown) => (aiEditedRef.current ? { ...shown, apiKey: stored.apiKey } : stored));
+        });
+        return () => { gone = true; };
+    }, []);
 
     // Derived, not stored: the provider pill is whichever preset the current
     // endpoint equals, so hand-edited endpoints simply select nothing.
     const activeProvider = matchProvider(ai.endpoint);
-    // Fills endpoint + default model; the key is deliberately left alone so
-    // re-picking a provider never wipes a pasted key.
+    // Fills endpoint + default model. Re-picking a provider never wipes a pasted
+    // key; see updateAi for what happens to a stored one.
     const applyProvider = (p: AIProvider) => updateAi({ endpoint: p.endpoint, model: p.defaultModel });
 
     // Provider ids are data (aiProviders.ts), not a literal union, so the
@@ -485,14 +564,22 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
         return value === key ? fallback : value;
     };
 
+    const aiTestAbortRef = useRef<AbortController | null>(null);
+    useEffect(() => () => aiTestAbortRef.current?.abort(), []);
     const testAIConnection = async () => {
+        const abort = new AbortController();
+        aiTestAbortRef.current = abort;
         setAiTest({ state: "testing" });
         try {
-            await runAIAction("continue", "Reply with: OK", ai);
-            setAiTest({ state: "ok" });
+            await runAIAction("continue", "Reply with: OK", ai, abort.signal);
+            if (!abort.signal.aborted) setAiTest({ state: "ok" });
         } catch (e) {
-            setAiTest({ state: "error", msg: (e as Error).message });
+            if (!abort.signal.aborted) setAiTest({ state: "error", msg: (e as Error).message });
         }
+    };
+    const cancelAITest = () => {
+        aiTestAbortRef.current?.abort();
+        setAiTest({ state: "idle" });
     };
 
     const fire = (event: string, enabled: boolean) =>
@@ -539,8 +626,9 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
     useEffect(() => {
         return () => {
             const current = aiRef.current;
+            if (!aiEditedRef.current) return;
             if (current.endpoint && !isValidEndpoint(current.endpoint)) return;
-            setAIConfig(current, true);
+            setAIConfig(aiKeyEditedRef.current ? current : { endpoint: current.endpoint, model: current.model }, true);
         };
     }, []);
 
@@ -611,12 +699,13 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                 key={s.id}
                                 data-active={section === s.id}
                                 onClick={() => setSection(s.id)}
+                                aria-current={section === s.id ? "true" : undefined}
                                 className={`w-full flex items-center gap-2 px-4 py-2 text-sm text-left transition-colors ${section === s.id
                                     ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
                                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                     }`}
                             >
-                                <span className="material-symbols-outlined text-[18px]">{s.icon}</span>
+                                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{s.icon}</span>
                                 {t(s.labelKey)}
                             </button>
                         ))}
@@ -635,7 +724,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                             {t(sections.find((s) => s.id === section)?.labelKey ?? "settings.title")}
                         </h2>
                         <button onClick={onClose} aria-label={t("settings.close")} className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors">
-                            <span className="material-symbols-outlined text-[18px]">close</span>
+                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
                         </button>
                     </header>
 
@@ -673,8 +762,8 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                                 title={t("settings.themeSystemHint")}
                                             >
                                                 <div className="w-12 h-12 rounded-[var(--radius-md)] overflow-hidden border border-[var(--border)] flex">
-                                                    <div className="w-1/2 h-full" style={{ backgroundColor: "#f5f0e6" }}></div>
-                                                    <div className="w-1/2 h-full" style={{ backgroundColor: "#1c1917" }}></div>
+                                                    <div className="w-1/2 h-full" data-swatch="" style={{ backgroundColor: "#f5f0e6" }}></div>
+                                                    <div className="w-1/2 h-full" data-swatch="" style={{ backgroundColor: "#1c1917" }}></div>
                                                 </div>
                                                 <span className="text-[11px] text-[var(--text-primary)]">{t("settings.themeSystem")}</span>
                                             </button>
@@ -689,9 +778,9 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                                         }`}
                                                     title={t(t2.nameKey)}
                                                 >
-                                                    <div className="w-12 h-12 rounded-[var(--radius-md)] overflow-hidden border border-[var(--border)] flex items-center justify-center" style={{ backgroundColor: t2.colors[0] }}>
-                                                        <div className="w-1/2 h-full" style={{ backgroundColor: t2.colors[0] }}></div>
-                                                        <div className="w-1/2 h-full" style={{ backgroundColor: t2.colors[1] }}></div>
+                                                    <div className="w-12 h-12 rounded-[var(--radius-md)] overflow-hidden border border-[var(--border)] flex items-center justify-center" data-swatch="" style={{ backgroundColor: t2.colors[0] }}>
+                                                        <div className="w-1/2 h-full" data-swatch="" style={{ backgroundColor: t2.colors[0] }}></div>
+                                                        <div className="w-1/2 h-full" data-swatch="" style={{ backgroundColor: t2.colors[1] }}></div>
                                                     </div>
                                                     <span className="text-[11px] text-[var(--text-primary)]">{t(t2.nameKey)}</span>
                                                 </button>
@@ -732,7 +821,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                                             ? "ring-2 ring-[var(--text-primary)] ring-offset-2 ring-offset-[var(--bg-primary)]"
                                                             : "hover:scale-110"
                                                     }`}
-                                                    style={{ backgroundColor: a.color ?? undefined }}
+                                                    data-swatch="" style={{ backgroundColor: a.color ?? undefined }}
                                                 />
                                                 );
                                             })}
@@ -759,7 +848,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                                             <span className="block text-[15px] leading-tight text-[var(--text-primary)] truncate" style={{ fontFamily: f.stack }}>{f.name}</span>
                                                             <span className="block text-[10px] text-[var(--text-muted)] mt-0.5">{t(f.kindKey)}</span>
                                                         </span>
-                                                        {active && <span className="material-symbols-outlined text-[18px] text-[var(--accent)] shrink-0">check</span>}
+                                                        {active && <span className="material-symbols-outlined text-[18px] text-[var(--accent-ink)] shrink-0" aria-hidden="true">check</span>}
                                                     </button>
                                                 );
                                             })}
@@ -789,7 +878,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                                     className="min-w-0 flex-1 px-2.5 py-1.5 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded-[var(--radius-md)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                                                     style={{ fontFamily: customFont ? `"${customFont}", 'Inter'` : "'Inter'" }}
                                                 />
-                                                {font === "custom" && <span className="material-symbols-outlined text-[18px] text-[var(--accent)] shrink-0">check</span>}
+                                                {font === "custom" && <span className="material-symbols-outlined text-[18px] text-[var(--accent-ink)] shrink-0" aria-hidden="true">check</span>}
                                             </div>
                                         </div>
                                     </section>
@@ -886,13 +975,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                                 <span className="text-sm font-medium text-[var(--text-primary)]">{t("settings.clearHistory")}</span>
                                                 <span className="text-[11px] text-[var(--text-muted)] mt-0.5">{t("settings.clearHistoryHint")}</span>
                                             </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => { void import("../utils/fileHistory").then(({ fileHistory }) => fileHistory.clear()).then(() => setHistoryCleared(true)); }}
-                                                className="shrink-0 px-2.5 py-1 text-xs rounded-[var(--radius-sm)] border border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                                            >
-                                                {historyCleared ? t("settings.cleared") : t("settings.clear")}
-                                            </button>
+                                            <ClearButton label={t("settings.clearHistory")} onClear={async () => (await import("../utils/fileHistory")).fileHistory.clear()} />
                                         </div>
                                     )}
                                     {matches("reopen last session launch startup recovery", t("settings.reopenSession")) && (
@@ -984,7 +1067,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                             <>
                                 <div className="rounded-[var(--radius-lg)] border border-[var(--border)] divide-y divide-[var(--border-subtle)] overflow-hidden">
                                     <ToggleRow label={t("settings.aiEnable")} description={t("settings.aiEnableHint")} checked={aiEnabled}
-                                        onChange={(v) => { setAiEnabledLocal(v); setAIEnabled(v); fire("paperling:ai-enabled-toggle", v); }} />
+                                        onChange={(v) => { setAiEnabledLocal(v); setAIEnabled(v); fire("paperling:ai-enabled-toggle", v); if (!v) cancelAITest(); }} />
                                     {aiEnabled && (
                                         <ToggleRow label={t("settings.aiAnimateIcon")} description={t("settings.aiAnimateIconHint")} checked={aiIconAnimation}
                                             onChange={(v) => { setAiIconAnimationLocal(v); setAIIconAnimation(v); fire("paperling:ai-icon-animation-toggle", v); }} />
@@ -995,7 +1078,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                         {t("settings.aiIntroBefore")}
                                         <kbd className="px-1 font-mono rounded border border-[var(--border)] bg-[var(--bg-input)]">{AI_SHORTCUT}</kbd>
                                         {t("settings.aiIntroBetween")}
-                                        <span className="material-symbols-outlined text-[14px] align-middle">auto_awesome</span>
+                                        <span className="material-symbols-outlined text-[14px] align-middle" aria-hidden="true">auto_awesome</span>
                                         {t("settings.aiIntroAfter")}
                                     </p>
                                     <span
@@ -1089,7 +1172,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                                 aria-label={showAiKey ? t("settings.aiHideKey") : t("settings.aiShowKey")}
                                                 className="absolute right-2 p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                                             >
-                                                <span className="material-symbols-outlined text-[16px]">
+                                                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
                                                     {showAiKey ? "visibility_off" : "visibility"}
                                                 </span>
                                             </button>
@@ -1099,7 +1182,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                         )}
                                     </label>
                                     <label className="block">
-                                        <span className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">{t("settings.aiHistoryDepth")}</span>
+                                        <span className="block text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">{t("settings.aiHistoryDepth")}</span>
                                         <input
                                             type="number"
                                             min={0}
@@ -1119,22 +1202,35 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                             {t("settings.aiHistoryHint")}
                                         </span>
                                     </label>
-                                    <div className="flex items-center gap-3">
+                                    <div className="flex flex-wrap items-center gap-3">
                                         <button
                                             type="button"
                                             onClick={testAIConnection}
-                                            disabled={!aiConfigured || aiTest.state === "testing"}
+                                            // Off means off: the test is a real request to the service (AI-19).
+                                            disabled={!aiEnabled || !aiConfigured || aiTest.state === "testing"}
                                             className="px-3 py-1.5 text-sm rounded-[var(--radius-md)] border border-[var(--border)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 transition-colors"
                                         >
                                             {aiTest.state === "testing" ? t("settings.aiTesting") : t("settings.aiTest")}
                                         </button>
-                                        {aiTest.state === "ok" && (
-                                            <span className="text-[12px] text-[var(--status-saved)]">{t("settings.aiTestOk")}</span>
+                                        {aiTest.state === "testing" && (
+                                            <button type="button" onClick={cancelAITest} className="px-3 py-1.5 text-sm rounded-[var(--radius-md)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">
+                                                {t("common.cancel")}
+                                            </button>
                                         )}
+                                        <span role="status" className="text-[12px] text-[color-mix(in_srgb,var(--status-saved)_45%,var(--text-primary))]">
+                                            {aiTest.state === "ok" && t("settings.aiTestOk")}
+                                        </span>
                                         {aiTest.state === "error" && (
-                                            <span className="text-[12px] text-[var(--danger)] truncate" title={aiTest.msg}>{aiTest.msg}</span>
+                                            <span role="alert" className="basis-full text-[12px] text-[var(--danger)] whitespace-pre-wrap break-words">{aiTest.msg}</span>
                                         )}
                                     </div>
+                                    <div className="flex items-center justify-between gap-4">
+                                        <span className="text-sm text-[var(--text-primary)]">{t("settings.aiClearChats")}</span>
+                                        <ClearButton label={t("settings.aiClearChats")} onClear={() => { deleteChatSessions(); window.dispatchEvent(new Event("paperling:ai-chats-cleared")); }} />
+                                    </div>
+                                    <button type="button" onClick={() => openLink(REPORT_AI_URL)} className="text-[12px] underline text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                                        {t("aiPanel.reportHint")}
+                                    </button>
                                     <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
                                         {t("settings.aiPrivacyLead")}<strong>{t("settings.aiPrivacyUnencrypted")}</strong>{t("settings.aiPrivacyMid")}<code>http://localhost:11434/v1/chat/completions</code>{t("settings.aiPrivacyTail")}
                                     </p>
@@ -1181,7 +1277,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                             }}
                                             className="btn-press flex items-center gap-2 w-fit text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                                         >
-                                            <span className="material-symbols-outlined text-[16px]">code</span>
+                                            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">code</span>
                                             <span>GitHub — Razee4315</span>
                                         </button>
                                         <button
@@ -1193,11 +1289,17 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                             }}
                                             className="btn-press flex items-center gap-2 w-fit text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                                         >
-                                            <span className="material-symbols-outlined text-[16px]">work</span>
+                                            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">work</span>
                                             <span>LinkedIn — saqlainrazee</span>
                                         </button>
                                     </div>
                                 </div>
+
+                                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                                    <button type="button" onClick={() => openLink(PRIVACY_URL)} className="underline hover:text-[var(--text-primary)]">{t("settings.aboutPrivacy")}</button>
+                                    <button type="button" aria-expanded={licencesOpen} onClick={() => setLicencesOpen((open) => !open)} className="underline hover:text-[var(--text-primary)]">{t("settings.aboutLicences")}</button>
+                                </div>
+                                {licencesOpen && <ThirdPartyNotices />}
 
                                 {/* Keyboard tour steps don't exist on the touch shell. */}
                                 {!IS_MOBILE && (
@@ -1222,7 +1324,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                             <span className="text-sm font-medium text-[var(--text-primary)]">{t("settings.aboutReplayTour")}</span>
                                             <span className="text-[11px] text-[var(--text-muted)] mt-0.5">{t("settings.aboutReplayTourHint")}</span>
                                         </span>
-                                        <span className="material-symbols-outlined ml-auto text-[18px] text-[var(--text-muted)]">arrow_forward</span>
+                                        <span className="material-symbols-outlined ml-auto text-[18px] text-[var(--text-muted)]" aria-hidden="true">arrow_forward</span>
                                     </button>
                                 )}
                             </div>

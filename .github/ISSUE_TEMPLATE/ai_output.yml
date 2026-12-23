@@ -1,0 +1,32 @@
+name: 🚩 Report an AI answer
+description: An AI answer inside Paperling was harmful, offensive or badly wrong
+title: "[AI answer]: "
+labels: ["ai-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Paperling sends your request to the AI service you chose in Settings. We can't change that service's answers, but we read every report and act on what Paperling can prevent.
+
+        **This page is public.** Leave out private notes, names and API keys. To report in private, write to saqlainrazee@gmail.com instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What was wrong with the answer?
+      placeholder: Describe it in your own words. Quote only what is safe to show in public.
+    validations:
+      required: true
+  - type: input
+    id: service
+    attributes:
+      label: AI service and model
+      placeholder: "e.g. Google Gemini, gemini-2.5-flash"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Paperling version
+      description: See Settings → About.
+    validations:
+      required: true

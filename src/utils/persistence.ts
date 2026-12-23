@@ -420,6 +420,12 @@ export const setAIIconAnimation = (v: boolean): void => safeSet(KEY_AI_ICON_ANIM
 const KEY_AI_CHAT_SESSIONS = "paperling:aiChatSessions";
 export const getChatSessions = (): ChatSession[] =>
     sanitizeSessions(safeGet<unknown>(KEY_AI_CHAT_SESSIONS, []));
+/** Throws when they are still there afterwards: a deletion must not claim more
+ *  than it did. */
+export const deleteChatSessions = (): void => {
+    localStorage.removeItem(KEY_AI_CHAT_SESSIONS);
+    if (localStorage.getItem(KEY_AI_CHAT_SESSIONS) !== null) throw new Error("not deleted");
+};
 export const setChatSessions = (sessions: readonly ChatSession[]): void =>
     safeSet(KEY_AI_CHAT_SESSIONS, pruneSessions(sessions));
 
@@ -438,13 +444,14 @@ const KEY_AI_API_KEY = "paperling:aiApiKey";
 // AI API key now lives in the OS keychain (SECURITY-01), accessed via the
 // get_ai_key / set_ai_key Tauri commands. To keep getAIConfig() synchronous (it
 // seeds React useState initializers), the key is mirrored into a module cache
-// that initAIKey() hydrates once at startup. A localStorage fallback covers
-// environments without a keychain (e.g. a headless Linux box) so AI never
-// silently breaks.
+// that initAIKey() hydrates once. Where there is no keychain (a Linux box
+// without a Secret Service) a key works until the app closes, and the user is
+// told so; it is never put into localStorage in plain text.
 let cachedAIKey = "";
-let aiKeyLoaded = false;
+let aiKeyLoad: Promise<void> | null = null;
 
-let lastPersistedAIKey = "";
+/** What the keychain holds, null when a failed write leaves that unknown. */
+let lastPersistedAIKey: string | null = "";
 let aiKeySaveChain: Promise<void> = Promise.resolve();
 let aiKeyDebounceTimer: number | null = null;
 let pendingAIKeyWrite: string | null = null;
@@ -455,7 +462,16 @@ function dispatchSetAIKey(key: string): Promise<void> {
         .then(() => import("@tauri-apps/api/core"))
         .then(({ invoke }) => invoke("set_ai_key", { key }))
         .then(() => { try { localStorage.removeItem(KEY_AI_API_KEY); } catch {/* ignore */} })
-        .catch((err) => console.error("Could not securely persist the AI API key:", err));
+        .catch((err) => {
+            console.error("Could not securely persist the AI API key:", err);
+            // Never stored, so entering the same key again must try again. And an
+            // older key may still be there, so clearing the field must delete it.
+            if (lastPersistedAIKey === key) lastPersistedAIKey = null;
+            // It is never written anywhere else in plain text; say that it is gone
+            // after a restart (Linux without a Secret Service). AI-19.
+            const messageKey = key ? "settings.aiKeyNotStored" : "settings.aiKeyNotDeleted";
+            window.dispatchEvent(new CustomEvent("paperling:notify", { detail: { messageKey, type: "error" } }));
+        });
     return aiKeySaveChain;
 }
 
@@ -471,9 +487,13 @@ export function flushPendingAIKey(): void {
     }
 }
 
-export async function initAIKey(): Promise<void> {
-    if (aiKeyLoaded) return;
-    aiKeyLoaded = true;
+/** Resolves once the key is here, for every caller: Settings waits for it too,
+ *  or its empty field would be saved over the key on close. AI-20. */
+export function initAIKey(): Promise<void> {
+    return (aiKeyLoad ??= loadAIKey());
+}
+
+async function loadAIKey(): Promise<void> {
     try {
         const { invoke } = await import("@tauri-apps/api/core");
         cachedAIKey = await invoke<string>("get_ai_key");
@@ -496,22 +516,48 @@ export async function initAIKey(): Promise<void> {
     }
 }
 
-export const getAIConfig = (): { endpoint: string; model: string; apiKey: string } => ({
-    endpoint: safeGet<string>(KEY_AI_ENDPOINT, ""),
-    model: safeGet<string>(KEY_AI_MODEL, ""),
-    // Prefer the hydrated keychain value; fall back to a (legacy) localStorage
-    // key before initAIKey() has resolved or when no keychain is present.
-    apiKey: cachedAIKey || safeGet<string>(KEY_AI_API_KEY, ""),
-});
+/** Which service the stored key is for. Without it, switching the provider sent
+ *  the key of one company to another. Not there for keys from before 1.6; those
+ *  belong to the address that is set. AI-21. */
+const KEY_AI_KEY_ORIGIN = "paperling:aiKeyOrigin";
+const originOf = (endpoint: string): string | null => {
+    try { return new URL(endpoint).origin; } catch { return null; }
+};
 
-export const setAIConfig = (cfg: { endpoint: string; model: string; apiKey: string }, immediateKey = false): void => {
+export const getAIConfig = (): { endpoint: string; model: string; apiKey: string } => {
+    const endpoint = safeGet<string>(KEY_AI_ENDPOINT, "");
+    const owner = safeGet<string | null>(KEY_AI_KEY_ORIGIN, null);
+    const origin = originOf(endpoint);
+    return {
+        endpoint,
+        model: safeGet<string>(KEY_AI_MODEL, ""),
+        // Prefer the hydrated keychain value; fall back to a (legacy) localStorage
+        // key before initAIKey() has resolved or when no keychain is present.
+        apiKey: owner && origin && owner !== origin ? "" : cachedAIKey || safeGet<string>(KEY_AI_API_KEY, ""),
+    };
+};
+
+/** Without `apiKey` the stored key stays as it is, for the service it was for. */
+export const setAIConfig = (cfg: { endpoint: string; model: string; apiKey?: string }, immediateKey = false): void => {
+    if (cfg.apiKey === undefined && !safeGet<string | null>(KEY_AI_KEY_ORIGIN, null)) {
+        const owner = originOf(safeGet<string>(KEY_AI_ENDPOINT, ""));
+        if (owner) safeSet(KEY_AI_KEY_ORIGIN, owner);
+    }
     safeSet(KEY_AI_ENDPOINT, cfg.endpoint);
     safeSet(KEY_AI_MODEL, cfg.model);
+    if (cfg.apiKey === undefined) return;
+    const owner = cfg.apiKey ? originOf(cfg.endpoint) : null;
+    if (owner) safeSet(KEY_AI_KEY_ORIGIN, owner);
+    else try { localStorage.removeItem(KEY_AI_KEY_ORIGIN); } catch {/* ignore */}
     if (cfg.apiKey === "") {
         try { localStorage.removeItem(KEY_AI_API_KEY); } catch {/* ignore */}
     }
     cachedAIKey = cfg.apiKey;
-    if (cfg.apiKey === lastPersistedAIKey) return;
+    if (cfg.apiKey === lastPersistedAIKey) {
+        // Typed and taken back: the change still waiting must not be stored.
+        pendingAIKeyWrite = null;
+        return;
+    }
     pendingAIKeyWrite = cfg.apiKey;
     if (immediateKey || typeof window === "undefined") {
         flushPendingAIKey();
