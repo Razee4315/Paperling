@@ -268,7 +268,18 @@ const ACTIVITY_BODY = `\
       fun syncToSource(cachePath: String, content: String, requestId: String) {
         runOnUiThread {
           if (isAppOrigin(findWebView(window.decorView))) {
-            Thread { performSyncToSource(cachePath, content, requestId) }.start()
+            Thread { performSyncToSource(cachePath, content.toByteArray(Charsets.UTF_8), requestId) }.start()
+          }
+        }
+      }
+
+      // ENC-05: a document that isn't plain UTF-8 keeps its encoding and line
+      // endings; the bytes come ready-made, as base64.
+      @android.webkit.JavascriptInterface
+      fun syncBytesToSource(cachePath: String, base64: String, requestId: String) {
+        runOnUiThread {
+          if (isAppOrigin(findWebView(window.decorView))) {
+            Thread { performSyncToSource(cachePath, android.util.Base64.decode(base64, android.util.Base64.DEFAULT), requestId) }.start()
           }
         }
       }
@@ -576,7 +587,7 @@ const ACTIVITY_BODY = `\
     }
   }
 
-  private fun performSyncToSource(cachePath: String, content: String, requestId: String) {
+  private fun performSyncToSource(cachePath: String, content: ByteArray, requestId: String) {
     try {
       val openRoot = File(cacheDir, "open").canonicalFile
       val target = File(cachePath).canonicalFile
@@ -593,7 +604,7 @@ const ACTIVITY_BODY = `\
         val stream = openTruncatedOutputStream(sourceUri)
           ?: throw IllegalStateException("Could not open the original file for writing")
         stream.use { out ->
-          out.write(content.toByteArray(Charsets.UTF_8))
+          out.write(content)
           out.flush()
         }
       }
@@ -748,6 +759,12 @@ if (manifest.includes(MANIFEST_MARKER)) {
 //     must never leave it), and
 //   - the notes folder ("everything lives on this device" is the product's
 //     privacy promise; the welcome note says so).
+// Tauri keeps both in the app's data folder itself (`root`), not in getFilesDir()
+// (`file`), so rules for `file` alone matched nothing and Android did copy them to
+// the user's Google backup. The WebView's storage goes with them: unsaved text,
+// file history and AI chats are in it. ANDR-07.
+// A direct transfer to a new phone is different: nothing passes through a server,
+// and leaving the notes behind there would lose them. Only the key stays.
 // dataExtractionRules governs Android 12+; fullBackupContent covers 10–11
 // (minSdk 24: Android 6–9 don't back up internal app storage at all, so
 // there is nothing to exclude there). The attributes are also what an
@@ -760,8 +777,9 @@ const BACKUP_RULES_XML = `\
      cloud/device backups — the key must never leave the app sandbox, and
      the notes are local-first by design. -->
 <full-backup-content>
-    <exclude domain="file" path="ai-key" />
-    <exclude domain="file" path="notes/" />
+    <exclude domain="root" path="ai-key" />
+    <exclude domain="root" path="notes/" />
+    <exclude domain="root" path="app_webview/" />
     <exclude domain="file" path="external-uris.json" />
 </full-backup-content>
 `;
@@ -772,19 +790,25 @@ const EXTRACTION_RULES_XML = `\
      migration). -->
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="file" path="ai-key" />
-        <exclude domain="file" path="notes/" />
+        <exclude domain="root" path="ai-key" />
+        <exclude domain="root" path="notes/" />
+        <exclude domain="root" path="app_webview/" />
         <exclude domain="file" path="external-uris.json" />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="file" path="ai-key" />
-        <exclude domain="file" path="notes/" />
+        <exclude domain="root" path="ai-key" />
         <exclude domain="file" path="external-uris.json" />
     </device-transfer>
 </data-extraction-rules>
 `;
 
 manifest = readFileSync(manifestPath, "utf8");
+// Always written: a project patched by an older version of this script has the
+// manifest entries already, but the rules in it matched nothing.
+const xmlDir = join(genDir, "app", "src", "main", "res", "xml");
+mkdirSync(xmlDir, { recursive: true });
+writeFileSync(join(xmlDir, "paperling_backup_rules.xml"), BACKUP_RULES_XML);
+writeFileSync(join(xmlDir, "paperling_data_extraction_rules.xml"), EXTRACTION_RULES_XML);
 if (manifest.includes(BACKUP_RULES_MARKER)) {
     console.log(`${manifestPath}: backup rules already patched`);
 } else {
@@ -798,11 +822,6 @@ if (manifest.includes(BACKUP_RULES_MARKER)) {
     manifest = manifest.replace(appTag, (tag) => tag.slice(0, -1) + backupAttrs + ">");
     if (!manifest.includes(BACKUP_RULES_MARKER)) fail("Manifest backup-rule attributes did not apply.", manifest, manifestPath);
     writeFileSync(manifestPath, manifest);
-
-    const xmlDir = join(genDir, "app", "src", "main", "res", "xml");
-    mkdirSync(xmlDir, { recursive: true });
-    writeFileSync(join(xmlDir, "paperling_backup_rules.xml"), BACKUP_RULES_XML);
-    writeFileSync(join(xmlDir, "paperling_data_extraction_rules.xml"), EXTRACTION_RULES_XML);
     console.log(`Patched ${manifestPath}: + backup/extraction rules (ai-key, notes/ excluded)`);
     console.log("  + res/xml/paperling_backup_rules.xml, res/xml/paperling_data_extraction_rules.xml");
 }

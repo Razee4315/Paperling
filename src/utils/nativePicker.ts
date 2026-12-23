@@ -28,6 +28,8 @@ interface PaperlingBridge {
     saveToDownloads?: (name: string, content: string, mime: string, requestId: string) => void;
     /** Writes edits from a cache working copy back to its original content:// URI (ANDR-02). */
     syncToSource?: (cachePath: string, content: string, requestId: string) => void;
+    /** The same for text that is not plain UTF-8: the exact bytes, as base64. ENC-05. */
+    syncBytesToSource?: (cachePath: string, base64: string, requestId: string) => void;
 }
 
 function getBridge(): PaperlingBridge | undefined {
@@ -143,6 +145,13 @@ export function syncToSourceAvailable(): boolean {
     return !!getBridge()?.syncToSource;
 }
 
+function toBase64(bytes: readonly number[]): string {
+    let binary = "";
+    // Chunked: one call with every byte as an argument overflows the stack.
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.slice(i, i + 0x8000));
+    return btoa(binary);
+}
+
 const pendingSyncs = new Map<string, (result: SyncSourceResult) => void>();
 let nextSyncId = 0;
 
@@ -150,10 +159,11 @@ let nextSyncId = 0;
  * Write `content` back to the original Android content:// URI associated with
  * `cachePath`. Keyed by `requestId` in a map so concurrent active + background
  * tab autosaves can settle out of order safely. ANDR-02 (#305).
+ * `bytes` are what the file has to hold when that differs from `content` as UTF-8.
  */
-export async function syncToSource(cachePath: string, content: string): Promise<SyncSourceResult> {
+export async function syncToSource(cachePath: string, content: string, bytes: readonly number[] | null = null): Promise<SyncSourceResult> {
     const bridge = getBridge();
-    if (!bridge?.syncToSource) return { ok: false, error: "not-available" };
+    if (!bridge?.syncToSource || (bytes && !bridge.syncBytesToSource)) return { ok: false, error: "not-available" };
     const requestId = `${Date.now()}-${++nextSyncId}`;
     return new Promise((resolve) => {
         const w = window as unknown as {
@@ -178,7 +188,8 @@ export async function syncToSource(cachePath: string, content: string): Promise<
             target(ok ? { ok: true } : error != null ? { ok: false, error } : { ok: false, error: t("fileError.writeBackFailed"), readyMade: true });
         };
         try {
-            bridge.syncToSource!(cachePath, content, requestId);
+            if (bytes) bridge.syncBytesToSource!(cachePath, toBase64(bytes), requestId);
+            else bridge.syncToSource!(cachePath, content, requestId);
         } catch {
             finish({ ok: false, error: t("fileError.writeBackStartFailed") });
         }

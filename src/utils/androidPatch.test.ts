@@ -38,6 +38,19 @@ describe("Android generated activity (#252/#253/#254)", () => {
             expect(readFileSync(join(main, "res/xml/paperling_backup_rules.xml"), "utf8")).toContain("external-uris.json");
             expect(readFileSync(join(main, "res/xml/paperling_data_extraction_rules.xml"), "utf8")).toContain("external-uris.json");
 
+            // ANDR-07: Tauri's data folder is the `root` domain. Rules for `file`
+            // matched nothing, and the notes went into the Google backup.
+            const oldRules = readFileSync(join(main, "res/xml/paperling_backup_rules.xml"), "utf8");
+            const newRules = readFileSync(join(main, "res/xml/paperling_data_extraction_rules.xml"), "utf8");
+            const cloud = newRules.slice(newRules.indexOf("<cloud-backup>"), newRules.indexOf("</cloud-backup>"));
+            const transfer = newRules.slice(newRules.indexOf("<device-transfer>"));
+            for (const path of ["ai-key", "notes/", "app_webview/"]) {
+                expect(oldRules).toContain(`domain="root" path="${path}"`);
+                expect(cloud).toContain(`domain="root" path="${path}"`);
+            }
+            expect(transfer).toContain('domain="root" path="ai-key"');
+            expect(transfer).not.toContain('path="notes/"');
+
             // ANDR-05 (#319): local HTML "Open with" intent-filter — content/file only, never web links.
             const manifestXml = manifest.replace(/<!--[\s\S]*?-->/g, "");
             const filters = [...manifestXml.matchAll(/<intent-filter>[\s\S]*?<\/intent-filter>/g)].map((m) => m[0]);

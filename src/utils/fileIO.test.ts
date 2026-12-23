@@ -346,7 +346,7 @@ describe("fileIO Android source write-back (#305, ANDR-02)", () => {
   const CACHE_PATH = "/data/user/0/com.paperling/cache/open/a1b2c3d4/tmp.md";
   const NOTES_PATH = "/data/user/0/com.paperling/files/notes/tmp.md";
   const win = window as unknown as {
-    PaperlingAndroid?: { syncToSource?: (path: string, text: string, id: string) => void };
+    PaperlingAndroid?: Record<"syncToSource" | "syncBytesToSource", (path: string, text: string, id: string) => void> | { syncToSource?: (path: string, text: string, id: string) => void };
     __paperlingOnSyncResult?: (ok: boolean, error: string | null, id: string) => void;
   };
 
@@ -362,7 +362,7 @@ describe("fileIO Android source write-back (#305, ANDR-02)", () => {
     (invoke as Mock).mockReset().mockImplementation(async (cmd: string) => {
       order.push(cmd);
       if (cmd === "read_file") return { path: CACHE_PATH, content: "\uFEFFold", encoding: "utf-8-bom" };
-      return 42;
+      return cmd === "encode_document" ? null : 42;
     });
     win.PaperlingAndroid = {
       syncToSource: (path, text, id) => {
@@ -373,7 +373,22 @@ describe("fileIO Android source write-back (#305, ANDR-02)", () => {
 
     await readTextFile(CACHE_PATH);
     await expect(saveTextFile(CACHE_PATH, "new")).resolves.toBe(42);
-    expect(order).toEqual(["read_file", `sync:${CACHE_PATH}:\uFEFFnew`, "save_file"]);
+    expect(order).toEqual(["read_file", "encode_document", `sync:${CACHE_PATH}:\uFEFFnew`, "save_file"]);
+  });
+
+  it("keeps the encoding of the original, and leaves it alone when a letter doesn't fit (ENC-05)", async () => {
+    const syncToSource = vi.fn();
+    const syncBytesToSource = vi.fn((_path: string, _bytes: string, id: string) => win.__paperlingOnSyncResult!(true, null, id));
+    win.PaperlingAndroid = { syncToSource, syncBytesToSource };
+    (invoke as Mock).mockReset().mockImplementation(async (cmd: string) => (cmd === "encode_document" ? [0x63, 0xe9] : 42));
+    await saveTextFile(CACHE_PATH, "cé");
+    expect(syncBytesToSource).toHaveBeenCalledWith(CACHE_PATH, btoa("c\xe9"), expect.any(String));
+
+    syncBytesToSource.mockClear();
+    (invoke as Mock).mockReset().mockRejectedValue("the file is broken");
+    await expect(saveTextFile(CACHE_PATH, "c")).rejects.toBeTruthy();
+    expect(syncToSource).not.toHaveBeenCalled();
+    expect(syncBytesToSource).not.toHaveBeenCalled();
   });
 
   it("rejects before touching save_file or fileHistory when source write-back fails", async () => {
