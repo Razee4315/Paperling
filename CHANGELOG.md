@@ -11,7 +11,43 @@ dialog show, so keep it to a handful of lines and link to the full notes in
 
 ## [Unreleased]
 
-- **Traditional Chinese interface.** Paperling now speaks 繁體中文 (zh-TW) with Taiwan terminology, and zh-TW / zh-Hant systems are detected as Traditional Chinese instead of Simplified Chinese (#332).
+## [1.5.0] - 2026-12-23
+
+**Save your work before you update.** The version you have now installs updates without asking about unsaved text. From 1.5 on, Paperling asks first.
+
+Paperling 1.5 is about trust and ease. Your work is safer, every button has a name, and long notes open right away.
+
+**New**
+
+- **Traditional Chinese** (繁體中文), the ninth language. The command palette, AI panel and slash menu are now translated in every language too (#332).
+- **Undo for deleted notes** in the Files panel.
+- **Open several notes at once.** Select them in your file manager and press Enter. "Open with" also works for `.txt` files.
+
+**Improved**
+
+- **Editing is easy to find.** The view switch now says Reader, Split and Edit, and Files, Outline and Backlinks have names instead of bare icons.
+- **Long notes open right away** and fill in while you read. Very long tables no longer freeze the window.
+- **Clear messages.** When something can't be opened, saved or exported, or the AI doesn't answer, Paperling says why and what to do next.
+- **Tidier everywhere:** icon sizes, spacing, small windows, phones, and stronger contrast.
+
+**Fixed**
+
+- Saving could overwrite a change another program had just made to the same file.
+- Text typed during "Save all" could be lost when closing, and updating didn't ask about unsaved text.
+- Ticking tasks in numbered lists, quotes and callouts now saves to the file.
+- Autosave retries by itself after a failure and no longer reports its own save as a conflict.
+- Windows: the ARM installer refuses Intel and AMD PCs instead of installing an app that can't start.
+- Known security flaws in bundled libraries.
+
+**Windows:** Paperling is now on Scoop (#327).
+
+Your settings are kept.
+
+**[Full release notes](https://github.com/Razee4315/Paperling/blob/main/release-notes/v1.5.0.md)**
+
+### Thank you
+
+To @HaveLightII for the Traditional Chinese translation (#333), @raullenchai for the Rapid-MLX preset (#334), and @johtoGit for the Scoop report (#327).
 
 ## [1.4.0] - 2026-12-07
 
