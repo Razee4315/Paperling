@@ -577,7 +577,10 @@ body {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* 0s, not 0.01ms: any real duration starts a transition, and Mermaid then
+       measured its labels before their final size. Diagrams came out as tiny,
+       clipped specks for everyone with animations turned off. MMV-12. */
+    transition-duration: 0s !important;
     scroll-behavior: auto !important;
   }
 }

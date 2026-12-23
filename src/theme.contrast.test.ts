@@ -86,3 +86,10 @@ describe("editor text contrast (THEME-07)", () => {
         expect(contrast(vars["--syntax-quote"], vars["--bg-editor"] ?? vars["--bg-primary"])).toBeGreaterThanOrEqual(4.5);
     });
 });
+
+describe("reduced motion (MMV-12)", () => {
+    it("starts no transition at all, or Mermaid measures labels mid-way", () => {
+        const block = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
+        expect(block.slice(0, block.indexOf("scroll-behavior"))).toMatch(/transition-duration: 0s !important/);
+    });
+});
