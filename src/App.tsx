@@ -154,7 +154,6 @@ import {
 import type { Update } from "@tauri-apps/plugin-updater";
 import { getAutoSave, getOpenInReader } from "./utils/persistence";
 import { formatZoom } from "./utils/zoom";
-import { clearBufferBackups } from "./utils/bufferBackup";
 import { findAnchorLine, matchOpenTabForWikilink, splitWikilinkTarget } from "./utils/wikilinkAnchor";
 import { resolveRelativePath } from "./utils/resolveRelativePath";
 import { dirOf, joinPath, lastUsedDirectory, suggestFileName } from "./utils/saveName";
@@ -516,6 +515,7 @@ function AppContent() {
     handleConflictLoadFromDisk,
     collectDirtyTabs,
     backUpUnsaved,
+    forgetBackups,
     checkTabDiskChanged,
     markTabSaved,
     isAutosaveParked,
@@ -925,7 +925,7 @@ function AppContent() {
     // debounce that never runs once the window is destroyed, so without this
     // the next launch "recovered" edits the user threw away — and untitled
     // buffers "Save all" had just written to disk. HOT-03.
-    clearBufferBackups();
+    forgetBackups();
     if (IS_MOBILE) {
       invoke("exit_app").catch(() => {/* nothing left to fall back to */});
       return;
@@ -1036,9 +1036,9 @@ function AppContent() {
   // Same rule as closing: what the user threw away must not come back after the
   // restart. When the update then fails, the app lives on and so do the backups.
   const handleUpdateInstalling = useCallback((installing: boolean) => {
-    if (installing) clearBufferBackups();
+    if (installing) forgetBackups();
     else backUpUnsaved();
-  }, [backUpUnsaved]);
+  }, [backUpUnsaved, forgetBackups]);
 
   // "Save a copy" from the disk-conflict dialog: write the current buffer to a
   // NEW file the user picks, leaving the conflicted file and the pending choice

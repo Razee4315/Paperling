@@ -167,6 +167,8 @@ export function useFileSession({
   // Saved tabs whose folder can't be reached right now. They stay in the saved
   // session, so they come back once the drive does. BOOT-05.
   const awayTabsRef = useRef<SessionTab[]>([]);
+  // The ones that were already away last time: read once the start is over.
+  const lateTabsRef = useRef<SessionTab[]>([]);
   const activeTabIdRef = useRef<string | null>(null);
   activeTabIdRef.current = activeTabId;
   // Stack of recently-closed tabs (path + caret line) for Ctrl+Shift+T. Only
@@ -1466,6 +1468,46 @@ export function useFileSession({
     const activeIndex = persistable.findIndex((tab) => tab.id === activeId);
     setSession({ tabs: [...sessionTabs, ...away], activeIndex: activeIndex < 0 ? 0 : activeIndex });
   }, []);
+  /** Stop asking for a tab whose folder is there while its file is not. */
+  const forgetIfDeleted = useCallback((path: string) => {
+    const folder = path.replace(/[\\/][^\\/]*$/, "") || "/";
+    invoke("get_file_info", { path: /^[a-z]:$/i.test(folder) ? `${folder}\\` : folder }).then(
+      () => {
+        awayTabsRef.current = awayTabsRef.current.filter((tab) => !samePath(tab.path, path));
+        // While still restoring, the session is written once that is done.
+        if (!bootingRef.current) persistSession();
+      },
+      () => { /* the folder is away too: keep the tab */ },
+    );
+  }, [persistSession]);
+  // Tabs that were on an unreachable drive last time, now that everything else
+  // is on screen. Quietly: the user was told when it first happened. BOOT-05.
+  useEffect(() => {
+    if (booting) return;
+    const late = lateTabsRef.current;
+    lateTabsRef.current = [];
+    for (const saved of late) {
+      readTextFile<FileData>(saved.path, { recordHistory: false }).then((fileData) => {
+        if (findTabByPath(tabsRef.current, fileData.path)) return;
+        const tab: TabState = {
+          id: newTabId(),
+          filePath: fileData.path,
+          fileName: fileData.name,
+          content: fileData.content,
+          originalContent: fileData.content,
+          fileSize: fileData.size,
+          knownMtime: fileData.modified ?? 0,
+          cursorLine: saved.cursorLine,
+        };
+        const first = tabsRef.current.length === 0;
+        commitTabs([...tabsRef.current, tab]);
+        if (!first) return;
+        setActiveTab(tab.id);
+        applyTabToLive(tab);
+        if (getOpenInReader()) setMode("preview");
+      }, () => forgetIfDeleted(saved.path));
+    }
+  }, [applyTabToLive, booting, commitTabs, forgetIfDeleted, setActiveTab, setMode]);
   useEffect(() => {
     // The boot effect reads the saved session later in this same effect phase.
     // Do not clear it from the initial empty tab state before restore runs.
@@ -1473,7 +1515,7 @@ export function useFileSession({
   }, [activeTabId, booting, persistSession, tabs]);
 
   /** Write every unsaved buffer to the crash-recovery store right now. */
-  const backUpUnsaved = useCallback((booting = false) => {
+  const backUpUnsaved = useCallback((booting = bootingRef.current) => {
     const liveBackups = collectBufferBackups(tabsRef.current, activeTabIdRef.current, liveRef.current, currentLineRef.current);
     // HOT-08 (#228): the first note is editable before every disk read
     // finishes. Back it up immediately while retaining unread recovery
@@ -1489,6 +1531,16 @@ export function useFileSession({
     if (combined.length === 0 && !hadBackupsRef.current) return;
     saveBufferBackups(combined);
     hadBackupsRef.current = combined.length > 0;
+  }, []);
+
+  /** The user saved or threw away everything unsaved, and the app is about to
+   *  end. Recovered text that is still waiting for a slow drive has not been on
+   *  screen yet, so nobody was asked about it: that stays for the next start.
+   *  HOT-09. */
+  const forgetBackups = useCallback(() => {
+    const unseen = bootingRef.current ? pendingBootBackupsRef.current : [];
+    saveBufferBackups(unseen);
+    hadBackupsRef.current = unseen.length > 0;
   }, []);
 
   // Hot exit (HOT-01): mirror every DIRTY buffer's full text to the backup
@@ -1573,7 +1625,21 @@ export function useFileSession({
       // restored session (and can seed one when nothing else restores).
       const backupByPath = new Map(backups.filter((b) => b.filePath).map((b) => [pathKey(b.filePath as string), b]));
       const untitledBackups = backups.filter((b) => !b.filePath);
-      const hadNoSessionPaths = paths.length === 0;
+      // A share that does not answer can take half a minute to say so, and all
+      // other tabs wait for it. One that was away last time is read afterwards.
+      const late = (session?.tabs ?? []).filter(
+        (tab) => (tab.misses ?? 0) > 0 && !backupByPath.has(pathKey(tab.path)) && !(forcedFile && samePath(tab.path, forcedFile)),
+      );
+      if (late.length > 0) {
+        const isLate = (path: string | null) => late.some((tab) => samePath(tab.path, path));
+        paths = paths.filter((path) => !isLate(path));
+        if (isLate(activePath)) activePath = paths[0] ?? null;
+        lateTabsRef.current = late;
+        awayTabsRef.current = late
+          .map((tab) => ({ ...tab, misses: (tab.misses ?? 0) + 1 }))
+          .filter((tab) => tab.misses <= MAX_TAB_MISSES);
+      }
+      const hadNoSessionPaths = paths.length === 0 && late.length === 0;
       // Saved-file backups also pull their file back into the restore set.
       for (const b of backups) {
         if (b.filePath && !paths.some((p) => samePath(p, b.filePath))) paths.push(b.filePath);
@@ -1704,19 +1770,11 @@ export function useFileSession({
         // the file is not: then it was deleted, and asking for it on every
         // start would only nag. The check may wait on a dead network share, so
         // the launch does not wait for it.
-        const missesOf = (path: string) => (session?.tabs.find((tab) => samePath(tab.path, path))?.misses ?? 0) + 1;
-        awayTabsRef.current = unreachable
-          .map((path) => ({ path, cursorLine: cursorByPath.get(pathKey(path)), misses: missesOf(path) }))
-          .filter((tab) => tab.misses <= MAX_TAB_MISSES);
-        void Promise.all(awayTabsRef.current.map(async (tab) => {
-          const folder = tab.path.replace(/[\\/][^\\/]*$/, "") || "/";
-          const reachable = await invoke("get_file_info", { path: /^[a-z]:$/i.test(folder) ? `${folder}\\` : folder }).then(() => true, () => false);
-          return reachable ? tab.path : null;
-        })).then((deleted) => {
-          awayTabsRef.current = awayTabsRef.current.filter((tab) => !deleted.includes(tab.path));
-          // While still restoring, the session is written once that is done.
-          if (!bootingRef.current && tabsRef.current.length > 0) persistSession();
-        });
+        awayTabsRef.current = [
+          ...awayTabsRef.current,
+          ...unreachable.map((path) => ({ path, cursorLine: cursorByPath.get(pathKey(path)), misses: 1 })),
+        ];
+        unreachable.forEach(forgetIfDeleted);
       }
 
       // Untitled dirty buffers become tabs of their own.
@@ -1759,6 +1817,7 @@ export function useFileSession({
           setLastFile(null);
         } else if (publishedIds.size === 0 && tabsRef.current.length === 0) {
           sessionUnreadableRef.current = true;
+          if (session) setSession({ ...session, tabs: session.tabs.map((tab) => ({ ...tab, misses: (tab.misses ?? 0) + 1 })) });
         }
         setBooting(false);
         return;
@@ -1981,6 +2040,7 @@ export function useFileSession({
     handleConflictLoadFromDisk,
     collectDirtyTabs,
     backUpUnsaved,
+    forgetBackups,
     checkTabDiskChanged,
     markTabSaved,
     isAutosaveParked,

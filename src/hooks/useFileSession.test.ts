@@ -5,7 +5,7 @@ import { ask, open } from "@tauri-apps/plugin-dialog";
 
 import { __resetBootForTests, useFileSession, type UseFileSessionOptions } from "./useFileSession";
 import { getSession, setReopenSession } from "../utils/persistence";
-import { saveBufferBackups } from "../utils/bufferBackup";
+import { loadBufferBackups, saveBufferBackups } from "../utils/bufferBackup";
 import { saveTextFile } from "../utils/fileIO";
 import { fileHistory } from "../utils/fileHistory";
 import { makeDownloadsSentinel } from "../utils/nativePicker";
@@ -567,6 +567,48 @@ describe("useFileSession crash recovery (HOT-02/04)", () => {
     const last = start();
     await waitFor(() => expect(last.result.current.booting).toBe(false));
     await waitFor(() => expect(paths()).toEqual(["C:/a.md"]));
+  });
+
+  it("does not let a drive that was away last time hold back the other tabs (BOOT-05)", async () => {
+    localStorage.setItem("paperling:session", JSON.stringify({ tabs: [{ path: "N:/notes/one.md", cursorLine: 7, misses: 1 }, { path: "C:/a.md" }], activeIndex: 0 }));
+    let answer!: (ok: boolean) => void;
+    const share = new Promise<unknown>((resolve, reject) => {
+      answer = (ok) => (ok ? resolve({ ...files.get("C:/b.md"), path: "N:/notes/one.md", name: "one.md" }) : reject("File not found"));
+    });
+    (invoke as Mock).mockImplementation((command: string, args?: { path?: string }) => {
+      if (command === "get_cli_file") return Promise.resolve(null);
+      if (args?.path?.startsWith("N:")) return command === "read_file" ? share : Promise.reject("File not found");
+      if (command === "read_file") return Promise.resolve(files.get(args!.path!));
+      return Promise.resolve({ modified: 30 });
+    });
+    const showToast = vi.fn();
+    const { result } = renderHook(() => useFileSession(options({ restoreOnMount: true, showToast })));
+    await waitFor(() => expect(result.current.booting).toBe(false));
+    expect(result.current.tabs.map((tab) => tab.fileName)).toEqual(["a.md"]);
+    expect(getSession()?.tabs).toMatchObject([{ path: "C:/a.md" }, { path: "N:/notes/one.md", misses: 2 }]);
+
+    await act(async () => { answer(true); });
+    await waitFor(() => expect(result.current.tabs.map((tab) => tab.fileName)).toEqual(["a.md", "one.md"]));
+    expect(result.current.fileName).toBe("a.md"); // comes back beside, not in front
+    expect(getSession()?.tabs[1]).toEqual({ path: "N:/notes/one.md", cursorLine: 7 });
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it("keeps recovered text nobody has seen when the app ends during a slow launch (HOT-09)", async () => {
+    localStorage.setItem("paperling:session", JSON.stringify({ tabs: [{ path: "C:/a.md" }, { path: "N:/slow.md" }], activeIndex: 0 }));
+    saveBufferBackups([{ filePath: null, fileName: "Untitled-1.md", content: "draft from the crash", originalContent: "" }]);
+    (invoke as Mock).mockImplementation((command: string, args?: { path?: string }) => {
+      if (command === "get_cli_file") return Promise.resolve(null);
+      if (args?.path?.startsWith("N:")) return new Promise(() => {});
+      if (command === "read_file") return Promise.resolve(files.get(args!.path!));
+      return Promise.resolve({ modified: 30 });
+    });
+    const { result } = renderHook(() => useFileSession(options({ restoreOnMount: true })));
+    await waitFor(() => expect(result.current.tabs).toHaveLength(1));
+    expect(result.current.booting).toBe(true);
+    expect(result.current.collectDirtyTabs()).toEqual([]);
+    act(() => result.current.forgetBackups());
+    expect(loadBufferBackups().map((backup) => backup.content)).toEqual(["draft from the crash"]);
   });
 
   it("honors discard of an already-published recovery tab during launch (HOT-08)", async () => {
