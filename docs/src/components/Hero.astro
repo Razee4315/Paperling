@@ -3,23 +3,31 @@ import { url } from "../lib/site";
 import Mark from "./Mark.astro";
 import Paperling from "./Paperling.astro";
 import Icon from "./Icon.astro";
+import Plane from "./Plane.astro";
+
+// One box per letter, so each can bounce. The heading's label keeps it one phrase
+// for screen readers.
+const bounce = (text: string) =>
+  text.replace(/\S/g, (letter) => `<span class="ch">${letter}</span>`);
 ---
 
 <section class="hero" id="top" data-field="#fffbf2" data-here>
   <div class="say">
-    <h1>
+    <h1 aria-label="Just the page.">
       <i class="m gap">
         <Mark name="hash" tone="ember" />
       </i>
-      Just the{" "}
-      <i class="m">
-        <Mark name="bold" tone="cyan" />
-      </i>
-      page
-      <i class="m">
-        <Mark name="bold" />
-      </i>
-      .
+      <span class="words">
+        <span class="w" set:html={bounce("Just the ")} />
+        <i class="m">
+          <Mark name="bold" tone="cyan" />
+        </i>
+        <span class="w" set:html={bounce("page")} />
+        <i class="m">
+          <Mark name="bold" />
+        </i>
+        <span class="w" set:html={bounce(".")} />
+      </span>
     </h1>
     <p>Paperling opens Markdown files without the mess of symbols.</p>
     <a class="button" href={url("download/")}>
@@ -28,20 +36,25 @@ import Icon from "./Icon.astro";
     </a>
   </div>
   <div class="floor" aria-hidden="true"></div>
-  <Paperling class="buddy" />
+  <div class="stand">
+    <Paperling />
+    <button
+      class="poke"
+      type="button"
+      hidden
+      aria-label="Send Paperling for a flight"
+    ></button>
+  </div>
+  <svg class="sky" aria-hidden="true">
+    <path class="trail"></path>
+  </svg>
+  <Plane class="plane" />
 </section>
 <script>
   import { calm, gsap, startPage } from "../scripts/motion";
-  import { createPile } from "../scripts/pile";
-  import { wake } from "../scripts/mascot";
-  import type { Tone } from "../scripts/pile";
-  import type { MarkName } from "../lib/symbols";
+  import { playHero } from "../scripts/hero";
 
-  const root = document.documentElement;
   const hero = document.querySelector<HTMLElement>("#top")!;
-  const h1 = hero.querySelector("h1")!;
-  const host = hero.querySelector<HTMLElement>(".floor")!;
-  const buddy = hero.querySelector<SVGSVGElement>(".buddy")!;
   startPage();
 
   // The download page covers every system. Naming the visitor's own is a promise
@@ -61,88 +74,13 @@ import Icon from "./Icon.astro";
 
   // WEB-38: only the headline moves. The line and the button are there from the
   // first frame, so a slow phone never waits for the show to say what this is.
-  async function play() {
-    const pal = wake(buddy);
-    gsap.set(buddy, { yPercent: 104 });
-    const [pile] = await Promise.all([
-      createPile(host),
-      Promise.race([
-        document.fonts.ready,
-        new Promise((done) => setTimeout(done, 1500)),
-      ]),
-    ]);
-    // Its resting place, not where it is now: it may still be climbing up.
-    const width =
-      buddy.clientWidth || parseFloat(getComputedStyle(buddy).width);
-    const height = parseFloat(getComputedStyle(buddy).height);
-    const head = {
-      x: host.clientWidth / 2 - width * 0.35,
-      y: host.clientHeight - height * 0.935,
-      w: width * 0.7,
-      h: height,
-    };
-    pile.obstacle(head, pal.bonk);
-    const inline = [...h1.querySelectorAll<SVGSVGElement>(".mark")];
-    // Give the raw line long enough to be read as Markdown.
-    const wait = Math.max(0, 1.1 - performance.now() / 1000);
-    gsap
-      .timeline({ delay: wait })
-      .to(buddy, { yPercent: 0, duration: 0.8, ease: "back.out(1.2)" }, 0)
-      .to(
-        inline,
-        {
-          rotation: (i) => (i % 2 ? -10 : 10),
-          duration: 0.07,
-          repeat: 5,
-          yoyo: true,
-          ease: "sine.inOut",
-        },
-        0.25,
-      )
-      .add(() => {
-        const origin = host.getBoundingClientRect();
-        const size = parseFloat(getComputedStyle(h1).fontSize);
-        inline.forEach((el, i) => {
-          const box = el.getBoundingClientRect();
-          pile.add({
-            mark: el.dataset.mark as MarkName,
-            tone: el.dataset.tone as Tone,
-            size,
-            x: box.left - origin.left + box.width / 2,
-            y: box.top - origin.top + box.height / 2,
-            spin: [-0.05, 0, 0.06][i],
-            push: [-0.9, 0, 0.7][i],
-            // The middle one always ends up on its head.
-            aim:
-              i === 1
-                ? { x: head.x + head.w / 2, y: head.y - box.height / 2 }
-                : undefined,
-          });
-          el.style.visibility = "hidden";
-        });
-        root.classList.add("clean");
-      }, 0.7)
-      .to(h1, { "--raw": 0, duration: 1.2, ease: "expo.out" }, 0.74)
-      .add(pal.wave, 2.3);
-    gsap.to(".hero .say", {
-      yPercent: -22,
-      autoAlpha: 0,
-      ease: "none",
-      scrollTrigger: {
-        trigger: hero,
-        start: "top top",
-        end: "70% top",
-        scrub: true,
-      },
-    });
-  }
   if (!calm)
-    play().catch(() => {
+    playHero(hero).catch(() => {
       // No physics, no show. Go straight to the finished headline.
-      root.classList.add("clean");
-      gsap.set([h1, buddy], { clearProps: "all" });
-      gsap.set(h1, { "--raw": 0 });
-      gsap.set(".hero .m .mark", { autoAlpha: 0 });
+      document.documentElement.classList.add("clean");
+      gsap.set("#top .paperling", { clearProps: "all" });
+      gsap.set("#top h1", { "--raw": 0 });
+      gsap.set("#top .m .mark", { autoAlpha: 0 });
     });
 </script>
 <style>
@@ -175,13 +113,20 @@ import Icon from "./Icon.astro";
     display: flex;
     justify-content: center;
     align-items: center;
-    height: 1.1em;
     height: calc(var(--h) * 1.1);
     white-space: pre;
     font-size: calc(var(--h) * (1 - var(--shrink) * var(--raw)));
     font-weight: calc(900 - 400 * var(--raw));
     letter-spacing: calc(-0.03em * (1 - var(--raw)));
     line-height: 1;
+  }
+  .words {
+    display: flex;
+    align-items: center;
+  }
+  h1 :global(.ch) {
+    display: inline-block;
+    transform-origin: 50% 90%;
   }
   /* A Markdown mark holds its place in the line only while the line is raw. */
   .m {
@@ -243,13 +188,46 @@ import Icon from "./Icon.astro";
   .floor[data-held] :global(.piece) {
     cursor: grabbing;
   }
-  .hero :global(.buddy) {
+  .stand {
+    --tall: min(28svh, 250px);
     position: absolute;
     left: 50%;
     bottom: -3px;
-    height: min(28svh, 250px);
-    margin-left: calc(min(28svh, 250px) * -0.372);
+    width: calc(var(--tall) * 0.744);
+    height: var(--tall);
+    margin-left: calc(var(--tall) * -0.372);
     pointer-events: none;
+  }
+  .stand :global(.paperling) {
+    height: 100%;
+  }
+  .poke {
+    position: absolute;
+    inset: 4% 10% 0;
+    border-radius: 14px;
+    pointer-events: auto;
+  }
+  .sky,
+  .hero :global(.plane) {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+    overflow: visible;
+  }
+  .sky {
+    width: 100%;
+    height: 100%;
+  }
+  .trail {
+    fill: none;
+    stroke: var(--ink);
+    stroke-width: 4;
+    stroke-dasharray: 0 99999;
+  }
+  .hero :global(.plane) {
+    z-index: 2;
+    visibility: hidden;
   }
   @media (max-width: 760px) {
     .hero {

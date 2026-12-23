@@ -4,9 +4,8 @@
 interface Props {
   class?: string;
   label?: string;
-  cheer?: boolean;
 }
-const { class: className, label, cheer = false } = Astro.props;
+const { class: className, label } = Astro.props;
 ---
 
 <svg
@@ -16,9 +15,13 @@ const { class: className, label, cheer = false } = Astro.props;
   aria-label={label}
   aria-hidden={label ? undefined : "true"}
 >
-  <g class="legs">
-    <path class="limb-edge" d="M236 660V800h-22M410 660V800h22"></path>
-    <path class="limb" d="M236 660V800h-22M410 660V800h22"></path>
+  <g class="leg">
+    <path class="limb-edge" d="M236 660V800h-22"></path>
+    <path class="limb" d="M236 660V800h-22"></path>
+  </g>
+  <g class="leg">
+    <path class="limb-edge" d="M410 660V800h22"></path>
+    <path class="limb" d="M410 660V800h22"></path>
   </g>
   <g class="torso">
     <g class="arm arm-left">
@@ -36,29 +39,9 @@ const { class: className, label, cheer = false } = Astro.props;
         <circle cx="58" cy="236" r="26"></circle>
       </g>
     </g>
-    <g class="arm arm-right" data-up={cheer ? "" : undefined}>
-      {cheer ? (
-        <>
-          <path class="limb-edge" d="M516 470C570 430 596 350 588 262" />
-          <g class="hand-edge">
-            <circle cx="610" cy="222" r="34" />
-            <circle cx="576" cy="204" r="34" />
-            <circle cx="550" cy="236" r="30" />
-          </g>
-          <path class="limb" d="M516 470C570 430 596 350 588 262" />
-          <g class="hand">
-            <circle cx="610" cy="222" r="17" />
-            <circle cx="576" cy="204" r="17" />
-            <circle cx="550" cy="236" r="13" />
-            <circle cx="582" cy="236" r="26" />
-          </g>
-        </>
-      ) : (
-        <>
-          <path class="limb-edge" d="M520 430C584 474 606 540 574 612" />
-          <path class="limb" d="M520 430C584 474 606 540 574 612" />
-        </>
-      )}
+    <g class="arm arm-right">
+      <path class="limb-edge" d="M520 430C584 474 606 540 574 612"></path>
+      <path class="limb" d="M520 430C584 474 606 540 574 612"></path>
     </g>
     <path
       class="sheet"

@@ -406,7 +406,10 @@ summary::-webkit-details-marker {
 .site-footer {
   background: var(--ink);
   color: var(--paper);
-  padding: 55px 0 24px;
+  padding-bottom: 24px;
+}
+.footer-top {
+  padding-top: 34px;
 }
 .footer-top,
 .footer-columns,
@@ -418,6 +421,7 @@ summary::-webkit-details-marker {
 }
 .footer-intro p {
   margin: 18px 0;
+  max-width: 22ch;
 }
 .footer-columns {
   flex: 1;
