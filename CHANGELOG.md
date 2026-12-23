@@ -13,7 +13,7 @@ dialog show, so keep it to a handful of lines and link to the full notes in
 
 ## [1.5.0] - 2026-12-23
 
-**Save your work before you update.** The version you have now installs updates without asking about unsaved text. From 1.5 on, Paperling asks first.
+**Save your work before you update.** The version you have now installs updates without asking about unsaved text. From 1.5 on, Paperling asks first. Using the portable zip? Don't press "Update now". Download the new zip instead.
 
 Paperling 1.5 is about trust and ease. Your work is safer, every button has a name, and long notes open right away.
 
