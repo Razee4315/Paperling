@@ -1,4 +1,26 @@
+/* WEB-29: one variable family for the whole site. Its MONO axis runs from
+   typeset text (0) to code (1) and CASL from plain (0) to brushy (1), so raw
+   Markdown can turn into a page without swapping fonts. */
+@font-face {
+  font-family: "Recursive";
+  src: url("../assets/fonts/recursive.woff2") format("woff2");
+  font-weight: 400 1000;
+  font-display: swap;
+}
+@property --m {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+@property --c {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
 :root {
+  --field: var(--paper);
+  --on-field: var(--ink);
+  --out: cubic-bezier(0.16, 1, 0.3, 1);
   --paper: #fffbf2;
   --ink: #101722;
   --orange: #ff981a;
@@ -10,14 +32,27 @@
   --sage: #dff7f8;
   --gold: #ffd087;
   --clay: #923900;
-  --sans: "Inter Variable", Arial, sans-serif;
-  --display: "Manrope Variable", var(--sans);
-  --hand: "Caveat Variable", cursive;
-  --mono: "JetBrains Mono", monospace;
+  --sans: "Recursive", Arial, sans-serif;
+  --display: var(--sans);
+  --mono: "Recursive", ui-monospace, monospace;
   --nav-h: 76px;
 }
-* {
+*,
+::before,
+::after {
   box-sizing: border-box;
+  /* Every `font:` shorthand quietly resets the axes, hence the !important.
+     Set --m and --c instead of this property. */
+  font-variation-settings:
+    "MONO" var(--m),
+    "CASL" var(--c) !important;
+}
+code,
+pre,
+kbd,
+textarea {
+  --m: 1;
+  --c: 0;
 }
 html {
   scroll-padding-top: calc(var(--nav-h) + 12px);
@@ -56,10 +91,10 @@ h2,
 h3,
 .brand {
   font-family: var(--display);
-  font-weight: 800;
-  line-height: 1.1;
-  letter-spacing: -0.045em;
-  word-spacing: 0.025em;
+  --c: 1;
+  font-weight: 850;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
 }
 h1 {
   font-size: clamp(42px, 5.2vw, 72px);
@@ -69,7 +104,7 @@ h2 {
 }
 h3 {
   font-size: 23px;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.015em;
 }
 h1 em,
 h2 em {
@@ -134,14 +169,20 @@ main:focus {
   border-radius: 11px;
   border: 2px solid var(--ink);
   box-shadow: 2px 3px var(--ink);
+  --c: 1;
   font: 750 16px var(--display);
-  transition: transform 0.18s;
+  transition:
+    transform 0.25s var(--out),
+    box-shadow 0.25s var(--out);
 }
 .button:hover {
-  transform: translateY(-2px);
+  transform: translate(-2px, -2px);
+  box-shadow: 5px 6px var(--ink);
 }
 .button:active {
-  transform: translateY(2px);
+  transform: translate(2px, 3px);
+  box-shadow: 0 0 var(--ink);
+  transition-duration: 0.06s;
 }
 .button.small {
   min-height: 41px;
@@ -162,6 +203,39 @@ main:focus {
   font-size: 14px;
   color: var(--muted);
 }
+/* WEB-30: a Markdown mark, in place or falling. */
+.mark {
+  overflow: visible;
+  --face: #fffbf2;
+}
+.mark[data-tone="cyan"] {
+  --face: var(--blue);
+}
+.mark[data-tone="ember"] {
+  --face: #ff6a13;
+}
+.mark .face {
+  fill: var(--face);
+  stroke: var(--ink);
+  stroke-width: 74;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+.mark .edge {
+  fill: var(--ink);
+  stroke: var(--ink);
+  stroke-width: 74;
+  stroke-linejoin: round;
+  transform: translate(26px, 38px);
+}
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .skip-link {
   position: fixed;
   top: -90px;
@@ -177,8 +251,12 @@ main:focus {
   position: sticky;
   top: 0;
   z-index: 10;
-  background: var(--paper);
+  background: var(--field);
+  color: var(--on-field);
   border-bottom: 1px solid #deddd5;
+  transition:
+    background-color 0.35s,
+    color 0.35s;
 }
 .nav-inner,
 .brand,
@@ -193,7 +271,7 @@ main:focus {
 .brand {
   gap: 8px;
   font-size: 26px;
-  letter-spacing: -0.055em;
+  letter-spacing: -0.035em;
 }
 .desktop-nav {
   gap: 36px;
@@ -216,6 +294,10 @@ footer nav a:hover,
   box-shadow: none;
   background: var(--ink);
   color: white;
+}
+[data-field-tone="dark"] .nav-inner > .button {
+  background: #fffbf2;
+  color: var(--ink);
 }
 .mobile-menu {
   display: none;
@@ -311,6 +393,7 @@ footer nav a:hover,
   gap: 12px;
   align-items: center;
   padding: 14px 0;
+  --c: 1;
   font: 750 18px/1.4 var(--display);
 }
 summary::-webkit-details-marker {
@@ -349,7 +432,7 @@ summary::-webkit-details-marker {
 }
 .footer-columns h2 {
   font-size: 18px;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.01em;
   color: #ffb54b;
 }
 .footer-columns ul {
@@ -580,7 +663,7 @@ th {
     left: 0;
     right: 0;
     padding: 10px 5% 18px;
-    background: var(--paper);
+    background: var(--field);
     border-bottom: 2px solid;
     box-shadow: 0 8px 10px #1017220c;
   }
@@ -634,6 +717,11 @@ th {
   }
   .prose {
     font-size: 16px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition {
+    navigation: auto;
   }
 }
 @media (prefers-reduced-motion: reduce) {
