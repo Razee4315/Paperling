@@ -3,13 +3,8 @@ import { Image } from "astro:assets";
 import shot from "../assets/screenshots/reader-paper.png";
 import { SITE } from "../lib/site";
 
-// WEB-37: both times are from release-notes/v1.5.0.md. Keep them in step with it.
-const races = [
-  { version: "1.4", seconds: 8.9 },
-  { version: "1.5", seconds: 0.8 },
-];
-const lines = [62, 100, 94, 88, 0, 100, 97, 72, 0, 92, 100, 58];
 const changes = [
+  ["Long notes open fast.", "They fill in while you read."],
   [
     "Your work is safer.",
     "If another program changed the file, Paperling asks before it saves. Updating asks about unsaved text too, and a note you delete can come back.",
@@ -27,33 +22,7 @@ const changes = [
 
 <section class="release" id="new" data-field="#fffbf2">
   <div class="inside">
-    <div class="race">
-      <div class="words">
-        <h2>New in 1.5: long notes open right away.</h2>
-        <p>
-          The same 1 MB note, on our Windows test PC. This is how long each
-          version takes to show it.
-        </p>
-        <button class="again" id="race" type="button">
-          Race again
-        </button>
-      </div>
-      {races.map(({ version, seconds }) => (
-        <figure class="lane" data-seconds={seconds}>
-          <div class="sheet" aria-hidden="true">
-            {lines.map((width) => (
-              <i style={`width:${width}%`} />
-            ))}
-          </div>
-          <figcaption>
-            <span>Version {version}</span>
-            <strong>
-              <span class="clock">{seconds.toFixed(1)}</span> s
-            </strong>
-          </figcaption>
-        </figure>
-      ))}
-    </div>
+    <h2>New in 1.5.</h2>
     <div class="shot">
       <Image
         src={shot}
@@ -80,55 +49,9 @@ const changes = [
   </div>
 </section>
 <script>
-  import { calm, gsap, ScrollTrigger } from "../scripts/motion";
+  import { calm, gsap } from "../scripts/motion";
 
-  const section = document.querySelector<HTMLElement>("#new")!;
-  const again = section.querySelector<HTMLButtonElement>("#race")!;
-  const lanes = gsap.utils.toArray<HTMLElement>(".lane", section);
-  let run: gsap.core.Timeline | undefined;
-
-  // The waiting is real time. That is the whole argument.
-  function race() {
-    run?.kill();
-    run = gsap.timeline();
-    for (const lane of lanes) {
-      const seconds = Number(lane.dataset.seconds);
-      const clock = lane.querySelector(".clock")!;
-      const bars = lane.querySelectorAll("i");
-      const time = { t: 0 };
-      lane.classList.remove("done");
-      gsap.set(bars, { scaleX: 0 });
-      run
-        .to(
-          time,
-          {
-            t: seconds,
-            duration: seconds,
-            ease: "none",
-            onUpdate: () => (clock.textContent = time.t.toFixed(1)),
-            onComplete: () => lane.classList.add("done"),
-          },
-          0,
-        )
-        .to(
-          bars,
-          { scaleX: 1, duration: 0.45, stagger: 0.018, ease: "expo.out" },
-          seconds,
-        );
-    }
-  }
-  if (calm) {
-    again.hidden = true;
-  } else {
-    gsap.set(".lane i", { scaleX: 0 });
-    gsap.set(".clock", { textContent: "0.0" });
-    again.addEventListener("click", race);
-    ScrollTrigger.create({
-      trigger: ".race",
-      start: "top 55%",
-      once: true,
-      onEnter: race,
-    });
+  if (!calm) {
     gsap.from(".release .shot img", {
       scale: 0.86,
       yPercent: 9,
@@ -141,7 +64,6 @@ const changes = [
       },
     });
     gsap.from(".release dl > div", {
-      "--rule": 0,
       autoAlpha: 0,
       y: 26,
       duration: 0.9,
@@ -160,84 +82,12 @@ const changes = [
     width: min(1120px, 90%);
     margin-inline: auto;
   }
-  .race {
-    display: grid;
-    grid-template-columns: 1.5fr 1fr 1fr;
-    gap: clamp(20px, 3vw, 44px);
-    align-items: end;
-  }
-  .words {
-    align-self: center;
-  }
   h2 {
-    font-size: clamp(36px, 4.1vw, 58px);
-    line-height: 1.02;
-    text-wrap: balance;
-  }
-  .words p {
-    margin: 22px 0 26px;
-    max-width: 34ch;
-    font-size: 18px;
-    color: var(--muted);
-  }
-  .again {
-    min-height: 46px;
-    padding: 0 22px;
-    border: 2px solid var(--ink);
-    border-radius: 99px;
-    font-weight: 700;
-    transition:
-      background-color 0.25s,
-      color 0.25s;
-  }
-  .again:hover {
-    background: var(--ink);
-    color: #fffbf2;
-  }
-  .again:active {
-    transform: scale(0.97);
-  }
-  .sheet {
-    display: flex;
-    flex-direction: column;
-    gap: 6%;
-    aspect-ratio: 3/3.7;
-    padding: 13% 11%;
-    border: 2px solid var(--ink);
-    border-radius: 10px;
-    background: #fff;
-  }
-  .sheet i {
-    height: 3.2%;
-    border-radius: 9px;
-    background: #c9ccd0;
-    transform-origin: 0 50%;
-  }
-  .sheet i:first-child {
-    height: 7%;
-    margin-bottom: 3%;
-    background: var(--ink);
-  }
-  figcaption {
-    margin-top: 14px;
-  }
-  figcaption > * {
-    display: block;
-  }
-  figcaption strong {
-    --c: 1;
-    margin-top: 2px;
-    font-size: clamp(34px, 4vw, 56px);
-    font-weight: 850;
+    font-size: clamp(44px, 6.4vw, 96px);
     line-height: 1;
-    letter-spacing: -0.02em;
-    font-variant-numeric: tabular-nums;
-  }
-  .lane:last-of-type strong {
-    color: #c94f00;
   }
   .shot {
-    margin-top: clamp(80px, 11vw, 170px);
+    margin-top: 36px;
   }
   .shot img {
     width: 100%;
@@ -269,13 +119,6 @@ const changes = [
     color: var(--muted);
   }
   @media (max-width: 760px) {
-    .race {
-      grid-template-columns: 1fr 1fr;
-    }
-    .words {
-      grid-column: 1/-1;
-      margin-bottom: 12px;
-    }
     dl > div {
       grid-template-columns: 100%;
       padding-block: 20px;

@@ -186,7 +186,7 @@ assert.deepEqual(app.inLanguage, locales, "App languages");
 // WEB-34: one idea per section, in this order.
 assert.deepEqual(
   [...home.querySelectorAll("main > section")].map((section) => section.id),
-  ["top", "features", "editor", "ai", "new", "faq", "download"],
+  ["top", "features", "editor", "new", "faq", "download"],
 );
 assert.equal(
   home.querySelector("h1").textContent.replace(/\s+/g, " ").trim(),
@@ -202,27 +202,12 @@ assert.deepEqual(
   wordsIn("#features .raw .word"),
   wordsIn("#features .page .word"),
 );
-// WEB-37: the race runs on the times in the release notes, not on its own.
-const notes = await readFile(
-  new URL("../../release-notes/v1.5.0.md", import.meta.url),
-  "utf8",
-);
-const [, fast, slow] = /readable after (\d+\.\d) seconds instead of (\d+\.\d)/.exec(
-  notes,
-);
-assert.deepEqual(
-  [...home.querySelectorAll("#new .lane")].map((lane) => lane.dataset.seconds),
-  [slow, fast],
-);
 // WEB-24: keep the demo and its controls usable under the Pages base.
 for (const id of [
   "demo",
   "note",
   "preview",
   "reset",
-  "accept",
-  "reject",
-  "race",
   "compare",
   "open-source",
 ]) {
@@ -255,7 +240,6 @@ for (const id of [
   "features",
   "editor",
   "themes",
-  "ai",
   "download",
   "faq",
   "new",

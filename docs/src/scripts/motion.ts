@@ -8,10 +8,8 @@ export const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const root = document.documentElement;
 
 /** The header takes the colour of whichever section is behind it. */
-export function setField(color: string, dark = false) {
+export function setField(color: string) {
   root.style.setProperty("--field", color);
-  root.style.setProperty("--on-field", dark ? "#fffbf2" : "#101722");
-  root.dataset.fieldTone = dark ? "dark" : "light";
 }
 
 let started = false;
@@ -19,7 +17,7 @@ export function startPage() {
   if (started) return;
   started = true;
   root.classList.add("live");
-  // Keep to the clock after a stutter. The race in Release.astro is timed.
+  // After a stutter, catch up with the clock. Slow devices still see the ending.
   gsap.ticker.lagSmoothing(0);
   const header = document.querySelector<HTMLElement>(".site-header")!;
   const sections = gsap.utils.toArray<HTMLElement>("[data-field]");
@@ -30,7 +28,7 @@ export function startPage() {
       return box.top <= line && box.bottom > line;
     });
     if (!current) return;
-    setField(current.dataset.field!, "dark" in current.dataset);
+    setField(current.dataset.field!);
     for (const el of sections) el.toggleAttribute("data-here", el === current);
   };
   addEventListener("scroll", under, { passive: true });

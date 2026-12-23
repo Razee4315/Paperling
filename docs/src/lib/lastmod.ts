@@ -14,7 +14,6 @@ const fixed: Record<string, string[]> = {
     "src/components/Hero.astro",
     "src/components/Transform.astro",
     "src/components/TryIt.astro",
-    "src/components/Suggest.astro",
     "src/components/Release.astro",
     "src/lib/note.ts",
     "src/components/Faq.astro",
