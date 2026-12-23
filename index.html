@@ -66,7 +66,8 @@
             var lum = 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b);
             el.style.setProperty("--accent", hex);
             el.style.setProperty("--accent-hover", "rgba(" + r + ", " + g + ", " + b + ", 0.85)");
-            el.style.setProperty("--accent-text", lum > 0.35 ? "#0a0a0a" : "#ffffff");
+            el.style.setProperty("--accent-text", lum > 0.18 ? "#0a0a0a" : "#ffffff");
+            el.style.setProperty("--accent-ink", "color-mix(in srgb, " + hex + " 34%, var(--text-primary))");
           }
           // Pre-paint reading width (#320) so the preview column never jumps on launch.
           var rwMode = JSON.parse(localStorage.getItem("paperling:readingWidthMode") || "null");

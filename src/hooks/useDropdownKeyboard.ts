@@ -44,6 +44,9 @@ export function useDropdownKeyboard<T extends HTMLElement>(
         if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") {
             return;
         }
+        // A list box needs its own arrow keys: the font could not be changed
+        // from the keyboard. KEY-02.
+        if ((e.target as HTMLElement).tagName === "SELECT") return;
         const panel = panelRef.current;
         if (!panel) return;
         const items = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE));

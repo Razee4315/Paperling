@@ -77,6 +77,8 @@ describe("theme selection contrast", () => {
         expect(contrast(vars["--text-secondary"], vars["--bg-secondary"])).toBeGreaterThanOrEqual(4.5);
         expect(contrast(vars["--text-muted"], vars["--bg-primary"])).toBeGreaterThanOrEqual(4.5);
         expect(contrast(vars["--text-muted"], vars["--bg-secondary"])).toBeGreaterThanOrEqual(4.5);
+        // Shortcut hints and paths sit on the row under the mouse.
+        expect(contrast(vars["--text-muted"], vars["--bg-hover"])).toBeGreaterThanOrEqual(4.5);
     });
 });
 
@@ -91,5 +93,30 @@ describe("reduced motion (MMV-12)", () => {
     it("starts no transition at all, or Mermaid measures labels mid-way", () => {
         const block = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
         expect(block.slice(0, block.indexOf("scroll-behavior"))).toMatch(/transition-duration: 0s !important/);
+    });
+});
+
+describe("danger text and custom accents (THEME-08)", () => {
+    const mix = (a: string, b: string, share: number) => "#" + [1, 3, 5].map((i) =>
+        Math.round(parseInt(a.slice(i, i + 2), 16) * share + parseInt(b.slice(i, i + 2), 16) * (1 - share)).toString(16).padStart(2, "0")).join("");
+    const accents = [...readFileSync(resolve(__dirname, "../index.html"), "utf-8").matchAll(/^\s+(?:blue|violet|magenta|green|amber|orange|cyan): "(#[0-9a-f]{6})"/gm)].map((m) => m[1]);
+
+    it.each(THEMES)("%s: errors are readable on both surfaces", (selector) => {
+        const vars = themeVars(selector);
+        expect(contrast(vars["--danger"], vars["--bg-primary"])).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(vars["--danger"], vars["--bg-secondary"])).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(vars["--danger"], vars["--bg-hover"])).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(vars["--syntax-code"], vars["--code-bg"])).toBeGreaterThanOrEqual(4.5);
+    });
+
+    it.each(THEMES)("%s: every accent is readable as text and under text", (selector) => {
+        const vars = themeVars(selector);
+        expect(accents).toHaveLength(7);
+        for (const accent of accents) {
+            const ink = mix(accent, vars["--text-primary"], 0.34);
+            expect(contrast(ink, vars["--bg-primary"]), accent).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(ink, vars["--bg-secondary"]), accent).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(accent, luminance(accent) > 0.18 ? "#0a0a0a" : "#ffffff"), accent).toBeGreaterThanOrEqual(4.5);
+        }
     });
 });

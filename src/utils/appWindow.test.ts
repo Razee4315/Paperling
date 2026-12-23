@@ -26,5 +26,7 @@ describe("hidden-window reveal contract", () => {
         );
         expect(perms).toContain("core:window:allow-show");
         expect(perms).toContain("core:window:allow-set-focus");
+        // TITLE-02: the denial was swallowed, so the taskbar only said "Paperling".
+        expect(perms).toContain("core:window:allow-set-title");
     });
 });

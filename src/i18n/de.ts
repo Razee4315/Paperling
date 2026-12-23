@@ -51,7 +51,6 @@ const de: Dict = {
         errorTitle: "Etwas ist schiefgelaufen",
         errorBody: "In Paperling ist ein unerwarteter Fehler aufgetreten. Ihre Dateidaten sollten sicher sein.",
         tryAgain: "Erneut versuchen",
-        welcomeTour: "Einführungstour",
         updateRestart: "Paperling startet neu, um das Update abzuschließen",
         saveThemUpdate: "Diese Dateien enthalten ungespeicherte Änderungen. Möchten Sie sie vor dem Update speichern?",
         updatePortable: "Dies ist eine portable Kopie, die sich nicht selbst aktualisieren kann. Laden Sie die neue Version herunter und ersetzen Sie diese Kopie damit. Ihre Notizen und Einstellungen bleiben erhalten.",
@@ -93,6 +92,8 @@ const de: Dict = {
         notesOnly: "Im Editor können nur Notizen geöffnet werden. Verwenden Sie den Lesemodus für andere Dateien.",
         noHeading: "Keine Überschrift „{target}“ in dieser Notiz",
         imagePasted: "Bild erfolgreich eingefügt!",
+        exportIncomplete: "Einige Bilder oder Diagramme waren nicht fertig und können fehlen. Scrollen Sie einmal durch die Notiz und versuchen Sie es erneut.",
+        exportTabChanged: "Export abgebrochen, weil eine andere Notiz geöffnet wurde. Gehen Sie zurück und versuchen Sie es erneut.",
         exportedAs: "Als {format} exportiert",
         exportFailed: "Export als {format} fehlgeschlagen",
         couldNotExportHtml: "HTML konnte nicht exportiert werden",
@@ -141,6 +142,7 @@ const de: Dict = {
         couldNotCopy: "Kopieren fehlgeschlagen",
         printingHtmlUnavailable: "Drucken ist für HTML-Dateien noch nicht verfügbar",
         zoomLevel: "Zoom {zoom}",
+        backlinksNeedSave: "Speichern Sie die Notiz zuerst: Andere Notizen verlinken sie über ihren Namen",
         historyNeedsSave: "Datei zuerst speichern: Der Verlauf beginnt nach dem ersten Speichern",
         reviewAiFirst: "Prüfen Sie zuerst die KI-Änderungen",
         versionRestored: "Version wiederhergestellt. Speichern zum Behalten oder rückgängig machen",
@@ -403,8 +405,6 @@ const de: Dict = {
     },
 
     editMenu: {
-        ariaLabel: "Menü Bearbeiten",
-        label: "Bearbeiten",
         find: "Suchen",
         replace: "Suchen und Ersetzen",
         findInFiles: "In Dateien suchen…",
@@ -444,6 +444,7 @@ const de: Dict = {
         menuLabel: "Dateiverlauf",
         hint: "Auf diesem Gerät gespeichert. Rot zeigt den früheren Stand, Grün Ihre Ergänzungen.",
         empty: "Noch keine früheren Versionen. Paperling sichert bei jedem Öffnen und Speichern eine Kopie.",
+        failed: "Die früheren Versionen konnten nicht gelesen werden. Schließen Sie dieses Fenster und versuchen Sie es erneut.",
         versions: "Versionen",
         opened: "Geöffnet",
         saved: "Gespeichert",
@@ -608,13 +609,11 @@ const de: Dict = {
     },
 
     settingsMenu: {
-        customSystemFont: "Benutzerdefinierte Systemschrift",
         fontOnThisComputer: "Eine Schriftart dieses Computers…",
         textSize: "Textgröße",
         zoom: "Zoom",
         zoomResetAria: "Zoom {zoom}. Auf 100 % zurücksetzen",
         allSettings: "Alle Einstellungen",
-        more: "Weitere Einstellungen…",
     },
 
     settings: {
@@ -632,7 +631,6 @@ const de: Dict = {
         language: "Sprache",
         languageSystem: "System ({language})",
         languageHint: "Sprache für Schaltflächen, Menüs und Meldungen. Ihre Notizen werden nie übersetzt.",
-        languageAriaLabel: "Oberflächensprache",
 
         keywords: {
             appearance: "thema design dunkel hell papier dracula graphit nord mitternacht akzent farbe schriftart größe sprache oberfläche deutsch englisch chinesisch spanisch französisch japanisch koreanisch portugiesisch",
@@ -698,7 +696,6 @@ const de: Dict = {
         clear: "Löschen",
         cleared: "Gelöscht",
         readableLength: "Lesbare Zeilenbreite",
-        readableLengthHint: "Lesespalte angenehm breit zentrieren (Obsidian-Stil). Aus: Vorschau füllt das Fenster",
         readingWidth: "Lesebreite",
         readingWidthHint: "Wie breit die Textspalte ist",
         readingWidthDefault: "Standard",
@@ -726,7 +723,7 @@ const de: Dict = {
         directionRtl: "RTL",
 
         aiEnable: "KI aktivieren",
-        aiEnableHint: "KI-Schaltfläche und -Assistent im Editor anzeigen",
+        aiEnableHint: "Aus, bis Sie es einschalten. Ihre Anfrage geht dann an den KI-Dienst, den Sie unten eintragen: aus dem KI-Panel mit der ganzen geöffneten Notiz und dem letzten Chat, aus der Auswahlleiste nur mit dem markierten Text. Hier können Sie es jederzeit ausschalten.",
         aiAnimateIcon: "KI-Symbol animieren",
         aiAnimateIconHint: "Schimmer-Effekt auf der KI-Schaltfläche in der Titelleiste; aus zeigt reinen Text",
         aiIntroBefore: "Verbinden Sie einen KI-Dienst, um Text umzuschreiben, zu kürzen, zu erweitern, fortzusetzen oder zu übersetzen. Beim Bearbeiten öffnen Sie ihn mit ",
@@ -763,11 +760,14 @@ const de: Dict = {
         aiHistoryDepth: "Chat-Verlaufstiefe",
         aiHistoryHint:
             "Anzahl früherer Chat-Runden pro KI-Nachricht. Niedriger spart Tokens; 0 startet jede Nachricht neu. Das Dokument wird stets nur der neuesten Nachricht angehängt.",
+        aiClearChats: "Alle KI-Chats löschen",
+        aiKeyNotStored: "Ihr API-Schlüssel konnte nicht im System-Schlüsselbund gespeichert werden. Er gilt, bis Sie Paperling schließen.",
+        aiKeyNotDeleted: "Ihr API-Schlüssel konnte nicht aus dem System-Schlüsselbund gelöscht werden und ist dort noch gespeichert. Starten Sie Paperling neu und leeren Sie das Feld erneut.",
+        clearFailed: "Löschen fehlgeschlagen. Schließen Sie Paperling, öffnen Sie es und versuchen Sie es erneut.",
         aiTest: "Verbindung testen",
         aiTesting: "Teste…",
         aiTestOk: "✓ Verbindung OK",
-        aiPrivacyLead:
-            "Datenschutz: Das KI-Panel sendet das gesamte geöffnete Dokument (samt Chat-Verlauf) an den obigen Endpunkt; „Erklären“ in der Auswahlblase sendet nur die Markierung. Einfache http-Endpunkte sind ",
+        aiPrivacyLead: "Einfache http-Endpunkte sind ",
         aiPrivacyUnencrypted: "unverschlüsselt",
         aiPrivacyMid: " — Ihr API-Schlüssel wird nie per http an fremde Hosts gesendet. Für vertrauliche Notizen nutzen Sie einen lokalen Anbieter (z. B. Ollama unter ",
         aiPrivacyTail:
@@ -776,6 +776,8 @@ const de: Dict = {
         aboutTagline: "Ein sofort einsatzbereiter Markdown-Reader & -Editor",
         aboutBuiltWith: "Entwickelt mit Tauri + React + TypeScript.",
         aboutCreatedBy: "Erstellt von",
+        aboutPrivacy: "Datenschutzerklärung",
+        aboutLicences: "Open-Source-Lizenzen",
         aboutShortcutHintBefore: "Drücken Sie ",
         aboutShortcutHintAfter: ", um alle Tastenkürzel anzuzeigen.",
         aboutReplayTour: "Einführungstour wiederholen",
@@ -906,6 +908,7 @@ const de: Dict = {
         placeholder: "Im Dokument suchen",
         findTextAria: "Suchtext",
         invalidPattern: "Ungültiges Muster",
+        slowPattern: "Muster zu langsam",
         noResults: "Keine Treffer",
         matchOf: "{current} von {total}",
         prevTitle: "Vorheriges (Shift+Enter)",
@@ -939,6 +942,7 @@ const de: Dict = {
     },
 
     htmlPreview: {
+        failed: "Diese Seite kann hier nicht angezeigt werden. Wechseln Sie zu „Bearbeiten“, um den Quelltext zu sehen.",
         renderedTitle: "Vorschau von {name}",
     },
 
@@ -953,6 +957,7 @@ const de: Dict = {
         imageFailed: "Bild konnte nicht geladen werden: {name}",
         imageDialog: "Bild: {alt}",
         closeImage: "Bild schließen",
+        typeHere: "Hier tippen …",
         properties: "Eigenschaften",
         addValue: "+ hinzufügen",
         addValueAria: "Wert zu {key} hinzufügen",
@@ -1093,6 +1098,7 @@ const de: Dict = {
         localDown: "{name} antwortet nicht. Starten Sie es auf diesem Computer und versuchen Sie es erneut.",
         timeout: "Der KI-Dienst hat nicht innerhalb von {seconds} Sekunden geantwortet. Versuchen Sie es erneut oder wählen Sie unter Einstellungen → KI ein schnelleres Modell.",
         dropped: "Die Verbindung brach ab, bevor die Antwort fertig war. Versuchen Sie es erneut.",
+        tooLong: "Die KI-Antwort war zu lang und wurde abgebrochen.",
         empty: "Die KI hat eine leere Antwort geschickt. Versuchen Sie es erneut oder wählen Sie unter Einstellungen → KI ein anderes Modell.",
         openSettings: "Einstellungen öffnen",
         insecureKey: "Ihr API-Schlüssel wird nicht unverschlüsselt an einen entfernten Server gesendet. Verwenden Sie eine https://-Adresse oder löschen Sie den Schlüssel, falls dieser Server keinen braucht.",
@@ -1107,7 +1113,7 @@ const de: Dict = {
         newChat: "Neuer Chat",
         deleteChat: "Chat löschen",
         deleteChatNamed: "Chat löschen: {title}",
-        remoteBlocked: "Externes Bild blockiert. Aktivieren Sie in den Einstellungen „Externe Bilder laden“",
+        remoteBlocked: "Externes Bild nicht geladen",
         editMessage: "Nachricht {number} bearbeiten",
         regenerate: "Neu erzeugen",
         regenerateReply: "Antwort neu erzeugen",
@@ -1132,6 +1138,10 @@ const de: Dict = {
         noEdits: "Es wurden keine Änderungen am Dokument vorgeschlagen. Die Antwort enthält keine gültigen Änderungsblöcke. Formulieren Sie die Bitte genauer, oder prüfen Sie unten die ganze Antwort als Ersatzdokument.",
         docChangedReview: "Das Dokument wurde geändert. Senden Sie die Nachricht erneut, bevor Sie einen Ersatz prüfen.",
         reviewFull: "Ganze Antwort als Ersatzdokument prüfen",
+        sentTo: "Geht an {host}. KI kann falschliegen.",
+        staysLocal: "Bleibt auf diesem Computer. KI kann falschliegen.",
+        report: "Melden",
+        reportHint: "Schädliche oder falsche KI-Antwort melden",
         editing: "Nachricht wird bearbeitet. Beim Senden werden sie und spätere Antworten ersetzt.",
         cancelEdit: "Bearbeiten abbrechen",
         placeholderAsk: "Fragen Sie etwas zu dieser Notiz…",

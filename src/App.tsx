@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, lazy, Suspense } from "react";
-import { useI18n, useSystemLocaleSync } from "./i18n";
+import { useI18n, useSystemLocaleSync, type TKey } from "./i18n";
 import { saveTextFile } from "./utils/fileIO";
 import { invoke } from "@tauri-apps/api/core";
 import { save, ask, open } from "@tauri-apps/plugin-dialog";
@@ -282,6 +282,10 @@ function AppContent() {
       if (cancelled) return;
       void (async () => {
         try {
+          // A store updates its own copies, and there the updater is not even
+          // registered (store.rs). STORE-01.
+          const { invoke } = await import("@tauri-apps/api/core");
+          if (await invoke<boolean>("is_store_install")) return;
           const { check } = await import("@tauri-apps/plugin-updater");
           const upd = await check();
           if (cancelled || !upd) return;
@@ -411,7 +415,10 @@ function AppContent() {
   // below drives the resolver; see useFileSession's promptSavePath option.
   const mobilePromptSavePath = useCallback(
     (defaultName: string | null): Promise<string | null> =>
-      new Promise((resolve) => setSaveAsRequest({ defaultName, resolve })),
+      new Promise((resolve) => setSaveAsRequest((open) => {
+        open?.resolve(null); // never leave an earlier caller waiting
+        return { defaultName, resolve };
+      })),
     [],
   );
 
@@ -430,6 +437,8 @@ function AppContent() {
         return;
       }
       if (!notesDir) {
+        // null means "cancelled" to every caller, so say it here. MOB-04.
+        showToast(t("toast.couldNotOpenNotesFolder"), "error");
         req.resolve(null);
         return;
       }
@@ -649,15 +658,29 @@ function AppContent() {
   // The full-screen "Loading..." overlay only appears for a SLOW read. A
   // normal open takes a few frames, and blurring the whole window for them
   // read as a flash on every file open and tab restore. LOAD-01.
+  // Printing, copying and the phone's export show the same overlay. EXPORT-09.
+  const [preparing, setPreparing] = useState(false);
+  const preparingRef = useRef(false);
+  const whilePreparing = useCallback(async (work: () => Promise<void>) => {
+    if (preparingRef.current) return;
+    preparingRef.current = true;
+    setPreparing(true);
+    try {
+      await work();
+    } finally {
+      preparingRef.current = false;
+      setPreparing(false);
+    }
+  }, []);
   const [showLoadingOverlay, setShowLoadingOverlay] = useState(false);
   useEffect(() => {
-    if (!isLoading) {
+    if (!isLoading && !preparing) {
       setShowLoadingOverlay(false);
       return;
     }
     const id = window.setTimeout(() => setShowLoadingOverlay(true), 300);
     return () => window.clearTimeout(id);
-  }, [isLoading]);
+  }, [isLoading, preparing]);
 
   // The outline and backlinks describe the open note; with the last tab
   // closed they'd sit over the welcome screen showing nothing. The file
@@ -797,7 +820,8 @@ function AppContent() {
       // Toasts from components without toast access (diagram export).
       ["paperling:notify", (e) => {
         const d = (e as CustomEvent).detail;
-        if (d && typeof d.message === "string") showToast(d.message, d.type === "error" || d.type === "success" ? d.type : "info");
+        const message = typeof d?.messageKey === "string" ? t(d.messageKey as TKey) : d?.message;
+        if (typeof message === "string") showToast(message, d.type === "error" || d.type === "success" ? d.type : "info");
       }],
       // A #tag clicked in the preview searches the folder for it. SYNTAX-02.
       ["paperling:search", (e) => {
@@ -897,7 +921,12 @@ function AppContent() {
           if (collectDirtyTabs().length > 0) {
             event.preventDefault();
             setShowUnsavedBeforeClose(true);
+            return;
           }
+          // Everything is on disk, but the crash backup is only cleared 800 ms
+          // after the last change. Closing sooner brought the older draft back
+          // at the next start, as a conflict with the saved text. HOT-10.
+          forgetBackups();
         })
         .then((fn) => {
           if (mounted) unlisten = fn;
@@ -1044,13 +1073,15 @@ function AppContent() {
   // NEW file the user picks, leaving the conflicted file and the pending choice
   // untouched. Gives "keep both" without deciding which version wins. EXT-02.
   const handleConflictSaveCopy = useCallback(async () => {
-    const copyName = `${(fileName ?? "Untitled.md").replace(/\.md$/i, "")} (copy).md`;
+    // " (copy)" goes before the real extension: page.html used to become
+    // "page.html (copy).md". EXT-22.
+    const copyName = (fileName ?? "Untitled.md").replace(/(\.[^.]*)?$/, (ext) => ` (copy)${ext || ".md"}`);
     let selected = await promptForSavePath(copyName, dirOf(filePath));
     if (!selected) return;
     const text = liveContentRef.current;
     const dlCopyName = parseDownloadsSentinel(selected);
     if (dlCopyName !== null) {
-      const res = await saveToDownloads(normalizeMarkdownFileName(dlCopyName || copyName), text);
+      const res = await saveToDownloads(normalizeMarkdownFileName(dlCopyName || copyName), text, isHtmlPath(copyName) ? "text/html" : undefined);
       if (!res.ok || !res.path) {
         showToast(res.error || t("toast.couldNotSaveCopy"), "error");
         return;
@@ -1160,6 +1191,14 @@ function AppContent() {
       kind: "info",
     });
     if (!confirmed) return;
+    // The link may only have looked dead: a drive that was away for a moment, or
+    // a note another program made while the question was open. Writing now would
+    // replace it with an empty file. NAV-14.
+    try {
+      await invoke("get_file_info", { path });
+      await loadFile(path);
+      return;
+    } catch { /* still not there */ }
     try {
       await saveTextFile(path, "");
       await loadFile(path);
@@ -1381,7 +1420,11 @@ function AppContent() {
   const openMobileMenu = useCallback(() => setMenuOpen(true), []);
   const closeMobileMenu = useCallback(() => setMenuOpen(false), []);
   const openPaletteQuick = useCallback(() => setShowPalette(true), []);
-  const closePreviewFind = useCallback(() => setPreviewFindOpen(false), []);
+  const closePreviewFind = useCallback(() => {
+    setPreviewFindOpen(false);
+    // Focus went to nothing, so Page Down and the arrows stopped working.
+    window.dispatchEvent(new CustomEvent("paperling:focus-document"));
+  }, []);
   const closeTOC = useCallback(() => setShowTOC(false), []);
   const closeBacklinks = useCallback(() => setShowBacklinks(false), []);
   const closeAIPanel = useCallback(() => setShowAIPanel(false), []);
@@ -1538,11 +1581,17 @@ function AppContent() {
 
   // Toggle backlinks (mutually exclusive with the other left drawers)
   const handleToggleBacklinks = useCallback(() => {
+    // A note that was never saved has no name to link to. The button used to
+    // light up with nothing to show for it. BACK-02.
+    if (!filePath) {
+      showToast(t("toast.backlinksNeedSave"), "info");
+      return;
+    }
     setShowBacklinks((prev) => !prev);
     if (IS_MOBILE) setShowFileExplorer(false);
     setShowTOC(false);
     setShowAIPanel(false);
-  }, []);
+  }, [filePath, showToast]);
 
   // Toggle the right-side AI assistant panel.
   const handleToggleAI = useCallback(() => {
@@ -1603,6 +1652,7 @@ function AppContent() {
       setShowUnsavedBeforeClose(true);
       return true;
     }
+    forgetBackups(); // the app ends now, see HOT-10
     return false;
   };
 
@@ -1657,6 +1707,26 @@ function AppContent() {
   const handleContentChange = useCallback((newContent: string) => {
     setContent(newContent);
   }, []);
+  // Ticks and edits made in the preview. While an AI proposal waits for an answer
+  // the editor shows that text, and writing this one over it threw the proposal
+  // away without a word. AI-17.
+  const reviewOpenRef = useRef(false);
+  reviewOpenRef.current = proposedDoc != null;
+  const handlePreviewEdit = useCallback((newContent: string): boolean => {
+    if (reviewOpenRef.current) {
+      showToast(t("toast.reviewAiFirst"), "info");
+      return false;
+    }
+    setContent(newContent);
+    return true;
+  }, [showToast]);
+  const setOpenBufferUnlessReviewing = useCallback((path: string, text: string): boolean => {
+    if (reviewOpenRef.current && samePath(path, filePath)) {
+      showToast(t("toast.reviewAiFirst"), "info");
+      return false;
+    }
+    return setOpenBuffer(path, text);
+  }, [filePath, setOpenBuffer, showToast]);
 
   // Stable cursor + preview-line setters. Critical that these are useCallback
   // (not inline arrows): CodeEditor wires `onCursorChange` into a useEffect via
@@ -1758,19 +1828,38 @@ function AppContent() {
   // after typing used to ship the document without the last keystrokes — flush
   // the debounce first and let one frame pass so the preview catches up
   // (EXPORT-03).
-  const getExportHtml = useCallback(async (): Promise<string> => {
+  const exportTabRef = useRef(activeTabId);
+  exportTabRef.current = activeTabId;
+  /** Null when it was given up and the user has been told. */
+  const getExportHtml = useCallback(async (): Promise<string | null> => {
+    const tab = exportTabRef.current;
     setHasMountedPreview(true);
     flushDeferredPreview();
     setPreviewExportSync((n) => n + 1);
-    const deadline = Date.now() + 5000;
-    while (renderedPreviewContentRef.current !== liveContentRef.current && Date.now() < deadline) {
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 30));
-    }
-    // Wake any off-screen lazy local images / Mermaid diagrams before snapshot.
+    const deadline = Date.now() + 30_000;
+    const until = async (ready: () => boolean) => {
+      while (!ready() && Date.now() < deadline && exportTabRef.current === tab) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 30));
+      }
+      return ready();
+    };
+    let complete = await until(() => renderedPreviewContentRef.current === liveContentRef.current);
+    // Wake any off-screen lazy local images / Mermaid diagrams before snapshot,
+    // and wait until each is there. Two frames were not enough to read a file or
+    // draw a diagram: everything not yet scrolled to was exported as an empty
+    // box, with "Exported" on top. EXPORT-10.
     window.dispatchEvent(new CustomEvent("paperling:load-all-images"));
     await new Promise<void>((resolve) =>
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
     );
+    complete = (await until(() => !previewRef.current?.querySelector("[data-pending]"))) && complete;
+    // Another note came to the front while this one was still being drawn. Its
+    // text would have been saved under the first one's name. EXPORT-11.
+    if (exportTabRef.current !== tab) {
+      showToast(t("toast.exportTabChanged"), "error");
+      return null;
+    }
+    if (!complete) showToast(t("toast.exportIncomplete"), "error");
     if (previewRef.current) {
       const boxes = Array.from(previewRef.current.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
       const prevAttrs = boxes.map((box) => box.getAttribute("checked"));
@@ -1789,7 +1878,7 @@ function AppContent() {
       }
     }
     return "";
-  }, [flushDeferredPreview, textDirection]);
+  }, [flushDeferredPreview, showToast, textDirection]);
 
   // Mobile "Export as HTML…": the phone's counterpart of the desktop Export
   // menu (there is no OS save panel to aim it at, so the file lands in the
@@ -1800,13 +1889,14 @@ function AppContent() {
   // stays out of the mobile bundle until first use. This is what makes the
   // welcome note's "export" promise in this menu true. Defined after
   // getExportHtml so the dependency below isn't in its temporal dead zone.
-  const handleExportHtml = useCallback(async () => {
+  const handleExportHtml = useCallback(() => whilePreparing(async () => {
     if (!fileName) return;
     if (isHtmlDoc) {
       showToast(t("toast.alreadyHtml"), "info");
       return;
     }
     const raw = await getExportHtml();
+    if (raw === null) return;
     if (!raw) {
       showToast(t("exportMenu.nothing"), "error");
       return;
@@ -1825,12 +1915,13 @@ function AppContent() {
     } catch (err) {
       showToast(errMessage(err) || t("toast.couldNotExportHtml"), "error");
     }
-  }, [fileName, getExportHtml, isHtmlDoc, showToast, theme, font, fontSize, customFont]);
+  }), [fileName, getExportHtml, isHtmlDoc, showToast, theme, font, fontSize, customFont, whilePreparing]);
 
   // Copy the rendered document, through the same pipeline as export so images
   // are inlined and the app's chrome is stripped. COPY-02.
-  const handleCopyDocument = useCallback(async (kind: "rich" | "html") => {
+  const handleCopyDocument = useCallback((kind: "rich" | "html") => whilePreparing(async () => {
     const raw = await getExportHtml();
+    if (raw === null) return;
     if (!raw) {
       showToast(t("toast.nothingToCopy"), "error");
       return;
@@ -1844,19 +1935,20 @@ function AppContent() {
     } catch (err) {
       showToast(errMessage(err) || t("toast.couldNotCopy"), "error");
     }
-  }, [getExportHtml, showToast]);
+  }), [getExportHtml, showToast, whilePreparing]);
 
   // Print the RENDERED document (not the app window): the export pipeline's
   // standalone HTML — which already carries print CSS, KaTeX styles and
   // inlined images — goes into an off-screen iframe that prints itself.
   // Ctrl+P is the command palette, so this palette entry is the print path.
   // PRINT-01.
-  const handlePrint = useCallback(async () => {
+  const handlePrint = useCallback(() => whilePreparing(async () => {
     if (isHtmlDoc) {
       showToast(t("toast.printingHtmlUnavailable"), "info");
       return;
     }
     const raw = await getExportHtml();
+    if (raw === null) return;
     if (!raw) {
       showToast(t("toast.printNeedsReader"), "info");
       return;
@@ -1870,7 +1962,7 @@ function AppContent() {
     } catch (err) {
       showToast(errMessage(err) || t("toast.couldNotPrint"), "error");
     }
-  }, [customFont, fileName, font, fontSize, getExportHtml, isHtmlDoc, showToast]);
+  }), [customFont, fileName, font, fontSize, getExportHtml, isHtmlDoc, showToast, whilePreparing]);
 
   // ZOOM-01: say the level whenever it changes, since the shortcut and the
   // wheel have no other visible readout. Skips the initial mount.
@@ -1890,23 +1982,30 @@ function AppContent() {
   // reader mode "find" uses the preview find bar; "replace" only applies to the
   // editor, so from reader mode we switch to code mode first. The editor listens
   // for these events (CodeEditor's paperling:open-find / paperling:open-replace).
+  // The first time, the editor is still being loaded at that moment and heard
+  // nothing: no bar opened, and what was typed for it went into the note. It says
+  // that it took the request; until then it is asked again. FIND-12.
+  const askEditor = useCallback((name: string, detail?: object, triesLeft = 100) => {
+    if (window.dispatchEvent(new CustomEvent(name, { detail, cancelable: true })) && triesLeft > 0)
+      setTimeout(() => askEditor(name, detail, triesLeft - 1), 50);
+  }, []);
   const openFind = useCallback(() => {
     // The rendered page sits in a sandbox the app can't read, so find runs on
     // the source. #295.
     if (mode === "preview" && isHtmlDoc) {
       setMode("code");
-      setTimeout(() => window.dispatchEvent(new CustomEvent("paperling:open-find")), 0);
+      setTimeout(() => askEditor("paperling:open-find"), 0);
     } else if (mode === "preview") openPreviewFindBar();
     else window.dispatchEvent(new CustomEvent("paperling:open-find"));
-  }, [isHtmlDoc, mode, openPreviewFindBar, setMode]);
+  }, [askEditor, isHtmlDoc, mode, openPreviewFindBar, setMode]);
   const openReplace = useCallback(() => {
     if (mode === "preview") {
       setMode("code");
-      setTimeout(() => window.dispatchEvent(new CustomEvent("paperling:open-replace")), 0);
+      setTimeout(() => askEditor("paperling:open-replace"), 0);
     } else {
       window.dispatchEvent(new CustomEvent("paperling:open-replace"));
     }
-  }, [mode, setMode]);
+  }, [askEditor, mode, setMode]);
   openReplaceRef.current = openReplace;
 
   // File history (HIST-01). A restore is an ordinary edit: it lands in the
@@ -1924,22 +2023,28 @@ function AppContent() {
     }
     setHistoryTarget({ path: filePath, fileName: fileName ?? "Untitled.md" });
   }, [fileName, filePath, proposedDoc, showToast]);
+  // Another note can come to the front while the dialog is open (a double-click in
+  // the file manager). Restoring then wrote this note's old text into that one.
+  // HIST-02.
+  useEffect(() => {
+    setHistoryTarget((target) => (target && !samePath(target.path, filePath) ? null : target));
+  }, [filePath]);
   const handleRestoreVersion = useCallback((text: string) => {
+    if (!samePath(historyTarget?.path ?? null, filePath)) return;
     if (filePath) void fileHistory.record(filePath, liveContentRef.current, "before-restore");
     handleContentChange(text);
     setHistoryTarget(null);
     showToast(t("toast.versionRestored"), "success");
-  }, [filePath, handleContentChange, showToast]);
+  }, [filePath, handleContentChange, historyTarget, showToast]);
 
   // Run an editor command from the palette. The caret lives in the editor, so
   // the Reader switches to it first, as "replace" does above. EDIT-01.
   const runEditorCommand = useCallback((id: TextCommandId | FoldCommandId) => {
-    const send = () => window.dispatchEvent(new CustomEvent(EDITOR_COMMAND_EVENT, { detail: { id } }));
     if (mode === "preview") {
       setMode("code");
-      setTimeout(send, 0);
-    } else send();
-  }, [mode, setMode]);
+      setTimeout(() => askEditor(EDITOR_COMMAND_EVENT, { id }), 0);
+    } else window.dispatchEvent(new CustomEvent(EDITOR_COMMAND_EVENT, { detail: { id } }));
+  }, [askEditor, mode, setMode]);
 
   // Build the command palette item list. Rebuilds on relevant state changes —
   // recent files, current file, current view mode, toggles.
@@ -2183,7 +2288,7 @@ function AppContent() {
       items.push({
         id: "view.fullscreen",
         label: "Toggle fullscreen",
-        hint: "F11",
+        hint: formatShortcut("fullscreen"),
         section: "View",
         icon: "fullscreen",
         keywords: "full screen distraction free f11 immersive",
@@ -2590,8 +2695,8 @@ function AppContent() {
         booting ? (
           // Neutral splash while the last-opened file is being restored — avoids
           // a one-frame WelcomeScreen flash before the editor mounts.
-          <div className="flex-1 flex items-center justify-center bg-[var(--bg-primary)]">
-            <span className="material-symbols-outlined text-[28px] text-[var(--text-muted)] animate-spin">progress_activity</span>
+          <div role="status" aria-label={t("common.loading")} className="flex-1 flex items-center justify-center bg-[var(--bg-primary)]">
+            <span className="material-symbols-outlined text-[28px] text-[var(--text-muted)] animate-spin" aria-hidden="true">progress_activity</span>
           </div>
         ) : (
           // The file panel stays useful with no note open (pick another
@@ -2732,7 +2837,7 @@ function AppContent() {
                   <MarkdownPreview
                     content={previewDisplayContent}
                     liveContent={mode === "preview" ? content : undefined}
-                    allowReaderEditing={mode === "preview"}
+                    allowReaderEditing={mode === "preview" && proposedDoc == null}
                     docKey={activeTabId}
                     fileName={fileName || ""}
                     readableLineLength={readableLineLength}
@@ -2741,7 +2846,8 @@ function AppContent() {
                     onLineChange={handlePreviewLineChange}
                     filePath={filePath}
                     markdownBodyRef={previewRef}
-                    onContentChange={handleContentChange}
+                    onContentChange={handlePreviewEdit}
+                    getLiveContent={getLiveNote}
                     onScrollFraction={onPreviewScrollFraction}
                     registerScroller={registerPreviewScroller}
                     onWikilinkClick={handleWikilinkClick}
@@ -2965,8 +3071,8 @@ function AppContent() {
       {/* Loading overlay */}
       {showLoadingOverlay && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-[var(--bg-primary)]/80 backdrop-blur-sm">
-          <div className="flex flex-col items-center gap-3">
-            <span className="material-symbols-outlined text-[32px] text-[var(--accent)] animate-spin">progress_activity</span>
+          <div role="status" className="flex flex-col items-center gap-3">
+            <span className="material-symbols-outlined text-[32px] text-[var(--accent-ink)] animate-spin" aria-hidden="true">progress_activity</span>
             <span className="text-sm text-[var(--text-secondary)]">{t("common.loading")}</span>
           </div>
         </div>
@@ -3011,7 +3117,7 @@ function AppContent() {
             onOpenResult={handleOpenSearchResult}
             onNotify={showToast}
             getOpenBuffer={getOpenBuffer}
-            setOpenBuffer={setOpenBuffer}
+            setOpenBuffer={setOpenBufferUnlessReviewing}
           />
         </Suspense>
       )}

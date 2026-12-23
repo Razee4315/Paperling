@@ -1,4 +1,3 @@
-import { useRef } from "react";
 import { Modal } from "./Modal";
 import mascotSad from "../assets/mascot/mascot-sad.png";
 import { useI18n } from "../i18n";
@@ -35,7 +34,6 @@ export function ConflictDialog({
     onClose,
 }: ConflictDialogProps) {
     const { t } = useI18n();
-    const keepMineButtonRef = useRef<HTMLButtonElement>(null);
 
     return (
         <Modal
@@ -43,7 +41,10 @@ export function ConflictDialog({
             onClose={onClose}
             role="alertdialog"
             labelledBy="conflict-dialog-title"
-            initialFocusRef={keepMineButtonRef}
+            describedBy="conflict-dialog-desc"
+            // Not a button: this appears while the user is typing, and the next
+            // Space used to press "Keep my version". EXT-21.
+            initialFocusRef="panel"
             closeOnBackdrop={false}
             panelClassName="w-[460px] max-w-[calc(100vw-2rem)]"
         >
@@ -57,7 +58,7 @@ export function ConflictDialog({
                         draggable={false}
                         className="w-12 h-12 object-contain select-none shrink-0"
                     />
-                    <div>
+                    <div className="min-w-0 break-words">
                         <h2 id="conflict-dialog-title" className="text-base font-semibold text-[var(--text-primary)]">
                             {t("conflict.title")}
                         </h2>
@@ -93,7 +94,6 @@ export function ConflictDialog({
                     {t("conflict.loadFromDisk")}
                 </button>
                 <button
-                    ref={keepMineButtonRef}
                     onClick={onKeepMine}
                     className="px-4 py-2 text-sm font-medium text-[var(--accent-text)] bg-[var(--accent)] hover:bg-[var(--accent-hover)] rounded-lg transition-colors"
                 >

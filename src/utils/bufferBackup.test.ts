@@ -126,3 +126,11 @@ describe("saveBufferBackups quota handling (HOT-05)", () => {
     expect(loaded.length).toBeLessThan(5);
   });
 });
+
+it("keeps an unanswered conflict open across restarts (EXT-23)", () => {
+  // After the restart the other program's text is the baseline, so only the mark tells.
+  saveBufferBackups([{ filePath: "C:/a.md", fileName: "a.md", content: "mine", originalContent: "theirs", conflict: true }]);
+  expect(matchesBackupOriginal(loadBufferBackups()[0], "theirs")).toBe(false);
+  saveBufferBackups([{ filePath: "C:/a.md", fileName: "a.md", content: "mine", originalContent: "theirs" }]);
+  expect(matchesBackupOriginal(loadBufferBackups()[0], "theirs")).toBe(true);
+});

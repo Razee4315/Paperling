@@ -12,8 +12,15 @@ interface ModalProps {
     role?: "dialog" | "alertdialog";
     /** Tailwind sizing/layout classes for the panel. */
     panelClassName?: string;
-    /** Element to focus on open; defaults to the first focusable in the panel. */
-    initialFocusRef?: React.RefObject<HTMLElement | null>;
+    /** id of the text a screen reader should read along with the title. */
+    describedBy?: string;
+    /**
+     * Element to focus on open; defaults to the first focusable in the panel.
+     * "panel" focuses the dialog itself, for one that opens by itself while the
+     * user may be typing: a focused button would take the next Space or Enter as
+     * an answer. DLG-02.
+     */
+    initialFocusRef?: React.RefObject<HTMLElement | null> | "panel";
     /** Close when the backdrop is clicked (default true). */
     closeOnBackdrop?: boolean;
     children: React.ReactNode;
@@ -31,6 +38,7 @@ export function Modal({
     onClose,
     labelledBy,
     ariaLabel,
+    describedBy,
     role = "dialog",
     panelClassName = "",
     initialFocusRef,
@@ -38,23 +46,30 @@ export function Modal({
     children,
 }: ModalProps) {
     const panelRef = useRef<HTMLDivElement>(null);
+    // Callers pass inline arrows. With onClose as a dependency every render of
+    // the parent (a toast going away, a key typed in the Save As name) ran the
+    // effect again and pulled focus back to the first control. DLG-03, the same
+    // bug as PANEL-02.
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
 
     useEffect(() => {
         if (!isOpen) return;
         // Trap first so it captures the trigger element for focus-restore, then
         // move focus into the panel.
         const detach = attachFocusTrap(panelRef.current);
-        const focusTarget =
-            initialFocusRef?.current ??
-            panelRef.current?.querySelector<HTMLElement>(
-                'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-            );
+        const focusTarget = initialFocusRef === "panel"
+            ? panelRef.current
+            : initialFocusRef?.current ??
+              panelRef.current?.querySelector<HTMLElement>(
+                  'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+              );
         focusTarget?.focus();
 
         const onKey = (e: KeyboardEvent) => {
             if (e.key === "Escape") {
                 e.preventDefault();
-                onClose();
+                onCloseRef.current();
             }
         };
         document.addEventListener("keydown", onKey);
@@ -62,7 +77,7 @@ export function Modal({
             document.removeEventListener("keydown", onKey);
             detach();
         };
-    }, [isOpen, onClose, initialFocusRef]);
+    }, [isOpen, initialFocusRef]);
 
     if (!isOpen) return null;
 
@@ -79,7 +94,9 @@ export function Modal({
                 aria-modal="true"
                 aria-labelledby={labelledBy}
                 aria-label={ariaLabel}
-                className={`relative z-10 bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl overflow-hidden animate-fade-in ${panelClassName}`}
+                aria-describedby={describedBy}
+                tabIndex={-1}
+                className={`relative z-10 max-h-[calc(100dvh-1rem)] overflow-x-hidden overflow-y-auto outline-none bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl animate-fade-in ${panelClassName}`}
             >
                 {children}
             </div>

@@ -51,7 +51,6 @@ const ptBR: Dict = {
         errorTitle: "Algo deu errado",
         errorBody: "O Paperling encontrou um erro inesperado. Seus dados de arquivo devem estar seguros.",
         tryAgain: "Tentar novamente",
-        welcomeTour: "Tour de boas-vindas",
         updateRestart: "O Paperling reinicia para concluir a atualização",
         saveThemUpdate: "Estes arquivos têm alterações não salvas. Quer salvá-los antes de atualizar?",
         updatePortable: "Esta é uma cópia portátil e não consegue se atualizar sozinha. Baixe a nova versão e coloque-a no lugar desta. Suas notas e configurações continuam.",
@@ -93,6 +92,8 @@ const ptBR: Dict = {
         notesOnly: "Apenas notas podem ser abertas pelo editor. Use o modo Leitura para outros arquivos.",
         noHeading: "Não há título “{target}” nesta nota",
         imagePasted: "Imagem colada com sucesso!",
+        exportIncomplete: "Algumas imagens ou diagramas não estavam prontos e podem faltar. Role a nota uma vez e tente de novo.",
+        exportTabChanged: "A exportação parou porque outra nota foi aberta. Volte e tente novamente.",
         exportedAs: "Exportado como {format}",
         exportFailed: "Falha ao exportar como {format}",
         couldNotExportHtml: "Não foi possível exportar HTML",
@@ -141,6 +142,7 @@ const ptBR: Dict = {
         couldNotCopy: "Não foi possível copiar",
         printingHtmlUnavailable: "A impressão ainda não está disponível para arquivos HTML",
         zoomLevel: "Zoom {zoom}",
+        backlinksNeedSave: "Salve a nota primeiro: as outras notas a vinculam pelo nome",
         historyNeedsSave: "Salve o arquivo primeiro: o histórico começa depois que está no disco",
         reviewAiFirst: "Termine de revisar as alterações da IA primeiro",
         versionRestored: "Versão restaurada. Salve para manter ou desfaça para voltar",
@@ -403,8 +405,6 @@ const ptBR: Dict = {
     },
 
     editMenu: {
-        ariaLabel: "Menu Editar",
-        label: "Editar",
         find: "Localizar",
         replace: "Localizar e substituir",
         findInFiles: "Buscar nos arquivos…",
@@ -444,6 +444,7 @@ const ptBR: Dict = {
         menuLabel: "Histórico do arquivo",
         hint: "Mantido neste dispositivo. Vermelho mostra o que havia na versão; verde o que foi adicionado depois.",
         empty: "Nenhuma versão anterior ainda. O Paperling salva uma cópia sempre que o arquivo é aberto ou salvo.",
+        failed: "Não foi possível ler as versões anteriores. Feche esta janela e tente de novo.",
         versions: "Versões",
         opened: "Aberto",
         saved: "Salvo",
@@ -608,13 +609,11 @@ const ptBR: Dict = {
     },
 
     settingsMenu: {
-        customSystemFont: "Fonte personalizada do sistema",
         fontOnThisComputer: "Uma fonte deste computador…",
         textSize: "Tamanho do texto",
         zoom: "Zoom",
         zoomResetAria: "Zoom {zoom}. Redefinir para 100%",
         allSettings: "Todas as configurações",
-        more: "Mais configurações…",
     },
 
     settings: {
@@ -632,7 +631,6 @@ const ptBR: Dict = {
         language: "Idioma",
         languageSystem: "Seguir o sistema ({language})",
         languageHint: "Idioma de botões, menus e mensagens. Suas notas nunca são traduzidas.",
-        languageAriaLabel: "Idioma da interface",
 
         keywords: {
             appearance: "tema escuro claro papel dracula grafite nord meia-noite destaque cor fonte tipografia tamanho texto idioma interface português inglês chinês espanhol francês alemão japonês coreano",
@@ -698,7 +696,6 @@ const ptBR: Dict = {
         clear: "Limpar",
         cleared: "Limpo",
         readableLength: "Largura de linha legível",
-        readableLengthHint: "Centralizar a coluna de leitura em uma largura confortável (estilo Obsidian). Desativado: preenche a janela",
         readingWidth: "Largura de leitura",
         readingWidthHint: "A largura da coluna de texto",
         readingWidthDefault: "Padrão",
@@ -726,7 +723,7 @@ const ptBR: Dict = {
         directionRtl: "RTL",
 
         aiEnable: "Ativar IA",
-        aiEnableHint: "Mostrar o botão e assistente de IA no editor",
+        aiEnableHint: "Desativada até você ativar. Seu pedido vai então para o serviço de IA informado abaixo: pelo painel de IA, com toda a nota aberta e o chat recente; pela barra de seleção, só com o texto selecionado. Você pode desativar aqui quando quiser.",
         aiAnimateIcon: "Animar ícone de IA",
         aiAnimateIconHint: "Brilho animado no botão IA da barra de título; desativado mostra texto simples",
         aiIntroBefore: "Conecte um serviço de IA para reescrever, encurtar, expandir, continuar ou traduzir seu texto. Abra durante a edição com ",
@@ -763,11 +760,14 @@ const ptBR: Dict = {
         aiHistoryDepth: "Histórico da conversa",
         aiHistoryHint:
             "Quantos turnos anteriores são enviados com cada mensagem no painel de IA. Menos economiza tokens; 0 começa do zero a cada mensagem. O documento é anexado apenas à mensagem mais recente.",
+        aiClearChats: "Excluir todos os chats de IA",
+        aiKeyNotStored: "Não foi possível salvar sua chave de API no cofre do sistema. Ela funciona até você fechar o Paperling.",
+        aiKeyNotDeleted: "Não foi possível excluir sua chave de API do cofre do sistema, e ela continua guardada lá. Reinicie o Paperling e limpe o campo novamente.",
+        clearFailed: "Não foi possível excluir. Feche o Paperling, abra-o e tente novamente.",
         aiTest: "Testar conexão",
         aiTesting: "Testando…",
         aiTestOk: "✓ Conexão OK",
-        aiPrivacyLead:
-            "Privacidade: as mensagens do painel de IA enviam o documento aberto inteiro (mais o histórico do chat) ao endpoint configurado acima; a bolha «Explicar» envia só o texto selecionado. Endpoints http simples são ",
+        aiPrivacyLead: "Endpoints http simples são ",
         aiPrivacyUnencrypted: "sem criptografia",
         aiPrivacyMid: " — sua chave API nunca é enviada via http para um host remoto. Para notas privadas, use um provedor local (ex.: Ollama em ",
         aiPrivacyTail:
@@ -776,6 +776,8 @@ const ptBR: Dict = {
         aboutTagline: "Um leitor e editor Markdown pronto para usar",
         aboutBuiltWith: "Construído com Tauri + React + TypeScript.",
         aboutCreatedBy: "Criado por",
+        aboutPrivacy: "Política de privacidade",
+        aboutLicences: "Licenças de código aberto",
         aboutShortcutHintBefore: "Pressione ",
         aboutShortcutHintAfter: " para ver todos os atalhos de teclado.",
         aboutReplayTour: "Rever o tour de boas-vindas",
@@ -906,6 +908,7 @@ const ptBR: Dict = {
         placeholder: "Localizar no documento",
         findTextAria: "Texto para localizar",
         invalidPattern: "Padrão inválido",
+        slowPattern: "Padrão muito lento",
         noResults: "Nenhum resultado",
         matchOf: "{current} de {total}",
         prevTitle: "Anterior (Shift+Enter)",
@@ -939,6 +942,7 @@ const ptBR: Dict = {
     },
 
     htmlPreview: {
+        failed: "Esta página não pode ser mostrada aqui. Mude para Editar para ver o código.",
         renderedTitle: "Visualização de {name}",
     },
 
@@ -953,6 +957,7 @@ const ptBR: Dict = {
         imageFailed: "Não foi possível carregar a imagem: {name}",
         imageDialog: "Imagem: {alt}",
         closeImage: "Fechar imagem",
+        typeHere: "Digite aqui…",
         properties: "Propriedades",
         addValue: "+ adicionar",
         addValueAria: "Adicionar um valor a {key}",
@@ -1093,6 +1098,7 @@ const ptBR: Dict = {
         localDown: "{name} não está respondendo. Inicie-o neste computador e tente de novo.",
         timeout: "O serviço de IA não respondeu em {seconds} segundos. Tente de novo ou escolha um modelo mais rápido em Configurações → IA.",
         dropped: "A conexão caiu antes de a resposta terminar. Tente de novo.",
+        tooLong: "A resposta da IA era longa demais e foi interrompida.",
         empty: "A IA enviou uma resposta vazia. Tente de novo ou escolha outro modelo em Configurações → IA.",
         openSettings: "Abrir configurações",
         insecureKey: "Sua chave de API não será enviada sem criptografia a um servidor remoto. Use um endereço https:// ou apague a chave se este servidor não precisar dela.",
@@ -1107,7 +1113,7 @@ const ptBR: Dict = {
         newChat: "Nova conversa",
         deleteChat: "Excluir conversa",
         deleteChatNamed: "Excluir conversa: {title}",
-        remoteBlocked: "Imagem remota bloqueada. Ative \"Carregar imagens remotas\" nas Configurações",
+        remoteBlocked: "Imagem remota não carregada",
         editMessage: "Editar mensagem {number}",
         regenerate: "Gerar novamente",
         regenerateReply: "Gerar a resposta novamente",
@@ -1132,6 +1138,10 @@ const ptBR: Dict = {
         noEdits: "Nenhuma alteração no documento foi proposta. A resposta não contém blocos de edição válidos. Tente um pedido mais claro ou revise abaixo a resposta completa como documento substituto.",
         docChangedReview: "O documento mudou. Envie novamente antes de revisar uma substituição.",
         reviewFull: "Revisar a resposta completa como documento substituto",
+        sentTo: "Enviado para {host}. A IA pode errar.",
+        staysLocal: "Fica neste computador. A IA pode errar.",
+        report: "Denunciar",
+        reportHint: "Denunciar uma resposta de IA prejudicial ou errada",
         editing: "Editando a mensagem. Enviar substitui esta e as respostas seguintes.",
         cancelEdit: "Cancelar edição",
         placeholderAsk: "Pergunte sobre esta nota…",

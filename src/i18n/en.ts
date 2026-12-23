@@ -70,7 +70,6 @@ const en = {
         errorTitle: "Something went wrong",
         errorBody: "Paperling encountered an unexpected error. Your file data should be safe.",
         tryAgain: "Try Again",
-        welcomeTour: "Welcome tour",
         updateRestart: "Paperling restarts to finish the update",
         saveThemUpdate: "These files have unsaved changes. Do you want to save them before updating?",
         updatePortable: "This is a portable copy, so it can't update itself. Download the new version and put it in place of this one. Your notes and settings stay.",
@@ -115,6 +114,8 @@ const en = {
         notesOnly: "Only notes can be opened from the editor. Use Reader mode for other files.",
         noHeading: "No \"{target}\" heading in this note",
         imagePasted: "Image pasted successfully!",
+        exportIncomplete: "Some images or diagrams weren't ready and may be missing. Scroll through the note once, then try again.",
+        exportTabChanged: "Export stopped because another note was opened. Go back and try again.",
         exportedAs: "Exported as {format}",
         exportFailed: "Failed to export {format}",
         couldNotExportHtml: "Could not export HTML",
@@ -160,6 +161,7 @@ const en = {
         couldNotCopy: "Could not copy",
         printingHtmlUnavailable: "Printing isn't available for HTML files yet",
         zoomLevel: "Zoom {zoom}",
+        backlinksNeedSave: "Save the note first: other notes link to it by its name",
         historyNeedsSave: "Save the file first: history starts once it's on disk",
         reviewAiFirst: "Finish reviewing the AI changes first",
         versionRestored: "Version restored. Save to keep it, or undo to go back",
@@ -426,8 +428,6 @@ const en = {
 
     // The Edit dropdown (Find / Find and Replace / Find in Files).
     editMenu: {
-        ariaLabel: "Edit menu",
-        label: "Edit",
         find: "Find",
         replace: "Find and Replace",
         findInFiles: "Find in Files…",
@@ -469,6 +469,7 @@ const en = {
         menuLabel: "File history",
         hint: "Kept on this device. Red is what the version had, green is what you've added since.",
         empty: "No earlier versions yet. Paperling keeps a copy each time this file is opened or saved.",
+        failed: "The earlier versions could not be read. Close this window and try again.",
         versions: "Versions",
         opened: "Opened",
         saved: "Saved",
@@ -645,13 +646,11 @@ const en = {
     // The quick theme/font dropdown in the title bar (the full settings modal
     // keeps its own strings under `settings`).
     settingsMenu: {
-        customSystemFont: "Custom system font",
         fontOnThisComputer: "A font on this computer…",
         textSize: "Text size",
         zoom: "Zoom",
         zoomResetAria: "Zoom {zoom}. Reset to 100%",
         allSettings: "All settings",
-        more: "More settings…",
     },
 
     settings: {
@@ -671,7 +670,6 @@ const en = {
         language: "Language",
         languageSystem: "Follow system ({language})",
         languageHint: "The language of buttons, menus and messages. Your notes are never translated.",
-        languageAriaLabel: "Interface language",
 
         // Settings-search synonyms, per section (SET-05). Kept lowercase; the
         // search lowercases the query. Translated so Chinese users can search
@@ -740,7 +738,6 @@ const en = {
         clear: "Clear",
         cleared: "Cleared",
         readableLength: "Readable line length",
-        readableLengthHint: "Center the reading column at a comfortable width (Obsidian-style). Off: the preview fills the window",
         readingWidth: "Reading width",
         readingWidthHint: "How wide the text column is",
         readingWidthDefault: "Default",
@@ -770,7 +767,7 @@ const en = {
         directionRtl: "RTL",
 
         aiEnable: "Enable AI",
-        aiEnableHint: "Show the AI button and assistant in the editor",
+        aiEnableHint: "Off until you turn it on. Your request then goes to the AI service you enter below: from the AI panel with the whole open note and recent chat, from the selection toolbar with only the selected text. Switch it off here at any time.",
         aiAnimateIcon: "Animate the AI icon",
         aiAnimateIconHint: "Shimmer on the title-bar AI button; off shows it as plain text",
         aiIntroBefore: "Connect an AI service to rewrite, shorten, expand, continue or translate your text. Open it while editing with ",
@@ -807,11 +804,14 @@ const en = {
         aiHistoryDepth: "Chat history depth",
         aiHistoryHint:
             "How many previous chat turns are sent with each AI panel message. Lower saves tokens; 0 makes every message start fresh. The document itself is always attached only to the newest message.",
+        aiClearChats: "Delete all AI chats",
+        aiKeyNotStored: "Your API key could not be saved in the system keychain. It works until you close Paperling.",
+        aiKeyNotDeleted: "Your API key could not be deleted from the system keychain and is still stored there. Restart Paperling and clear the field again.",
+        clearFailed: "Could not delete it. Close Paperling, open it and try again.",
         aiTest: "Test connection",
         aiTesting: "Testing…",
         aiTestOk: "✓ Connection OK",
-        aiPrivacyLead:
-            "Privacy: AI panel messages send the whole open document (plus your chat history) to the endpoint you configure above; the bubble's \"Explain\" sends only the selected text. Plain-http endpoints are ",
+        aiPrivacyLead: "Plain-http endpoints are ",
         aiPrivacyUnencrypted: "unencrypted",
         aiPrivacyMid: " — your API key is never sent over http to a non-local host. For private notes, use a local provider (e.g. Ollama at ",
         aiPrivacyTail:
@@ -820,6 +820,8 @@ const en = {
         aboutTagline: "A no-setup Markdown reader and editor",
         aboutBuiltWith: "Built with Tauri + React + TypeScript.",
         aboutCreatedBy: "Created by",
+        aboutPrivacy: "Privacy policy",
+        aboutLicences: "Open-source licences",
         aboutShortcutHintBefore: "Press ",
         aboutShortcutHintAfter: " to view all keyboard shortcuts.",
         aboutReplayTour: "Replay the welcome tour",
@@ -950,6 +952,7 @@ const en = {
         placeholder: "Find in document",
         findTextAria: "Find text",
         invalidPattern: "Invalid pattern",
+        slowPattern: "Pattern too slow",
         noResults: "No results",
         matchOf: "{current} of {total}",
         prevTitle: "Previous (Shift+Enter)",
@@ -983,6 +986,7 @@ const en = {
     },
 
     htmlPreview: {
+        failed: "This page can't be shown here. Switch to Edit to see its source.",
         renderedTitle: "Rendered {name}",
     },
 
@@ -998,6 +1002,7 @@ const en = {
         imageFailed: "Failed to load image: {name}",
         imageDialog: "Image: {alt}",
         closeImage: "Close image",
+        typeHere: "Type here…",
         properties: "Properties",
         addValue: "+ add",
         addValueAria: "Add a value to {key}",
@@ -1141,6 +1146,7 @@ const en = {
         localDown: "{name} isn't answering. Start it on this computer, then try again.",
         timeout: "The AI service didn't answer within {seconds} seconds. Try again, or pick a faster model in Settings → AI.",
         dropped: "The connection dropped before the reply was finished. Try again.",
+        tooLong: "The AI answer was too long and was stopped.",
         empty: "The AI sent back an empty reply. Try again, or pick another model in Settings → AI.",
         openSettings: "Open settings",
         insecureKey: "Refusing to send your API key unencrypted to a remote host. Use an https:// endpoint, or clear the API key if this server does not need one.",
@@ -1156,7 +1162,7 @@ const en = {
         newChat: "New chat",
         deleteChat: "Delete chat",
         deleteChatNamed: "Delete chat: {title}",
-        remoteBlocked: "Remote image blocked — enable \"Load remote images\" in Settings",
+        remoteBlocked: "Remote image not loaded",
         editMessage: "Edit message {number}",
         regenerate: "Regenerate",
         regenerateReply: "Regenerate reply",
@@ -1181,6 +1187,10 @@ const en = {
         noEdits: "No document changes were proposed. This reply contains no valid edit blocks. You can retry with a clearer request, or review the full reply as a replacement document below.",
         docChangedReview: "The document changed. Send again before reviewing a replacement.",
         reviewFull: "Review full reply as replacement document",
+        sentTo: "Sent to {host}. AI can be wrong.",
+        staysLocal: "Stays on this computer. AI can be wrong.",
+        report: "Report",
+        reportHint: "Report a harmful or wrong AI answer",
         editing: "Editing message. Sending replaces it and later replies.",
         cancelEdit: "Cancel edit",
         placeholderAsk: "Ask about this note…",

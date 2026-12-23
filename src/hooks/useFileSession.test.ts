@@ -467,6 +467,19 @@ describe("useFileSession crash recovery (HOT-02/04)", () => {
     expect(result.current.isAutosaveParked("C:/a.md")).toBe(true);
   });
 
+  it.each([true, false])("asks again when the app ends before that conflict is answered, autosave %s (EXT-23)", async (autoSaveEnabled) => {
+    seedBackup("an older alpha");
+    const first = renderHook(() => useFileSession(options({ restoreOnMount: true, autoSaveEnabled })));
+    await waitFor(() => expect(first.result.current.booting).toBe(false));
+    await waitFor(() => expect(loadBufferBackups()[0]?.conflict).toBe(true), { timeout: 3000 });
+    first.unmount();
+    __resetBootForTests();
+    const second = renderHook(() => useFileSession(options({ restoreOnMount: true, autoSaveEnabled })));
+    await waitFor(() => expect(second.result.current.booting).toBe(false));
+    expect(second.result.current.conflictPrompt?.fileName).toBe("a.md");
+    expect(invoke).not.toHaveBeenCalledWith("save_file", expect.anything());
+  });
+
   it("skips clean session tabs when disabled but always recovers unsaved work (#228)", async () => {
     setReopenSession(false);
     localStorage.setItem("paperling:session", JSON.stringify({ tabs: [{ path: "C:/b.md" }], activeIndex: 0 }));

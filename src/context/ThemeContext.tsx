@@ -134,6 +134,7 @@ export function applyAccentVars(accent: AccentId, el: HTMLElement): boolean {
         el.style.removeProperty('--accent');
         el.style.removeProperty('--accent-hover');
         el.style.removeProperty('--accent-text');
+        el.style.removeProperty('--accent-ink');
         return false;
     }
     const r = parseInt(color.slice(1, 3), 16);
@@ -142,8 +143,12 @@ export function applyAccentVars(accent: AccentId, el: HTMLElement): boolean {
     el.style.setProperty('--accent', color);
     el.style.setProperty('--accent-hover', `rgba(${r}, ${g}, ${b}, 0.85)`);
     // Buttons paint --accent-text on top of --accent, so the pair must be
-    // readable: dark ink on light accents, white ink on dark ones.
-    el.style.setProperty('--accent-text', accentLuminance(color) > 0.35 ? '#0a0a0a' : '#ffffff');
+    // readable: dark ink on light accents, white ink on dark ones. 0.18 is where
+    // the two are equally readable; at 0.35 white on orange was 2.8:1.
+    el.style.setProperty('--accent-text', accentLuminance(color) > 0.18 ? '#0a0a0a' : '#ffffff');
+    // The accent as text or icon colour: pulled toward the theme's own ink, or
+    // amber on white was 2.2:1. THEME-08.
+    el.style.setProperty('--accent-ink', `color-mix(in srgb, ${color} 34%, var(--text-primary))`);
     return true;
 }
 

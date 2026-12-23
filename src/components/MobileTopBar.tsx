@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef } from "react";
+import { useDropdownKeyboard } from "../hooks/useDropdownKeyboard";
 import { useI18n } from "../i18n";
 
 interface MenuItem {
@@ -53,6 +54,7 @@ export const MobileTopBar = memo(function MobileTopBar({ fileName, isDirty, onOp
                             the "unsaved" meaning is consistent across shells. */}
                         {isDirty && (
                             <span
+                                data-dot=""
                                 className="w-2 h-2 rounded-full bg-[var(--status-unsaved)] shrink-0"
                                 aria-label={t("mobileBar.unsavedChanges")}
                                 role="img"
@@ -99,6 +101,8 @@ export const MobileMenu = memo(function MobileMenu({ open, items, onClose }: { o
             document.removeEventListener("keydown", onKey);
         };
     }, [open, onClose]);
+    // With a keyboard or TalkBack, focus stayed behind the sheet. A11Y-06.
+    const onMenuKeyDown = useDropdownKeyboard(open, ref, onClose);
 
     if (!open) return null;
     return (
@@ -106,6 +110,7 @@ export const MobileMenu = memo(function MobileMenu({ open, items, onClose }: { o
             <div
                 ref={ref}
                 role="menu"
+                onKeyDown={onMenuKeyDown}
                 aria-label={t("mobileBar.appMenu")}
                 className="absolute left-2 top-2 w-[min(300px,calc(100vw-1rem))] bg-[var(--bg-secondary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl py-1.5 animate-fade-in-down overflow-y-auto max-h-[calc(100dvh-var(--mobile-topbar-h)-1rem)]"
                 onClick={(e) => e.stopPropagation()}

@@ -51,7 +51,6 @@ const ko: Dict = {
         errorTitle: "문제가 발생했습니다",
         errorBody: "Paperling에서 예기치 않은 오류가 발생했습니다. 파일 데이터는 안전할 것입니다.",
         tryAgain: "다시 시도",
-        welcomeTour: "환영 둘러보기",
         updateRestart: "업데이트를 마치기 위해 Paperling이 다시 시작됩니다",
         saveThemUpdate: "이 파일들에 저장되지 않은 변경 사항이 있습니다. 업데이트하기 전에 저장할까요?",
         updatePortable: "휴대용 버전이라 스스로 업데이트할 수 없습니다. 새 버전을 다운로드해 이 파일과 바꿔 주세요. 노트와 설정은 그대로 유지됩니다.",
@@ -93,6 +92,8 @@ const ko: Dict = {
         notesOnly: "편집기에서는 노트만 열 수 있습니다. 다른 파일은 읽기 모드를 사용하세요.",
         noHeading: "이 노트에 “{target}” 제목이 없습니다",
         imagePasted: "이미지를 붙여넣었습니다!",
+        exportIncomplete: "일부 이미지나 다이어그램이 준비되지 않아 빠졌을 수 있습니다. 노트를 한 번 끝까지 스크롤한 뒤 다시 시도하세요.",
+        exportTabChanged: "다른 노트가 열려 내보내기를 중단했습니다. 원래 노트로 돌아가 다시 시도하세요.",
         exportedAs: "{format} 형식으로 내보냈습니다",
         exportFailed: "{format} 내보내기에 실패했습니다",
         couldNotExportHtml: "HTML을 내보낼 수 없습니다",
@@ -138,6 +139,7 @@ const ko: Dict = {
         couldNotCopy: "복사할 수 없습니다",
         printingHtmlUnavailable: "HTML 파일은 아직 인쇄할 수 없습니다",
         zoomLevel: "확대/축소 {zoom}",
+        backlinksNeedSave: "먼저 노트를 저장하세요. 다른 노트는 이름으로 연결합니다",
         historyNeedsSave: "먼저 파일을 저장하세요: 디스크에 저장된 후 기록이 시작됩니다",
         reviewAiFirst: "먼저 AI 변경 사항 검토를 마쳐주세요",
         versionRestored: "버전이 복원되었습니다. 유지하려면 저장하고 되돌리려면 실행 취소하세요",
@@ -391,8 +393,6 @@ const ko: Dict = {
     },
 
     editMenu: {
-        ariaLabel: "편집 메뉴",
-        label: "편집",
         find: "찾기",
         replace: "찾기 및 바꾸기",
         findInFiles: "파일에서 찾기…",
@@ -432,6 +432,7 @@ const ko: Dict = {
         menuLabel: "파일 기록",
         hint: "이 기기에 저장됩니다. 빨간색은 이전 내용, 초록색은 이후 추가된 내용입니다.",
         empty: "아직 이전 버전이 없습니다. 파일을 열거나 저장할 때마다 사본이 보관됩니다.",
+        failed: "이전 버전을 읽지 못했습니다. 이 창을 닫고 다시 시도하세요.",
         versions: "버전",
         opened: "열림",
         saved: "저장됨",
@@ -595,13 +596,11 @@ const ko: Dict = {
     },
 
     settingsMenu: {
-        customSystemFont: "사용자 지정 시스템 글꼴",
         fontOnThisComputer: "이 컴퓨터의 글꼴…",
         textSize: "글자 크기",
         zoom: "배율",
         zoomResetAria: "배율 {zoom}. 100%로 재설정",
         allSettings: "모든 설정",
-        more: "설정 더 보기…",
     },
 
     settings: {
@@ -619,7 +618,6 @@ const ko: Dict = {
         language: "언어",
         languageSystem: "시스템 설정 따르기 ({language})",
         languageHint: "버튼, 메뉴 및 안내 메시지의 언어입니다. 노트 내용은 번역되지 않습니다.",
-        languageAriaLabel: "인터페이스 언어",
 
         keywords: {
             appearance: "테마 다크 라이트 종이 드라큘라 그래파이트 노르드 미드나잇 강조 색상 글꼴 폰트 크기 언어 한국어 영어 중국어 스페인어 프랑스어 독일어 일본어 포르투갈어",
@@ -685,7 +683,6 @@ const ko: Dict = {
         clear: "지우기",
         cleared: "지워짐",
         readableLength: "읽기 편한 줄 길이",
-        readableLengthHint: "읽기 열을 편안한 너비로 가운데 맞춤합니다 (Obsidian 스타일). 끄면 창 전체 너비를 채웁니다",
         readingWidth: "읽기 너비",
         readingWidthHint: "텍스트 영역의 너비입니다",
         readingWidthDefault: "기본",
@@ -713,7 +710,7 @@ const ko: Dict = {
         directionRtl: "RTL",
 
         aiEnable: "AI 사용",
-        aiEnableHint: "편집기에서 AI 버튼과 도우미 표시",
+        aiEnableHint: "켜기 전까지는 꺼져 있습니다. 켜면 요청이 아래에 입력한 AI 서비스로 전송됩니다. AI 패널에서는 열린 노트 전체와 최근 대화가, 선택 도구 모음에서는 선택한 텍스트만 전송됩니다. 언제든지 여기서 끌 수 있습니다.",
         aiAnimateIcon: "AI 아이콘 애니메이션",
         aiAnimateIconHint: "제목 표시줄 AI 버튼에 반짝임 효과를 표시합니다. 끄면 일반 텍스트로 표시됩니다",
         aiIntroBefore: "AI 서비스를 연결하면 글을 다시 쓰고, 줄이고, 늘리고, 이어 쓰고, 번역할 수 있습니다. 편집 중에 여는 방법: ",
@@ -750,19 +747,24 @@ const ko: Dict = {
         aiHistoryDepth: "대화 기록 수",
         aiHistoryHint:
             "각 AI 패널 메시지와 함께 보낼 이전 대화 수입니다. 낮을수록 토큰을 절약하며 0이면 매번 새로 시작합니다. 문서 자체는 항상 최신 메시지에만 첨부됩니다.",
+        aiClearChats: "모든 AI 채팅 삭제",
+        aiKeyNotStored: "API 키를 시스템 키체인에 저장하지 못했습니다. Paperling을 닫을 때까지는 사용할 수 있습니다.",
+        aiKeyNotDeleted: "API 키를 시스템 키체인에서 삭제하지 못해 아직 저장되어 있습니다. Paperling을 다시 시작한 후 입력란을 다시 비워 주세요.",
+        clearFailed: "삭제하지 못했습니다. Paperling을 닫았다가 다시 열고 시도하세요.",
         aiTest: "연결 테스트",
         aiTesting: "테스트 중…",
         aiTestOk: "✓ 연결 성공",
-        aiPrivacyLead:
-            "개인정보 보호: AI 패널은 열린 전체 문서와 채팅 기록을 위 엔드포인트로 전송하며, '설명' 풍선은 선택한 텍스트만 보냅니다. 일반 http 엔드포인트는 ",
+        aiPrivacyLead: "일반 http 엔드포인트는 ",
         aiPrivacyUnencrypted: "암호화되지 않음",
         aiPrivacyMid: " 상태이지만 원격 호스트로 http를 통해 API 키를 전송하지는 않습니다. 비공개 노트는 로컬 제공자(예: ",
         aiPrivacyTail:
-            "의 Ollama)를 이용하세요. API 키는 평문이 아닌 운영 체제의 키체인(Windows 자격 증명 관리자, macOS 키체인, Linux Secret Service)에 저장됩니다.",
+            "의 Ollama)를 이용하세요. 그러면 아무것도 컴퓨터를 벗어나지 않습니다. API 키는 평문이 아닌 운영 체제의 키체인(Windows 자격 증명 관리자, macOS 키체인, Linux Secret Service)에 저장됩니다.",
 
         aboutTagline: "별도 설정 없는 Markdown 리더 및 편집기",
         aboutBuiltWith: "Tauri + React + TypeScript로 제작되었습니다.",
         aboutCreatedBy: "개발:",
+        aboutPrivacy: "개인정보처리방침",
+        aboutLicences: "오픈 소스 라이선스",
         aboutShortcutHintBefore: "모든 단축키를 보려면 ",
         aboutShortcutHintAfter: " 키를 누르세요.",
         aboutReplayTour: "환영 둘러보기 다시 보기",
@@ -893,6 +895,7 @@ const ko: Dict = {
         placeholder: "문서에서 찾기",
         findTextAria: "찾을 텍스트",
         invalidPattern: "잘못된 패턴",
+        slowPattern: "패턴이 너무 느립니다",
         noResults: "결과 없음",
         matchOf: "{current} / {total}",
         prevTitle: "이전 (Shift+Enter)",
@@ -926,6 +929,7 @@ const ko: Dict = {
     },
 
     htmlPreview: {
+        failed: "이 페이지는 여기에서 표시할 수 없습니다. 편집으로 전환하면 소스를 볼 수 있습니다.",
         renderedTitle: "{name} 렌더링됨",
     },
 
@@ -940,6 +944,7 @@ const ko: Dict = {
         imageFailed: "이미지를 불러올 수 없음: {name}",
         imageDialog: "이미지: {alt}",
         closeImage: "이미지 닫기",
+        typeHere: "여기에 입력…",
         properties: "속성",
         addValue: "+ 추가",
         addValueAria: "{key}에 값 추가",
@@ -1080,6 +1085,7 @@ const ko: Dict = {
         localDown: "{name}이(가) 응답하지 않습니다. 이 컴퓨터에서 실행한 뒤 다시 시도하세요.",
         timeout: "AI 서비스가 {seconds}초 안에 응답하지 않았습니다. 다시 시도하거나 설정 → AI에서 더 빠른 모델을 선택하세요.",
         dropped: "답변이 끝나기 전에 연결이 끊어졌습니다. 다시 시도하세요.",
+        tooLong: "AI 답변이 너무 길어 중단했습니다.",
         empty: "AI가 빈 답변을 보냈습니다. 다시 시도하거나 설정 → AI에서 다른 모델을 선택하세요.",
         openSettings: "설정 열기",
         insecureKey: "API 키를 암호화하지 않은 채 원격 서버로 보내지 않습니다. https:// 주소를 사용하거나, 이 서버에 키가 필요 없다면 API 키를 지우세요.",
@@ -1094,7 +1100,7 @@ const ko: Dict = {
         newChat: "새 채팅",
         deleteChat: "채팅 삭제",
         deleteChatNamed: "채팅 삭제: {title}",
-        remoteBlocked: "원격 이미지를 차단했습니다. 설정에서 '원격 이미지 불러오기'를 켜세요",
+        remoteBlocked: "원격 이미지를 불러오지 않았습니다",
         editMessage: "메시지 {number} 편집",
         regenerate: "다시 생성",
         regenerateReply: "답변 다시 생성",
@@ -1119,6 +1125,10 @@ const ko: Dict = {
         noEdits: "문서 변경이 제안되지 않았습니다. 답변에 올바른 편집 블록이 없습니다. 더 분명하게 요청해 다시 시도하거나, 아래에서 전체 답변을 대체 문서로 검토하세요.",
         docChangedReview: "문서가 바뀌었습니다. 대체 문서를 검토하기 전에 다시 보내세요.",
         reviewFull: "전체 답변을 대체 문서로 검토",
+        sentTo: "{host}(으)로 전송됩니다. AI는 틀릴 수 있습니다.",
+        staysLocal: "이 컴퓨터를 벗어나지 않습니다. AI는 틀릴 수 있습니다.",
+        report: "신고",
+        reportHint: "유해하거나 잘못된 AI 답변 신고",
         editing: "메시지를 편집 중입니다. 보내면 이 메시지와 이후 답변이 바뀝니다.",
         cancelEdit: "편집 취소",
         placeholderAsk: "이 노트에 대해 질문…",

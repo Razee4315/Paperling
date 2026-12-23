@@ -17,7 +17,7 @@ interface TitleBarProps {
     onOpenFolder?: () => void;
     onOpenRecent?: (path: string) => void;
     onNewFile?: () => void;
-    getExportHtml?: () => Promise<string>;
+    getExportHtml?: () => Promise<string | null>;
     /** False hides Export: an HTML page has no Markdown render to export. */
     canExport?: boolean;
     onCopyDocument?: (kind: "rich" | "html") => void;
@@ -159,7 +159,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                             {fileName || "Paperling"}
                         </span>
                         {!fileName && openShortcut && (
-                            <span className="text-[var(--text-muted)] text-xs ml-1 hidden sm:inline">{t("titleBar.dropHint")}{openShortcut}</span>
+                            <span className="text-[var(--text-muted)] text-xs ml-1 hidden min-[860px]:inline">{t("titleBar.dropHint")}{openShortcut}</span>
                         )}
                         {/* Always laid out, only shown when dirty: appearing
                             and disappearing it pushed the whole toolbar
@@ -170,7 +170,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                                 aria-hidden={!isDirty}
                                 // Narrow windows leave this to the tab's dot: the slot
                                 // it reserves had cut the note's name to "W…".
-                                className={`hidden sm:inline text-[color-mix(in_srgb,var(--status-unsaved)_45%,var(--text-primary))] ml-1 italic text-xs whitespace-nowrap ${isDirty ? "" : "invisible"}`}
+                                className={`hidden min-[860px]:inline text-[color-mix(in_srgb,var(--status-unsaved)_45%,var(--text-primary))] ml-1 italic text-xs whitespace-nowrap ${isDirty ? "" : "invisible"}`}
                             >
                                 {t("titleBar.edited")}
                             </span>
@@ -191,7 +191,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                                     title={newShortcut ? t("titleBar.newFileTitle", { shortcut: newShortcut }) : t("titleBar.newFile")}
                                 >
                                     <span className="material-symbols-outlined text-[18px]" aria-hidden="true">edit_note</span>
-                                    <span className="hidden sm:inline">{t("titleBar.newLabel")}</span>
+                                    <span className="hidden min-[860px]:inline">{t("titleBar.newLabel")}</span>
                                 </button>
                             )}
                             <button
@@ -201,7 +201,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                                 title={openShortcut ? t("titleBar.openFileTitle", { shortcut: openShortcut }) : t("titleBar.openFile")}
                             >
                                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">folder_open</span>
-                                <span className="hidden sm:inline">{t("titleBar.openLabel")}</span>
+                                <span className="hidden min-[860px]:inline">{t("titleBar.openLabel")}</span>
                             </button>
                             {onSave && (
                                 // Stays in the layout and only dims when there is
@@ -214,7 +214,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                                     title={isDirty ? (saveShortcut ? t("titleBar.saveTitle", { shortcut: saveShortcut }) : t("titleBar.saveLabel")) : t("titleBar.allSaved")}
                                 >
                                     <span className="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
-                                    <span className="hidden sm:inline">{t("titleBar.saveLabel")}</span>
+                                    <span className="hidden min-[860px]:inline">{t("titleBar.saveLabel")}</span>
                                 </button>
                             )}
                             {canExport && (
@@ -235,7 +235,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                                     aria-label={t("titleBar.aiAssistant")}
                                     aria-pressed={aiActive}
                                     title={t("titleBar.aiAssistant")}
-                                    className={`chrome-btn flex items-center gap-1 px-2.5 h-8 text-xs font-semibold tracking-wide ${aiActive ? "chrome-btn-on !text-[var(--accent)]" : ""}`}
+                                    className={`chrome-btn flex items-center gap-1 px-2.5 h-8 text-xs font-semibold tracking-wide ${aiActive ? "chrome-btn-on !text-[var(--accent-ink)]" : ""}`}
                                 >
                                     <span className={`material-symbols-outlined text-[18px]${aiIconAnimated ? " ai-shimmer" : ""}`} aria-hidden="true">auto_awesome</span>
                                     <span>AI</span>
@@ -262,7 +262,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                                 aria-label={t("titleBar.minimize")}
                                 className="chrome-btn flex items-center justify-center w-9 h-8"
                             >
-                                <span className="material-symbols-outlined text-[18px]">remove</span>
+                                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">remove</span>
                             </button>
                             <button
                                 onClick={handleMaximize}
@@ -270,14 +270,14 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                                 title={isFullscreen ? (fullscreenShortcut ? t("titleBar.exitFullscreenTitle", { shortcut: fullscreenShortcut }) : t("titleBar.exitFullscreen")) : t("titleBar.maximize")}
                                 className="chrome-btn flex items-center justify-center w-9 h-8"
                             >
-                                <span className="material-symbols-outlined text-[16px]">{isFullscreen ? "fullscreen_exit" : "crop_square"}</span>
+                                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">{isFullscreen ? "fullscreen_exit" : "crop_square"}</span>
                             </button>
                             <button
                                 onClick={handleCloseClick}
                                 aria-label={t("titleBar.close")}
                                 className="chrome-btn chrome-btn-danger flex items-center justify-center w-9 h-8"
                             >
-                                <span className="material-symbols-outlined text-[18px]">close</span>
+                                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
                             </button>
                         </>
                     )}

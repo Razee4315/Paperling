@@ -376,6 +376,7 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
                         >
                             {tab.dirty && (
                                 <span
+                                    data-dot=""
                                     className={`w-1.5 h-1.5 rounded-full bg-[var(--status-unsaved)] ${IS_TOUCH ? "" : "group-hover/tab:hidden"}`}
                                     aria-hidden="true"
                                 />
@@ -402,7 +403,7 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
                     IS_TOUCH ? "w-11" : "w-9"
                 }`}
             >
-                <span className="material-symbols-outlined text-[18px]">add</span>
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
             </button>
         </div>
     );

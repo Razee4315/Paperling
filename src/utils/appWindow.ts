@@ -27,11 +27,16 @@ export function desktopWindow(): Window | null {
  * normal mount effect, a crash fallback, and a failsafe timeout) can all invoke
  * it without coordination. A no-op in browser dev mode (no Tauri window).
  */
+let revealed = false;
 export async function revealMainWindow(): Promise<void> {
+    // Once is enough. The three-second failsafe used to take focus back from
+    // whatever window the user had moved on to. CHROME-08.
+    if (revealed) return;
     try {
         const win = desktopWindow();
         if (!win) return;
         await win.show();
+        revealed = true;
         await win.setFocus();
     } catch (err) {
         // An ACL denial once shipped builds whose window could NEVER be shown

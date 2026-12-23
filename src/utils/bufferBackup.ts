@@ -24,6 +24,8 @@ export interface BufferBackup {
   originalHash?: string;
   originalLength?: number;
   cursorLine?: number;
+  /** Another program had changed the file and nobody has chosen a version yet. */
+  conflict?: boolean;
 }
 
 const KEY = "paperling.buffer-backup.v1";
@@ -55,6 +57,10 @@ function hashText(text: string): string {
 /** Whether `diskContent` still matches the baseline a backup was edited from.
  *  Supports both legacy `originalContent` entries and compact fingerprint entries. */
 export function matchesBackupOriginal(backup: BufferBackup, diskContent: string): boolean {
+  // Asked, not answered, and the app ended: the question comes back. After a
+  // restart the other program's text is the baseline, and without this mark a
+  // second crash made it look agreed to and autosave wrote over it. EXT-23.
+  if (backup.conflict) return false;
   if (typeof backup.originalContent === "string") {
     return backup.originalContent === diskContent;
   }
@@ -64,16 +70,30 @@ export function matchesBackupOriginal(backup: BufferBackup, diskContent: string)
   return false;
 }
 
+/** The text on disk seldom changes while someone types; its fingerprint is asked
+ *  for after every pause. */
+const baselineHashes = new Map<string, { text: string; hash: string }>();
+function baselineHash(path: string, text: string): string {
+  const known = baselineHashes.get(path);
+  if (known?.text === text) return known.hash;
+  const hash = hashText(text);
+  baselineHashes.delete(path);
+  baselineHashes.set(path, { text, hash });
+  if (baselineHashes.size > MAX_BUFFERS) baselineHashes.delete(baselineHashes.keys().next().value!);
+  return hash;
+}
+
 function compactBackup(b: BufferBackup): BufferBackup {
   if (b.filePath !== null && typeof b.originalContent === "string") {
     const compact: BufferBackup = {
       filePath: b.filePath,
       fileName: b.fileName,
       content: b.content,
-      originalHash: hashText(b.originalContent),
+      originalHash: baselineHash(b.filePath, b.originalContent),
       originalLength: b.originalContent.length,
     };
     if (b.cursorLine !== undefined) compact.cursorLine = b.cursorLine;
+    if (b.conflict) compact.conflict = true;
     return compact;
   }
   return b;

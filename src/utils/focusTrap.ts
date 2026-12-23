@@ -9,8 +9,13 @@ const FOCUSABLE = [
     "input:not([disabled])",
     "select:not([disabled])",
     "textarea:not([disabled])",
-    '[tabindex]:not([tabindex="-1"])',
-].join(",");
+    "[tabindex]",
+    // Tab skips these, so they can't be the first or last stop either: the
+    // options of the command palette were, and Tab left it. A11Y-06.
+].map((selector) => `${selector}:not([tabindex="-1"])`).join(",");
+
+/** Open traps, the topmost last. */
+const traps: HTMLElement[] = [];
 
 export function attachFocusTrap(
     container: HTMLElement | null,
@@ -30,12 +35,18 @@ export function attachFocusTrap(
     const handler = (e: KeyboardEvent) => {
         if (e.key !== "Tab" || !cycleTab) return;
         const focusable = container.querySelectorAll<HTMLElement>(FOCUSABLE);
-        if (focusable.length === 0) return;
+        // Nothing to move to (a dialog showing only progress): stay put.
+        if (focusable.length === 0) {
+            e.preventDefault();
+            return;
+        }
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
         const active = document.activeElement;
 
-        const inside = container.contains(active);
+        // The dialog itself can hold the focus (it opened by itself, or the focused
+        // button went away). Shift+Tab from there led to the page behind it.
+        const inside = active !== container && container.contains(active);
         if (!inside) {
             e.preventDefault();
             (e.shiftKey ? last : first).focus();
@@ -48,9 +59,23 @@ export function attachFocusTrap(
         }
     };
 
+    // A focused button that gets disabled hands the focus to the page body, where
+    // the dialog hears nothing any more.
+    const fromBody = (e: KeyboardEvent) => {
+        if (document.activeElement === document.body && traps[traps.length - 1] === container) handler(e);
+    };
+
     container.addEventListener("keydown", handler);
+    if (cycleTab) {
+        traps.push(container);
+        document.addEventListener("keydown", fromBody);
+    }
     return () => {
         container.removeEventListener("keydown", handler);
+        if (cycleTab) {
+            traps.splice(traps.lastIndexOf(container), 1);
+            document.removeEventListener("keydown", fromBody);
+        }
         if (
             previouslyFocused &&
             typeof previouslyFocused.focus === "function" &&
