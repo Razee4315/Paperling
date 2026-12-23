@@ -3043,7 +3043,7 @@ dependencies = [
 
 [[package]]
 name = "paperling"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "encoding_rs",
  "futures-util",

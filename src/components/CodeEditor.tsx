@@ -1937,9 +1937,9 @@ function CodeEditorImpl({
             {reviewActive && (
                 <div className="flex items-center gap-2 px-3 h-9 shrink-0 bg-[var(--bg-secondary)] border-b border-[var(--accent)] text-xs no-select">
                     <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse"></span>
-                    <span className="text-[var(--text-primary)] font-medium">{tr("editor.reviewTitle")}</span>
-                    <span className="text-[var(--text-muted)] hidden sm:inline">{tr("editor.reviewHint")}</span>
-                    <div className="ml-auto flex items-center gap-1.5">
+                    <span className="shrink-0 whitespace-nowrap text-[var(--text-primary)] font-medium">{tr("editor.reviewTitle")}</span>
+                    <span className="min-w-0 truncate text-[var(--text-muted)] hidden sm:inline">{tr("editor.reviewHint")}</span>
+                    <div className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                         <button onClick={rejectAllChanges} className="px-2.5 py-1 rounded-[var(--radius-sm)] font-medium text-[var(--danger)] hover:bg-[var(--danger)]/10 transition-colors">{tr("editor.rejectAll")}</button>
                         <button onClick={acceptAllChanges} className="px-2.5 py-1 rounded-[var(--radius-sm)] font-medium bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 transition-colors">{tr("editor.acceptAll")}</button>
                     </div>

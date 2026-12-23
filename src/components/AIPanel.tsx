@@ -143,7 +143,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
                 <div className="max-w-[85%] px-3 py-2 rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-text)] text-sm whitespace-pre-wrap break-words">
                     {m.content}
                     <div className="flex gap-2 mt-1 text-xs">
-                        <button disabled={busy} onClick={() => onEdit(i)} aria-label={t("aiPanel.editMessage", { number: i + 1 })} className="underline disabled:opacity-40">{t("editMenu.label")}</button>
+                        <button disabled={busy} onClick={() => onEdit(i)} aria-label={t("aiPanel.editMessage", { number: i + 1 })} className="underline disabled:opacity-40">{t("modeToggle.code")}</button>
                         {canRegenerate && <button disabled={busy} onClick={() => onRegenerate(m.content, i)} aria-label={t("aiPanel.regenerateReply")} className="underline disabled:opacity-40">{t("aiPanel.regenerate")}</button>}
                     </div>
                 </div>
@@ -254,7 +254,9 @@ function AIPanelImpl({ isOpen, onClose, note, getNote, fileName, selectionText, 
     useEffect(() => {
         const el = scrollRef.current;
         if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
-    }, [messages]);
+        // The error comes after the last message. Without it here, a long chat
+        // hid the reason an answer stopped below the edge. AI-18.
+    }, [messages, error]);
     useEffect(() => { resizeComposer(); }, [input, resizeComposer]);
 
     /** Write one chat into the stored history without changing updatedAt when unchanged. */
