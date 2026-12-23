@@ -17,9 +17,23 @@ export interface Drop {
   /** Lets go flat and drifts so that it lands at this x, at this y. */
   aim?: { x: number; y: number };
 }
-interface Piece {
+export interface Piece {
   body: Body;
   el: SVGSVGElement;
+  /** Sitting on somebody's head, and going wherever it goes. */
+  worn: boolean;
+  /** Let go of by the visitor and not yet at rest. */
+  thrown: boolean;
+  /** Steps in a row that it has hardly moved. */
+  calm: number;
+}
+interface Watch {
+  /** A mark the visitor threw has come to rest. */
+  landed?: (piece: Piece) => void;
+  /** A mark has settled on the obstacle's head. */
+  caught?: (piece: Piece) => void;
+  /** A mark is flying at some speed. */
+  flying?: (piece: Piece) => void;
 }
 const STEP = 1000 / 60;
 const SVG = "http://www.w3.org/2000/svg";
@@ -43,7 +57,7 @@ function draw({ mark, tone, size }: Drop) {
 
 // WEB-32: Markdown marks that fall, come to rest and can be thrown. The marks are DOM
 // nodes, so they stay sharp and grabbable. The loop stops once everything rests.
-export async function createPile(host: HTMLElement) {
+export async function createPile(host: HTMLElement, on: Watch = {}) {
   const { default: Matter } = await import("matter-js");
   const { Engine, Bodies, Body, Composite, Constraint, Sleeping, Events } =
     Matter;
@@ -53,9 +67,12 @@ export async function createPile(host: HTMLElement) {
   let width = host.clientWidth;
   let height = host.clientHeight;
   let ground: Body[] = [];
-  const props: { body: Body; hit: () => void }[] = [];
+  let head:
+    | { body: Body; hit: () => void; seat: () => { x: number; y: number } }
+    | undefined;
   let running = false;
   let spare = 0;
+  let sitting = 0;
 
   function walls() {
     Composite.remove(engine.world, ground);
@@ -86,9 +103,57 @@ export async function createPile(host: HTMLElement) {
     while (spare >= STEP) {
       Engine.update(engine, STEP);
       spare -= STEP;
+      settle();
+    }
+    for (const piece of pieces) {
+      if (piece.worn) ride(piece);
+      else if (piece.body.speed > 5) on.flying?.(piece);
     }
     paint();
-    if (!held && pieces.every(({ body }) => body.isSleeping)) stop();
+    if (!held && !awake && pieces.every(still)) stop();
+  }
+  const still = ({ body, worn }: Piece) => worn || body.isSleeping;
+  let awake = false;
+
+  function settle() {
+    for (const piece of pieces) {
+      const { body } = piece;
+      // The engine takes seconds to call something asleep. This is soon enough.
+      piece.calm = body.isSleeping || body.speed < 0.3 ? piece.calm + 1 : 0;
+      if (piece.thrown && piece.calm > 14) {
+        piece.thrown = false;
+        on.landed?.(piece);
+      }
+      if (!head || piece.worn || head.body.collisionFilter.mask === 0) continue;
+      const seat = head.body.bounds;
+      const onTop =
+        body.speed < 1 &&
+        !held &&
+        Math.abs(body.bounds.max.y - seat.min.y) < 9 &&
+        body.position.x > seat.min.x &&
+        body.position.x < seat.max.x;
+      if (!onTop || pieces.some(({ worn }) => worn)) continue;
+      if (++sitting < 8) continue;
+      sitting = 0;
+      piece.thrown = false;
+      piece.worn = true;
+      Body.setStatic(body, true);
+      on.caught?.(piece);
+    }
+  }
+  function ride({ body }: Piece) {
+    const { x, y } = head!.seat();
+    const tall = body.bounds.max.y - body.bounds.min.y;
+    Body.setPosition(body, { x, y: y - tall / 2 + 3 });
+    // Whatever angle it landed at, it slides level.
+    const level = Math.round(body.angle / Math.PI) * Math.PI;
+    Body.setAngle(body, body.angle + (level - body.angle) * 0.2);
+  }
+  function doff(piece: Piece, x = 0, y = 0) {
+    piece.worn = false;
+    Body.setStatic(piece.body, false);
+    Sleeping.set(piece.body, false);
+    Body.setVelocity(piece.body, { x, y });
   }
   function start() {
     if (running) return;
@@ -106,12 +171,10 @@ export async function createPile(host: HTMLElement) {
   }
 
   Events.on(engine, "collisionStart", ({ pairs }) => {
-    for (const { bodyA, bodyB } of pairs)
-      for (const { body, hit } of props)
-        if (body === bodyA || body === bodyB) {
-          const other = body === bodyA ? bodyB : bodyA;
-          if (other.speed > 5) hit();
-        }
+    for (const { bodyA, bodyB } of pairs) {
+      if (!head || (bodyA !== head.body && bodyB !== head.body)) continue;
+      if ((bodyA === head.body ? bodyB : bodyA).speed > 5) head.hit();
+    }
   });
 
   function add(drop: Drop) {
@@ -141,28 +204,33 @@ export async function createPile(host: HTMLElement) {
     }
     Body.setAngularVelocity(body, drop.spin ?? 0);
     Body.setVelocity(body, { x: push, y: 0 });
-    const piece = { body, el: draw(drop) };
+    const piece = { body, el: draw(drop), worn: false, thrown: false, calm: 0 };
     pieces.push(piece);
     host.append(piece.el);
     Composite.add(engine.world, body);
     grab(piece);
     paint();
     start();
+    return piece;
   }
 
   // Pick up and throw.
   let held: Constraint | undefined;
+  let holding: Piece | undefined;
   const local = (e: PointerEvent) => {
     const box = host.getBoundingClientRect();
     return { x: e.clientX - box.left, y: e.clientY - box.top };
   };
-  function grab({ body, el }: Piece) {
+  function grab(piece: Piece) {
+    const { body, el } = piece;
     el.addEventListener("pointerdown", (e) => {
+      if (piece.worn) doff(piece);
       if (e.pointerType === "touch") {
         // Leave the gesture to scrolling. A tap still makes the mark hop.
         Sleeping.set(body, false);
         Body.setVelocity(body, { x: gsap.utils.random(-6, 6), y: -13 });
         Body.setAngularVelocity(body, gsap.utils.random(-0.2, 0.2));
+        piece.thrown = true;
         start();
         return;
       }
@@ -180,6 +248,7 @@ export async function createPile(host: HTMLElement) {
         damping: 0.1,
       });
       Composite.add(engine.world, held);
+      holding = piece;
       host.dataset.held = "";
       rouse();
     });
@@ -193,7 +262,8 @@ export async function createPile(host: HTMLElement) {
     const { x, y } = local(e);
     if (y < 0 || y > height) return;
     // Brushing past the pile stirs it a little.
-    for (const { body } of pieces) {
+    for (const { body, worn } of pieces) {
+      if (worn) continue;
       const reach = Math.hypot(body.position.x - x, body.position.y - y);
       if (reach > 70) continue;
       Sleeping.set(body, false);
@@ -208,6 +278,8 @@ export async function createPile(host: HTMLElement) {
     if (!held) return;
     Composite.remove(engine.world, held);
     held = undefined;
+    if (holding) holding.thrown = true;
+    holding = undefined;
     delete host.dataset.held;
   };
   addEventListener("pointerup", release);
@@ -223,10 +295,10 @@ export async function createPile(host: HTMLElement) {
         x: (body.position.x / width) * wide,
         y: body.position.y + tall - height,
       });
-    for (const { body } of props)
-      Body.setPosition(body, {
-        x: (body.position.x / width) * wide,
-        y: body.position.y + tall - height,
+    if (head)
+      Body.setPosition(head.body, {
+        x: head.body.position.x + (wide - width) / 2,
+        y: head.body.position.y + tall - height,
       });
     width = wide;
     height = tall;
@@ -236,10 +308,11 @@ export async function createPile(host: HTMLElement) {
 
   return {
     add,
-    /** A still thing the marks bounce off, such as the mascot. */
+    /** The one thing the marks bounce off. `seat` is the top of its head. */
     obstacle(
       box: { x: number; y: number; w: number; h: number },
       hit: () => void,
+      seat: () => { x: number; y: number },
     ) {
       const body = Bodies.rectangle(
         box.x + box.w / 2,
@@ -248,8 +321,52 @@ export async function createPile(host: HTMLElement) {
         box.h,
         { isStatic: true, restitution: 0.5, chamfer: { radius: 16 } },
       );
-      props.push({ body, hit });
+      head = { body, hit, seat };
       Composite.add(engine.world, body);
+      return {
+        moveTo(x: number) {
+          Body.setPosition(body, { x, y: body.position.y });
+        },
+        /** Marks pass through while it walks among them or is out flying. */
+        solid(yes: boolean) {
+          body.collisionFilter.mask = yes ? 0xffffffff : 0;
+        },
+        /** Marks standing where it stands. Going solid would wedge them. */
+        underfoot: () =>
+          pieces.filter(
+            ({ body: mark, worn }) =>
+              !worn &&
+              mark.bounds.max.x > body.bounds.min.x - 4 &&
+              mark.bounds.min.x < body.bounds.max.x + 4 &&
+              mark.bounds.max.y > body.bounds.min.y + 12,
+          ),
+      };
+    },
+    /** Keep running even when nothing moves, for a worn mark to follow. */
+    stayAwake(yes: boolean) {
+      awake = yes;
+      if (yes) start();
+    },
+    /** Send a mark flying so that it comes down at x. */
+    lob(piece: Piece, x: number, rise: number) {
+      const { body } = piece;
+      const pull = engine.gravity.y * engine.gravity.scale * STEP * STEP;
+      const up = Math.sqrt(2 * pull * rise);
+      const steps = (2 * up) / pull;
+      // The air takes this share of its sideways speed on the way.
+      const drag = (1 - (1 - body.frictionAir) ** steps) / body.frictionAir;
+      const across = (x - body.position.x) / drag;
+      Sleeping.set(body, false);
+      Body.setVelocity(body, { x: across, y: -up });
+      Body.setAngularVelocity(body, Math.sign(across) * 0.16);
+      start();
+    },
+    /** Toss whatever is on its head up in the air. */
+    tossHat() {
+      const hat = pieces.find(({ worn }) => worn);
+      if (hat) doff(hat, gsap.utils.random([-5, 5]), -13);
+      start();
     },
   };
 }
+export type Pile = Awaited<ReturnType<typeof createPile>>;

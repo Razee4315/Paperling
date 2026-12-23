@@ -10,6 +10,7 @@ import {
 import { comparisons } from "../src/lib/comparisons.ts";
 import { parseHTML } from "linkedom";
 import { renderNote, sample } from "../src/lib/note.ts";
+import { dashes, route, smooth } from "../src/lib/curve.ts";
 
 function preview(source) {
   const { document } = parseHTML("<html><body></body></html>");
@@ -116,4 +117,46 @@ test("WEB-18: editing one feature's copy moves only that feature's slice", async
   assert.ok(!moved(`features/${features[1].slug}/`));
   assert.ok(!moved("features/"), "index cards don't show section copy");
   assert.ok(!moved("faq/"));
+});
+test("WEB-40: the plane circles the headline and lands where it is told", () => {
+  for (const [width, height, left, right, below] of [
+    [1440, 822, 255, 1185, 320],
+    [390, 780, 20, 370, 335],
+    [320, 520, 12, 308, 300],
+  ]) {
+    const title = { left, right, top: 120, bottom: 220 };
+    const start = { x: width / 2 + 40, y: height - 170 };
+    const home = { x: width / 2, y: height - 170 };
+    const points = route(width, height, title, below, start, home);
+    assert.deepEqual(points[0], start);
+    assert.deepEqual(points.at(-1), home);
+    // It clears the top of the headline without leaving the page.
+    assert.ok(points.some(({ y }) => y < title.top && y > 0));
+    for (const { x, y } of points) {
+      assert.ok(x > 0 && x < width, `x ${x} of ${width}`);
+      assert.ok(y > 0 && y < height, `y ${y} of ${height}`);
+    }
+    const path = smooth(points);
+    assert.ok(path.startsWith(`M${start.x} ${start.y}C`));
+    assert.ok(path.endsWith(` ${home.x} ${home.y}`));
+    assert.equal(path.match(/C/g).length, points.length - 1);
+    assert.ok(!path.includes("NaN"));
+  }
+});
+test("WEB-40: the trail's dashes stay put while its window moves", () => {
+  // Read the pattern back as the places where ink starts.
+  const inked = (pattern) => {
+    let at = 0;
+    const starts = [];
+    pattern.split(" ").forEach((part, i) => {
+      if (i % 2 === 0 && Number(part) > 0) starts.push(at);
+      at += Number(part);
+    });
+    return starts;
+  };
+  assert.deepEqual(inked(dashes(0, 60)), [0, 26]);
+  assert.deepEqual(inked(dashes(20, 70)), [26, 52]);
+  assert.deepEqual(inked(dashes(-500, 40)), [0, 26]);
+  for (const nothing of [dashes(-500, 0), dashes(300, 280)])
+    assert.deepEqual(inked(nothing), []);
 });

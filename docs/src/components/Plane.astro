@@ -1,0 +1,36 @@
+---
+// The mascot, folded. Nose to the right, so an angle of 0 flies right.
+const { class: className } = Astro.props;
+---
+
+<svg
+  class:list={["folded", className]}
+  viewBox="0 0 200 116"
+  aria-hidden="true"
+>
+  <path class="cream" d="M192 50 8 10l52 48Z"></path>
+  <path class="cyan" d="M192 50 60 58l14 48Z"></path>
+  <path class="cream" d="M192 50 74 106l24-46Z"></path>
+  <path class="orange" d="M8 10l52 48-22-3Z"></path>
+  <circle cx="112" cy="44" r="5"></circle>
+  <circle cx="134" cy="46" r="5"></circle>
+</svg>
+<style>
+  .folded {
+    overflow: visible;
+  }
+  path {
+    stroke: var(--ink);
+    stroke-width: 7;
+    stroke-linejoin: round;
+  }
+  .cream {
+    fill: #fdf6ea;
+  }
+  .cyan {
+    fill: var(--blue);
+  }
+  .orange {
+    fill: #ff7a00;
+  }
+</style>
