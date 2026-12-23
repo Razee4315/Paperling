@@ -5,7 +5,7 @@
 // so every theme rendered CM's default lavender (#d7d4f0), unreadable against
 // light/paper text. The theme must mirror that selector shape for
 // --selection-bg to win.
-import { describe, it, expect, beforeAll, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { render, waitFor, cleanup } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { CodeEditor } from "./CodeEditor";
@@ -176,4 +176,18 @@ describe("direction chord toggle (#293, BIDI-04)", () => {
             localStorage.clear();
         }
     });
+});
+
+// AI-16: a proposal that was dropped (new message, other chat) kept its text in
+// the editor, and the next keystroke saved it.
+it("puts the document back when an AI proposal is dropped without an answer", async () => {
+    const onChange = vi.fn();
+    const props = { content: "mine", onChange, onReviewResolve: vi.fn() };
+    const { container, rerender } = render(<CodeEditor {...props} reviewDoc={null} />);
+    await waitFor(() => expect(container.querySelector(".cm-content")).toBeTruthy());
+    const view = (container.querySelector(".cm-content") as unknown as { cmTile: { view: EditorView } }).cmTile.view;
+    rerender(<CodeEditor {...props} reviewDoc="proposed" />);
+    await waitFor(() => expect(view.state.doc.toString()).toBe("proposed"));
+    rerender(<CodeEditor {...props} reviewDoc={null} />);
+    expect(view.state.doc.toString()).toBe("mine");
 });

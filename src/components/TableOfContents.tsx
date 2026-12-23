@@ -108,7 +108,7 @@ function TableOfContentsImpl({
             {/* Header */}
             <div className="h-10 shrink-0 px-4 flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-titlebar)]">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)] no-select">
-                    <span className="material-symbols-outlined text-[18px]">format_list_bulleted</span>
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">format_list_bulleted</span>
                     <span>{t("toc.title")}</span>
                 </div>
                 <button
@@ -116,12 +116,12 @@ function TableOfContentsImpl({
                     aria-label={t("toc.close")}
                     className="btn-press flex items-center justify-center w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                 >
-                    <span className="material-symbols-outlined text-[18px]">close</span>
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
                 </button>
             </div>
 
             {/* Filter (only shown when there are >5 headings to keep it clean) */}
-            {headings.length > 5 && (
+            {(headings.length > 5 || filter) && (
                 <div className="px-3 py-2 shrink-0 border-b border-[var(--border-subtle)]">
                     <input
                         type="text"
@@ -135,7 +135,7 @@ function TableOfContentsImpl({
             )}
 
             {/* Content */}
-            <nav className="flex-1 min-h-0 overflow-y-auto" aria-label={t("toc.title")}>
+            <div className="flex-1 min-h-0 overflow-y-auto">
                 {headings.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-8 text-[var(--text-secondary)] text-sm gap-2 px-4 text-center">
                         <img src={mascotReading} alt="" aria-hidden="true" draggable={false} className="w-20 h-20 object-contain select-none opacity-90" />
@@ -164,7 +164,7 @@ function TableOfContentsImpl({
                                     <span aria-hidden="true" className={`material-symbols-outlined text-[18px] ${heading.level === 1 ? "text-[var(--text-primary)]" : "opacity-60"}`}>
                                         {getIcon(heading.level)}
                                     </span>
-                                    <span className={`truncate ${heading.level === 1 ? "font-semibold" : heading.level === 2 ? "font-medium" : ""}`}>
+                                    <span dir="auto" className={`truncate ${heading.level === 1 ? "font-semibold" : heading.level === 2 ? "font-medium" : ""}`}>
                                         {heading.text}
                                     </span>
                                 </button>
@@ -173,7 +173,7 @@ function TableOfContentsImpl({
                         })}
                     </ul>
                 )}
-            </nav>
+            </div>
         </aside>
     );
 }

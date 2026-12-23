@@ -145,7 +145,7 @@ const SearchFileGroup = memo(function SearchFileGroup({
     return (
         <div className="mb-1">
             <div className="px-4 py-1 flex items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
-                <span className="material-symbols-outlined text-[14px]">description</span>
+                <span className="material-symbols-outlined text-[14px]" aria-hidden="true">description</span>
                 <span className="truncate">{file.name}</span>
             </div>
             <ul>
@@ -185,7 +185,14 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
     const inputRef = useRef<HTMLInputElement>(null);
     const reqIdRef = useRef(0);
     const settledKeyRef = useRef("");
-    const searchKey = `${query.trim()}\u0000${caseSensitive}\u0000${wholeWord}`;
+    // Spaces around the query are part of it: they used to be dropped without a
+    // word, so replacing "* " with "- " also turned **bold** into dashes. GS-07.
+    const hasQuery = query.trim() !== "";
+    // Set by Cancel; the replace stops before the next file. GS-08.
+    const cancelRef = useRef(false);
+    /** Set at once, where the state follows only with the next drawing. */
+    const replacingRef = useRef(false);
+    const searchKey = `${query}\u0000${caseSensitive}\u0000${wholeWord}`;
 
     // Flat list of every match, in render order, for arrow-key navigation,
     // plus each file group's starting offset so file groups can memoize cleanly.
@@ -235,8 +242,8 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
     useEffect(() => {
         if (!isOpen) return;
         setConfirmPending(false);
-        const q = query.trim();
-        if (!q || !directory) {
+        const q = query;
+        if (!q.trim() || !directory) {
             settledKeyRef.current = "";
             setResults([]);
             setLoading(false);
@@ -283,7 +290,7 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
 
     const refreshResults = async () => {
         const id = ++reqIdRef.current;
-        const res = await invoke<FileResult[]>("search_files", { directory, query: query.trim(), caseSensitive, wholeWord });
+        const res = await invoke<FileResult[]>("search_files", { directory, query, caseSensitive, wholeWord });
         if (reqIdRef.current === id) {
             setResults(res);
             setActive(0);
@@ -295,11 +302,13 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
     // file goes through read_file/save_file so the atomic-write and EOL
     // handling applies. Each file's before/after is kept for "Undo replace".
     const runReplaceAll = async () => {
-        if (loading || settledKeyRef.current !== searchKey) return;
+        if (loading || replacingRef.current || settledKeyRef.current !== searchKey) return;
+        replacingRef.current = true;
         setReplacing(true);
+        cancelRef.current = false;
         let totalReplaced = 0;
         const undo: ReplaceUndoEntry[] = [];
-        const q = query.trim();
+        const q = query;
         try {
             const diskFiles: FileResult[] = [];
             for (const file of results) {
@@ -316,6 +325,7 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
             }
             if (diskFiles.length > 0) {
                 await runWithConcurrency(diskFiles, DISK_REPLACE_CONCURRENCY, async (file) => {
+                    if (cancelRef.current) return;
                     const data = await readTextFile<{ content: string }>(file.path);
                     const { text, count } = replaceLiteral(data.content, q, replacement, caseSensitive, wholeWord);
                     if (count === 0) return;
@@ -343,6 +353,7 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
             if (undo.length > 0) setUndoEntries(undo);
             onNotify?.(errMessage(err) || t("search.replaceFailed"), "error");
         } finally {
+            replacingRef.current = false;
             setReplacing(false);
             setConfirmPending(false);
         }
@@ -352,50 +363,80 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
     // exactly what the replace wrote — anything edited since is left alone
     // (and reported) rather than clobbered.
     const runUndoReplace = async () => {
-        if (!undoEntries) return;
+        if (!undoEntries || replacingRef.current) return;
+        replacingRef.current = true;
+        cancelRef.current = false;
         setReplacing(true);
         let restored = 0;
         let skipped = 0;
+        // One locked file used to end the undo there, and every retry stopped at
+        // the same one. The rest is restored, and these can be tried again. GS-09.
+        const failed: ReplaceUndoEntry[] = [];
+        let failure = "";
         try {
             for (const entry of undoEntries) {
+                // Stopped by the user: the rest can still be undone later.
+                if (cancelRef.current) {
+                    failed.push(entry);
+                    continue;
+                }
                 if (entry.inBuffer) {
                     if (getOpenBuffer?.(entry.path) === entry.after && setOpenBuffer?.(entry.path, entry.before)) restored += 1;
                     else skipped += 1;
                     continue;
                 }
-                const data = await readTextFile<{ content: string }>(entry.path);
-                if (data.content !== entry.after) {
-                    skipped += 1;
-                    continue;
+                try {
+                    const data = await readTextFile<{ content: string }>(entry.path);
+                    if (data.content !== entry.after) {
+                        skipped += 1;
+                        continue;
+                    }
+                    await saveTextFile(entry.path, entry.before);
+                    restored += 1;
+                } catch (err) {
+                    failed.push(entry);
+                    failure ||= describeFileError(err, entry.path, "save");
                 }
-                await saveTextFile(entry.path, entry.before);
-                restored += 1;
             }
-            onNotify?.(
+            setUndoEntries(failed.length > 0 ? failed : null);
+            if (failure) onNotify?.(failure, "error");
+            if (restored > 0 || skipped > 0) onNotify?.(
                 t("search.undoneIn", { count: restored }) +
                     (skipped > 0 ? t("search.undoneSkipped", { count: skipped }) : ""),
                 skipped > 0 ? "info" : "success",
             );
-            setUndoEntries(null);
             await refreshResults();
         } catch (err) {
             onNotify?.(errMessage(err) || t("search.undoFailed"), "error");
         } finally {
+            replacingRef.current = false;
             setReplacing(false);
         }
     };
 
+    // Closing while files are being rewritten let that go on unseen and threw
+    // away "Undo replace". It stops first, and the panel stays to say how far it
+    // got. GS-08.
+    const requestClose = () => {
+        if (replacing) cancelRef.current = true;
+        else onClose();
+    };
+
     const handleKeyDown = (e: React.KeyboardEvent) => {
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-        if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
+        if (e.key === "Escape") { e.preventDefault(); requestClose(); return; }
         if (e.key === "ArrowDown") { e.preventDefault(); setActive((i) => Math.min(i + 1, Math.max(0, totalMatches - 1))); }
         else if (e.key === "ArrowUp") { e.preventDefault(); setActive((i) => Math.max(i - 1, 0)); }
         else if (e.key === "Enter") {
+            // On a button, Enter presses that button. KEY-01.
+            if ((e.target as HTMLElement).closest("button")) return;
             // Enter in the replace field arms / confirms the replace instead of
             // opening a search result.
             if ((e.target as HTMLElement).dataset.replaceInput !== undefined) {
                 e.preventDefault();
-                if (replacing || loading || settledKeyRef.current !== searchKey || replacement === query.trim()) return;
+                // Holding the key down must not answer the question it just raised.
+                if (e.repeat) return;
+                if (replacing || loading || settledKeyRef.current !== searchKey || replacement === query) return;
                 if (confirmPending) void runReplaceAll();
                 else setConfirmPending(true);
                 return;
@@ -410,7 +451,7 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
     return (
         <div
             className="fixed inset-0 z-[80] flex items-start justify-center pt-[10vh] bg-black/40 animate-fade-in"
-            onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+            onMouseDown={(e) => { if (e.target === e.currentTarget) requestClose(); }}
         >
             <div
                 ref={panelRef}
@@ -422,19 +463,21 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
             >
                 {/* Search input row */}
                 <div className="flex items-center gap-2 px-4 h-12 border-b border-[var(--border)]">
-                    <span className="material-symbols-outlined text-[20px] text-[var(--text-muted)]">search</span>
+                    <span className="material-symbols-outlined text-[20px] text-[var(--text-muted)]" aria-hidden="true">search</span>
                     <input
                         ref={inputRef}
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
                         placeholder={directory ? t("search.placeholderFolder") : t("search.placeholderNoFolder")}
+                        aria-label={t("search.ariaLabel")}
                         disabled={!directory}
-                        className="flex-1 bg-transparent outline-none text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                        className="flex-1 min-w-0 bg-transparent outline-none text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                     />
                     <button
                         onClick={() => setCaseSensitive((v) => !v)}
                         aria-pressed={caseSensitive}
                         title={t("search.matchCase")}
+                        aria-label={t("search.matchCase")}
                         className={`flex items-center justify-center w-7 h-7 rounded-md text-xs font-semibold transition-colors ${caseSensitive ? "bg-[var(--accent)] text-[var(--accent-text)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}
                     >
                         Aa
@@ -448,17 +491,18 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                     >
                         ab
                     </button>
-                    <button onClick={onClose} aria-label={t("search.close")} className="flex items-center justify-center w-7 h-7 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]">
-                        <span className="material-symbols-outlined text-[18px]">close</span>
+                    <button onClick={requestClose} aria-label={t("search.close")} className="flex items-center justify-center w-7 h-7 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]">
+                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
                     </button>
                 </div>
 
                 {/* Replace row (GS-03) — offered whenever the folder search has matches. */}
-                {results.length > 0 && query.trim() && (
+                {(replacing || results.length > 0) && hasQuery && (
                     <div className="flex items-center gap-2 px-4 py-2 border-b border-[var(--border)]">
                         <input
                             value={replacement}
                             onChange={(e) => { setReplacement(e.target.value); setConfirmPending(false); }}
+                            disabled={replacing}
                             placeholder={t("search.replacePlaceholder")}
                             aria-label={t("search.replaceAria")}
                             data-replace-input=""
@@ -477,7 +521,7 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                                     {replacing ? t("search.replacing") : t("search.confirm")}
                                 </button>
                                 <button
-                                    onClick={() => setConfirmPending(false)}
+                                    onClick={() => { if (replacing) cancelRef.current = true; else setConfirmPending(false); }}
                                     className="px-2 py-1 text-xs rounded border border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] whitespace-nowrap"
                                 >
                                     {t("common.cancel")}
@@ -486,8 +530,8 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                         ) : (
                             <button
                                 onClick={() => setConfirmPending(true)}
-                                disabled={replacing || replacement === query.trim()}
-                                title={replacement === query.trim() ? t("search.replacementEquals") : undefined}
+                                disabled={replacing || replacement === query}
+                                title={replacement === query ? t("search.replacementEquals") : undefined}
                                 className="px-2 py-1 text-xs rounded border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 whitespace-nowrap"
                             >
                                 {t("search.replaceAll")}
@@ -511,6 +555,11 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                         >
                             {t("search.undoReplace")}
                         </button>
+                        {replacing && !confirmPending && (
+                            <button onClick={requestClose} className="px-2 py-1 text-xs rounded border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]">
+                                {t("common.cancel")}
+                            </button>
+                        )}
                     </div>
                 )}
 
@@ -518,15 +567,16 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                 <div className="flex-1 min-h-0 overflow-y-auto">
                     {error ? (
                         <div className="p-6 text-sm text-[var(--danger)]" role="alert">{error}</div>
-                    ) : !query.trim() ? (
-                        <div className="p-6 text-sm text-[var(--text-muted)]">{t("search.hint")}</div>
+                    ) : !hasQuery ? (
+                        // With no folder the disabled field already says what to do.
+                        directory && <div className="p-6 text-sm text-[var(--text-muted)]">{t("search.hint")}</div>
                     ) : loading && results.length === 0 ? (
-                        <div className="p-6 text-sm text-[var(--text-secondary)]">{t("search.searching")}</div>
+                        <div role="status" className="p-6 text-sm text-[var(--text-secondary)]">{t("search.searching")}</div>
                     ) : totalMatches === 0 ? (
-                        <div className="p-6 text-sm text-[var(--text-secondary)]">{t("search.noMatches")}</div>
+                        <div role="status" className="p-6 text-sm text-[var(--text-secondary)]">{t("search.noMatches")}</div>
                     ) : (
                         <div className="py-2">
-                            <div className="px-4 pb-2 text-xs text-[var(--text-muted)]">
+                            <div role="status" className="px-4 pb-2 text-xs text-[var(--text-muted)]">
                                 {t("search.matchesIn", { matches: totalMatches, files: results.length })}
                             </div>
                             {results.map((file, fileIdx) => {

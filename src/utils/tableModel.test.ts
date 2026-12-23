@@ -224,3 +224,11 @@ describe("applyTableOp", () => {
         expect(r.text.endsWith("\n\nend")).toBe(true);
     });
 });
+
+it("keeps the indent of a table inside a list item (TABLE-07)", () => {
+    const text = "- item\n\n  | a | b |\n  | - | - |\n  | 1 | 2 |\n\n- next";
+    const at = text.indexOf("1");
+    const r = applyTableOp({ text, selStart: at, selEnd: at }, { kind: "row-below" })!;
+    expect(r.text).toBe("- item\n\n  | a   | b   |\n  | --- | --- |\n  | 1   | 2   |\n  |     |     |\n\n- next");
+    expect(r.text.slice(0, r.selStart).split("\n").at(-1)).toBe("  | ");
+});

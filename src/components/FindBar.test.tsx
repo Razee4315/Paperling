@@ -54,6 +54,20 @@ describe("FindBar", () => {
         expect(c.lastSearch).toBe("of"); // never searched the intermediate "o"
     });
 
+    it("replaces nothing while the new search text is still being tried (FIND-11)", () => {
+        const c = mockController({ supportsReplace: true, supportsRegex: true, replaceAll: vi.fn(), replaceActive: vi.fn(), isTooSlow: () => new Promise(() => {}) } as Partial<FindController>);
+        render(<FindBar isOpen controller={c} revision={0} onClose={() => {}} />);
+        type("a");
+        act(() => { vi.advanceTimersByTime(100); });
+        fireEvent.click(screen.getByRole("button", { name: "Show replace" }));
+        fireEvent.click(screen.getByRole("button", { name: "Regex" }));
+        type("(a+)+$");
+        act(() => { vi.advanceTimersByTime(500); });
+        for (const name of ["Replace", "Replace All"]) fireEvent.click(screen.getByRole("button", { name }));
+        expect(c.replaceAll).not.toHaveBeenCalled();
+        expect(c.replaceActive).not.toHaveBeenCalled();
+    });
+
     it("re-searches lazily when only the document changed (FIND-09)", () => {
         const c = mockController();
         const { rerender } = render(<FindBar isOpen controller={c} revision={0} onClose={() => {}} />);
@@ -161,5 +175,29 @@ describe("findSeedFromSelection", () => {
         expect(findSeedFromSelection("a\nb")).toBeUndefined();
         expect(findSeedFromSelection("x".repeat(201))).toBeUndefined();
         expect(findSeedFromSelection(undefined)).toBeUndefined();
+    });
+});
+
+describe("slow patterns and button keys", () => {
+    afterEach(cleanup);
+    const controller = (over: Partial<FindController>): FindController => ({
+        supportsReplace: true, supportsRegex: true, isValidPattern: () => true,
+        search: vi.fn(() => ({ count: 2, activeIndex: 0 })), setActive: vi.fn(), clear: vi.fn(), ...over,
+    });
+
+    it("never runs a pattern that would freeze the window (FIND-10)", async () => {
+        const c = controller({ isTooSlow: vi.fn().mockResolvedValue(true) });
+        render(<FindBar isOpen controller={c} revision="" onClose={() => {}} />);
+        fireEvent.click(screen.getByRole("button", { name: "Regex" }));
+        fireEvent.change(screen.getByRole("textbox", { name: "Find text" }), { target: { value: "(a+)+b" } });
+        expect(await screen.findByText("Pattern too slow")).toBeInTheDocument();
+        expect(c.search).not.toHaveBeenCalled();
+    });
+
+    it("lets Enter press the button that has focus (KEY-01)", () => {
+        render(<FindBar isOpen controller={controller({})} revision="" onClose={() => {}} />);
+        const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+        screen.getByRole("button", { name: "Close find" }).dispatchEvent(enter);
+        expect(enter.defaultPrevented).toBe(false);
     });
 });

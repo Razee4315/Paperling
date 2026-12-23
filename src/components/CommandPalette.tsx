@@ -112,7 +112,7 @@ function highlightLabelTerms(label: string, terms: readonly string[]): React.Rea
         if (!buf) return;
         parts.push(
             bufMatched
-                ? <mark key={key} className="bg-transparent text-[var(--accent)] font-semibold">{buf}</mark>
+                ? <mark key={key} className="bg-transparent text-[var(--accent-ink)] font-semibold">{buf}</mark>
                 : <span key={key}>{buf}</span>
         );
         buf = "";
@@ -168,6 +168,7 @@ const PaletteRow = memo(function PaletteRow({
         <li>
             <button
                 id={`palette-option-${idx}`}
+                tabIndex={-1}
                 role="option"
                 aria-selected={active}
                 data-idx={idx}
@@ -175,7 +176,7 @@ const PaletteRow = memo(function PaletteRow({
                 onClick={() => onSelect(cmd)}
                 className={`w-full flex items-center gap-3 px-4 py-2 text-left transition-colors ${active ? "bg-[var(--bg-hover)]" : ""}`}
             >
-                <span className={`material-symbols-outlined text-[18px] shrink-0 ${active ? "text-[var(--accent)]" : "text-[var(--text-secondary)]"}`}>
+                <span className={`material-symbols-outlined text-[18px] shrink-0 ${active ? "text-[var(--accent-ink)]" : "text-[var(--text-secondary)]"}`} aria-hidden="true">
                     {cmd.icon ?? "chevron_right"}
                 </span>
                 <span className="flex-1 min-w-0 text-sm text-[var(--text-primary)] truncate">{highlightLabelTerms(cmd.label, queryTerms)}</span>
@@ -310,6 +311,10 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
     useEffect(() => {
         setActiveIdx((prev) => (prev >= flatItems.length ? 0 : prev));
     }, [flatItems.length]);
+
+    // A new query, a new best match: Enter used to run whichever row the old
+    // position happened to point at. PAL-05.
+    useEffect(() => { setActiveIdx(0); }, [query]);
 
     // Auto-scroll active row into view
     useEffect(() => {

@@ -294,9 +294,13 @@ export function applyTableOp(state: EditorState, op: TableOp): EditorResult | nu
             return null;
     }
 
-    const serialized = serializeTable(next);
+    // Keep the table where it is: without its indent a table inside a list item
+    // became a table after the list, and split it in two. TABLE-07.
+    const indent = /^[ \t]*/.exec(region.text)![0];
+    const serialized = serializeTable(next).split("\n").map((line) => indent + line).join("\n");
     const text = state.text.slice(0, region.from) + serialized + state.text.slice(region.to);
-    const caret = region.from + caretOffset(next, targetLine, targetCol);
+    const lastLine = 1 + next.rows.length;
+    const caret = region.from + caretOffset(next, targetLine, targetCol) + indent.length * (clamp(targetLine, 0, lastLine) + 1);
     return { text, selStart: caret, selEnd: caret };
 }
 

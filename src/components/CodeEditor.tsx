@@ -25,6 +25,24 @@ const loadMergeMod = (): Promise<MergeMod> =>
     mergeModCache ? Promise.resolve(mergeModCache) : import("@codemirror/merge").then((m) => (mergeModCache = m));
 const loadVimMod = (): Promise<VimMod> =>
     vimModCache ? Promise.resolve(vimModCache) : import("@replit/codemirror-vim").then((m) => (vimModCache = m));
+
+/** Vim, with the two keys the editor's own keymap took first: in Normal mode
+ *  Enter broke the line and Backspace deleted a character instead of moving.
+ *  The app's Ctrl shortcuts keep their meaning in every mode. VIM-03. */
+function vimExtension(mod: VimMod): Extension {
+    const forVim = (key: string) => (view: EditorView) => {
+        const cm = mod.getCM(view);
+        if (!cm?.state.vim || cm.state.vim.insertMode) return false;
+        mod.Vim.handleKey(cm as Parameters<typeof mod.Vim.handleKey>[0], key, "user");
+        return true;
+    };
+    return [
+        mod.vim(),
+        Prec.highest(keymap.of([{ key: "Enter", run: forVim("<CR>") }, { key: "Backspace", run: forVim("<BS>") }])),
+    ];
+}
+import { minimalDiff } from "../utils/rebaseEdit";
+import { isRegexTooSlow } from "../utils/regexProbe";
 import { getImageFromClipboard, saveImageToFile, createMarkdownImage } from "../utils/imageUtils";
 import {
     handleTab,
@@ -339,18 +357,6 @@ function toEdState(view: EditorView): EditorState {
     return { text: view.state.doc.toString(), selStart: s.from, selEnd: s.to };
 }
 
-/** Smallest single replacement turning `old` into `next`: diff the common
- *  prefix/suffix so CodeMirror only touches what actually changed. */
-function minimalDiff(old: string, next: string): { from: number; to: number; insert: string } {
-    let p = 0;
-    const maxP = Math.min(old.length, next.length);
-    while (p < maxP && old.charCodeAt(p) === next.charCodeAt(p)) p++;
-    let s = 0;
-    const maxS = Math.min(old.length - p, next.length - p);
-    while (s < maxS && old.charCodeAt(old.length - 1 - s) === next.charCodeAt(next.length - 1 - s)) s++;
-    return { from: p, to: old.length - s, insert: next.slice(p, next.length - s) };
-}
-
 /** Apply an EditorResult (full new text + selection) as a MINIMAL change
  *  (keeps undo granular and avoids full-doc churn). Selection is set atomically,
  *  so there's no one-frame caret flicker (fixes the old rAF restore). */
@@ -452,6 +458,10 @@ function CodeEditorImpl({
     // while the model generated made Replace splice the wrong text. Null when
     // no bubble is open. AI-06.
     const aiRangeRef = useRef<{ from: number; to: number; text: string } | null>(null);
+    // Where a paste that is still being prepared (an image being saved, HTML
+    // being converted) has to go, mapped through later edits the same way. A
+    // paste used to vanish without a word when the caret moved first. PASTE-05.
+    const pendingPastesRef = useRef(new Set<{ from: number; to: number; docKey: string | null }>());
 
     // The last value WE emitted via onChange — lets the external-content sync
     // effect below skip the O(n) doc.toString() comparison on the common case
@@ -668,6 +678,20 @@ function CodeEditorImpl({
         buildEditingKeymapRef.current = buildEditingKeymap;
 
         const updateListener = EditorView.updateListener.of((update: ViewUpdate) => {
+            if (update.docChanged) {
+                for (const paste of pendingPastesRef.current) {
+                    // Typing in another tab says nothing about this one's text.
+                    if (paste.docKey !== shownKeyRef.current) continue;
+                    const from = update.changes.mapPos(paste.from, 1);
+                    const to = update.changes.mapPos(paste.to, -1);
+                    // Typed over the text the paste was to replace: it is gone, and the
+                    // new words stay. The paste goes after them.
+                    let typedOver = false;
+                    update.changes.iterChanges((a, b) => { typedOver ||= paste.to > paste.from && a <= paste.from && b >= paste.to; });
+                    if (typedOver) paste.from = paste.to = update.changes.mapPos(paste.to, 1);
+                    else { paste.from = from; paste.to = Math.max(from, to); }
+                }
+            }
             if (reviewingRef.current) {
                 // During an AI review the editor shows the full PROPOSED text, but
                 // the preview should show "original + the changes accepted so far".
@@ -855,7 +879,7 @@ function CodeEditorImpl({
                     foldComp.of(foldUI(live.folding)),
                     spellComp.of(EditorView.contentAttributes.of(spellAttrs(live.spellCheck))),
                     livePreviewComp.of(livePreviewExtension(live.livePreview)),
-                    vimComp.of(live.vimMode && vimModCache ? vimModCache.vim() : []),
+                    vimComp.of(live.vimMode && vimModCache ? vimExtension(vimModCache) : []),
                     dirComp.of(textDirectionExtension(live.textDirection)),
                     mergeComp.of([]),
                     keymapComp.of(buildEditingKeymap()),
@@ -1068,6 +1092,25 @@ function CodeEditorImpl({
         updateTableUI({ x: coords.left, y: coords.top, align });
     }
 
+    /** Claims the selection for a paste whose text comes later. */
+    function beginPaste(view: EditorView) {
+        const { from, to } = view.state.selection.main;
+        const range = { from, to, docKey: shownKeyRef.current };
+        pendingPastesRef.current.add(range);
+        return {
+            insert(text: string) {
+                const now = view.state.selection.main;
+                // The caret follows the paste only if it is still waiting there.
+                const waiting = now.from === range.from && now.to === range.to;
+                view.dispatch({
+                    changes: { from: range.from, to: range.to, insert: text },
+                    ...(waiting ? { selection: { anchor: range.from + text.length } } : {}),
+                });
+            },
+            end: () => { pendingPastesRef.current.delete(range); },
+        };
+    }
+
     function handlePaste(event: ClipboardEvent, view: EditorView): boolean {
         const forcePlain = forcePlainTextRef.current;
         forcePlainTextRef.current = false;
@@ -1078,21 +1121,18 @@ function CodeEditorImpl({
             if (!filePathRef.current) { onErrorRef.current?.(tr("editor.saveBeforeImage")); return true; }
             const targetPath = filePathRef.current;
             const originDocKey = docKeyRef.current;
-            const sel = view.state.selection.main;
-            const from = sel.from;
-            const to = sel.to;
+            const paste = beginPaste(view);
             (async () => {
                 try {
                     const imagePath = await saveImageToFile(imageFile, targetPath);
                     if (viewRef.current !== view || docKeyRef.current !== originDocKey) return;
-                    const now = view.state.selection.main;
-                    if (now.from !== from || now.to !== to) return;
-                    const md = createMarkdownImage(imagePath, `image-${Date.now()}`);
-                    view.dispatch({ changes: { from, to, insert: md }, selection: { anchor: from + md.length } });
+                    paste.insert(createMarkdownImage(imagePath, `image-${Date.now()}`));
                     onImagePasteRef.current?.();
                 } catch (error) {
                     const msg = typeof error === "string" ? error : (error as { message?: string })?.message;
                     onErrorRef.current?.(msg || tr("editor.imageSaveFailed"));
+                } finally {
+                    paste.end();
                 }
             })();
             return true;
@@ -1142,16 +1182,12 @@ function CodeEditorImpl({
         if (!skipSmart && html && /<\w+/.test(html)) {
             event.preventDefault();
             const originDocKey = docKeyRef.current;
-            const sel = view.state.selection.main;
-            const from = sel.from;
-            const to = sel.to;
+            const paste = beginPaste(view);
             (async () => {
                 let insert = text;
                 try { const md = (await htmlToMarkdown(html)).trim(); if (md) insert = md; } catch {/* fall back to plain text */ }
-                if (viewRef.current !== view || docKeyRef.current !== originDocKey) return;
-                const now = view.state.selection.main;
-                if (now.from !== from || now.to !== to) return;
-                view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length } });
+                if (viewRef.current === view && docKeyRef.current === originDocKey) paste.insert(insert);
+                paste.end();
             })();
             return true;
         }
@@ -1165,7 +1201,11 @@ function CodeEditorImpl({
     // to position 0, which yanked the editor (and, through split-mode scroll
     // sync, the preview) to the top every time a checkbox was clicked in the
     // preview (#111).
-    useEffect(() => {
+    // useLayoutEffect: run in the same task as the commit. As a passive effect it
+    // could run after the next keystroke (Android delivers typing outside React's
+    // urgent lane), take the older text for an outside change and delete the
+    // letter just typed. TYPE-01.
+    useLayoutEffect(() => {
         if (content === lastEmittedRef.current) return;
         // A document swap is being committed in this same render: the swap
         // effect below owns it. Diffing the new file into the OLD state here
@@ -1262,7 +1302,7 @@ function CodeEditorImpl({
                     if (prev.spellCheck !== live.spellCheck) effects.push(spellCompRef.current.reconfigure(EditorView.contentAttributes.of(spellAttrs(live.spellCheck))));
                     if (prev.autoCloseBrackets !== live.autoCloseBrackets) effects.push(closeBracketsCompRef.current.reconfigure(closeBracketsExt(live.autoCloseBrackets)));
                     if (prev.livePreview !== live.livePreview) effects.push(livePreviewCompRef.current.reconfigure(livePreviewExtension(live.livePreview)));
-                    if (prev.vimMode !== wantVim) effects.push(vimCompRef.current.reconfigure(wantVim && vimModCache ? vimModCache.vim() : []));
+                    if (prev.vimMode !== wantVim) effects.push(vimCompRef.current.reconfigure(wantVim && vimModCache ? vimExtension(vimModCache) : []));
                     if (prev.textDirection !== live.textDirection) effects.push(dirCompRef.current.reconfigure(textDirectionExtension(live.textDirection)));
                     if (prev.keymapVersion !== curKeymapVersion) effects.push(keymapCompRef.current.reconfigure(buildEditingKeymapRef.current()));
                 }
@@ -1286,7 +1326,7 @@ function CodeEditorImpl({
                         if (viewRef.current === view && liveSettingsRef.current.vimMode) {
                             appliedCompsRef.current.vimMode = true;
                             settingsVersionRef.current += 1;
-                            view.dispatch({ effects: vimCompRef.current.reconfigure(m.vim()) });
+                            view.dispatch({ effects: vimCompRef.current.reconfigure(vimExtension(m)) });
                         }
                     });
                 }
@@ -1295,6 +1335,7 @@ function CodeEditorImpl({
                 const line = view.state.doc.lineAt(sel.head);
                 onCursorChangeRef.current?.(line.number, sel.head - line.from + 1);
                 onSelectionChangeRef.current?.(sel.from, sel.to);
+                updateTableUI(null); // it belongs to the note that just left
             } else {
                 // Single atomic state swap: starts with clean undo history and
                 // current live settings, without 3 dispatches or spurious onChange.
@@ -1316,7 +1357,7 @@ function CodeEditorImpl({
                         if (viewRef.current === view && liveSettingsRef.current.vimMode) {
                             appliedCompsRef.current.vimMode = true;
                             settingsVersionRef.current += 1;
-                            view.dispatch({ effects: vimCompRef.current.reconfigure(m.vim()) });
+                            view.dispatch({ effects: vimCompRef.current.reconfigure(vimExtension(m)) });
                         }
                     });
                 }
@@ -1354,6 +1395,7 @@ function CodeEditorImpl({
             const view = viewRef.current;
             const id = (event as CustomEvent<{ id: TextCommandId | FoldCommandId }>).detail?.id;
             if (!view || !id) return;
+            event.preventDefault();
             if (id === "foldAll") { foldAll(view); view.focus(); return; }
             if (id === "unfoldAll") { unfoldAll(view); view.focus(); return; }
             if (reviewingRef.current) return;
@@ -1397,7 +1439,7 @@ function CodeEditorImpl({
         if (vimModCache) {
             appliedCompsRef.current.vimMode = true;
             settingsVersionRef.current += 1;
-            view.dispatch({ effects: vimCompRef.current.reconfigure(vimModCache.vim()) });
+            view.dispatch({ effects: vimCompRef.current.reconfigure(vimExtension(vimModCache)) });
             return;
         }
         let cancelled = false;
@@ -1405,7 +1447,7 @@ function CodeEditorImpl({
             if (cancelled || viewRef.current !== view) return;
             appliedCompsRef.current.vimMode = true;
             settingsVersionRef.current += 1;
-            view.dispatch({ effects: vimCompRef.current.reconfigure(mod.vim()) });
+            view.dispatch({ effects: vimCompRef.current.reconfigure(vimExtension(mod)) });
         });
         return () => { cancelled = true; };
     }, [vimMode]);
@@ -1460,8 +1502,19 @@ function CodeEditorImpl({
         } else if (reviewingRef.current) {
             reviewingRef.current = false;
             lastReviewRef.current = null;
+            reviewHadChunksRef.current = false;
             setReviewActive(false);
-            view.dispatch({ effects: mergeCompRef.current.reconfigure([]) });
+            clearRemovedHighlight();
+            // Dropped without an answer (a new message, another chat). Only the
+            // marks used to go: the proposed text stayed in the editor, and the
+            // next keystroke made it the document. Put back what the app holds,
+            // the original plus the changes accepted so far. AI-16.
+            const kept = contentPropRef.current;
+            view.dispatch({
+                changes: minimalDiff(view.state.doc.toString(), kept),
+                effects: mergeCompRef.current.reconfigure([]),
+            });
+            lastEmittedRef.current = kept;
         }
     }, [reviewDoc]);
 
@@ -1616,16 +1669,20 @@ function CodeEditorImpl({
     // outside→editor idiom as paperling:goto-line above. The matching
     // paperling:close-find is the Android back handler's way in (see App.tsx).
     useEffect(() => {
-        const openFind = () => requestFindRef.current("find");
-        const openReplace = () => requestFindRef.current("replace");
+        const openFind = (e: Event) => { e.preventDefault(); requestFindRef.current("find"); };
+        const openReplace = (e: Event) => { e.preventDefault(); requestFindRef.current("replace"); };
         const closeFind = () => setFindOpen(false);
         window.addEventListener("paperling:open-find", openFind);
         window.addEventListener("paperling:open-replace", openReplace);
         window.addEventListener("paperling:close-find", closeFind);
+        // After the swap to the next tab, which parks the closed one's state.
+        const forget = (e: Event) => { setTimeout(() => stateCacheRef.current.delete((e as CustomEvent<{ id: string }>).detail.id)); };
+        window.addEventListener("paperling:tab-closed", forget);
         return () => {
             window.removeEventListener("paperling:open-find", openFind);
             window.removeEventListener("paperling:open-replace", openReplace);
             window.removeEventListener("paperling:close-find", closeFind);
+            window.removeEventListener("paperling:tab-closed", forget);
         };
     }, []);
 
@@ -1782,7 +1839,11 @@ function CodeEditorImpl({
     // setActive() gets only an index, so the query that produced the matches is
     // stashed here for the removed-side highlighter to reuse.
     const findQueryRef = useRef({ query: "", caseSensitive: false, regex: false });
-        const editorFindController = useMemo<FindController>(() => {
+    // The text the matches were found in. Their offsets mean nothing in any other:
+    // an AI review swaps the text without the find bar hearing of it, and Replace
+    // then wrote into the middle of unrelated words. FIND-11.
+    const findDocRef = useRef<unknown>(null);
+    const editorFindController = useMemo<FindController>(() => {
         // During an AI review the document holds only the proposed text; the
         // removed original lines are merge widgets, absent from the document.
         // Feed them to the search as extra regions so a match the user can
@@ -1810,6 +1871,7 @@ function CodeEditorImpl({
             const { regions, original } = removedRegions(v);
             const matches = collectUnifiedMatches(v.state.doc.toString(), original, regions, query, opts);
             findMatchesRef.current = matches;
+            findDocRef.current = v.state.doc;
             findQueryRef.current = { query, caseSensitive: opts.caseSensitive, regex: opts.regex };
             clearRemovedHighlight();
 
@@ -1832,6 +1894,11 @@ function CodeEditorImpl({
             supportsReplace: true,
             supportsRegex: true,
             isValidPattern: (query, opts) => isValidPattern(query, opts.regex),
+            isTooSlow: (query, opts) => {
+                const v = viewRef.current;
+                if (!v || !opts.regex) return Promise.resolve(false);
+                return isRegexTooSlow([v.state.doc.toString(), removedRegions(v).original], query, opts.caseSensitive);
+            },
             search: doSearch,
             setActive: (index, reveal = true) => {
                 const v = viewRef.current;
@@ -1879,6 +1946,8 @@ function CodeEditorImpl({
             },
             replaceActive: (index, replacement, query, opts) => {
                 const v = viewRef.current;
+                // Show the matches as they are now; the next press replaces.
+                if (v && findDocRef.current !== v.state.doc) return doSearch(query, opts);
                 const m = findMatchesRef.current[index];
                 if (!v || !m || m.side !== "doc") return;
                 const res = replaceOne(v.state.doc.toString(), m.from, query, replacement, opts.caseSensitive, opts.regex);
@@ -1889,6 +1958,7 @@ function CodeEditorImpl({
             replaceAll: (replacement, query, opts) => {
                 const v = viewRef.current;
                 if (!v) return;
+                if (findDocRef.current !== v.state.doc) doSearch(query, opts);
                 const starts = replaceableOffsets(findMatchesRef.current);
                 const res = replaceAllMatches(v.state.doc.toString(), starts, query, replacement, opts.caseSensitive, opts.regex);
                 if (!res) return;

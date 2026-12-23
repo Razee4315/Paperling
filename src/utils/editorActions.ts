@@ -161,7 +161,9 @@ export function handleTab(state: EditorState, shift: boolean, opts?: EditorKeyOp
     const hasNewline = text.slice(selStart, selEnd).includes("\n");
     if (selStart !== selEnd && hasNewline) {
         const blockStart = lineStartIndex(text, selStart);
-        const blockEnd = lineEndIndex(text, selEnd);
+        // Whole lines selected with Shift+Down end at the start of the next line,
+        // which is not part of the selection. LIST-08.
+        const blockEnd = lineEndIndex(text, text[selEnd - 1] === "\n" ? selEnd - 1 : selEnd);
         const block = text.slice(blockStart, blockEnd);
         const lines = block.split("\n");
 
@@ -368,7 +370,9 @@ export function handleEnter(state: EditorState, opts?: EditorKeyOpts): EditorRes
     }
 
     // List continuation
-    const lm = currentLine.match(LIST_PATTERN);
+    // `* * *` and `- - -` are rules, not items.
+    const isRule = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(text.slice(ls, fullLineEnd));
+    const lm = isRule ? null : currentLine.match(LIST_PATTERN);
     if (lm) {
         const indent = lm[1];
         const marker = lm[2];
