@@ -81,29 +81,3 @@ export async function saveImageToFile(
 export function createMarkdownImage(imagePath: string, altText: string = 'image'): string {
     return `![${altText}](${imagePath})`;
 }
-
-/**
- * Insert text at cursor position in a string
- * Returns the new string and the new cursor position
- */
-export function insertAtCursor(
-    text: string,
-    cursorPosition: number,
-    insertText: string
-): { newText: string; newCursorPosition: number } {
-    const before = text.slice(0, cursorPosition);
-    const after = text.slice(cursorPosition);
-    
-    // Add newlines around the image for better formatting
-    const needsNewlineBefore = before.length > 0 && !before.endsWith('\n');
-    const needsNewlineAfter = after.length > 0 && !after.startsWith('\n');
-    
-    const prefix = needsNewlineBefore ? '\n\n' : '';
-    const suffix = needsNewlineAfter ? '\n\n' : '';
-    
-    const fullInsert = prefix + insertText + suffix;
-    const newText = before + fullInsert + after;
-    const newCursorPosition = cursorPosition + fullInsert.length;
-    
-    return { newText, newCursorPosition };
-}

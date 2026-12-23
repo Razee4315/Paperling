@@ -240,15 +240,13 @@ export function updateFrontmatterKey(source: string, key: string, value: Frontma
         if (trimmed && !trimmed.startsWith("#") && !/^\s+/.test(line)) {
             const colonIdx = trimmed.indexOf(":");
             if (colonIdx !== -1 && trimmed.slice(0, colonIdx).trim() === key) {
+                // The value goes on for as long as lines are indented or list
+                // items. Blank and comment lines count only when more of it
+                // follows: the ones after it used to be deleted. FM-06.
                 let end = i + 1;
-                while (end < lines.length) {
-                    const next = lines[end];
-                    const ntrim = next.trim();
-                    if (!ntrim || ntrim.startsWith("#") || /^\s+/.test(next) || /^\s*-\s*/.test(next)) {
-                        end++;
-                    } else {
-                        break;
-                    }
+                for (let j = end; j < lines.length; j++) {
+                    if (/^\s+\S/.test(lines[j]) || /^-(\s|$)/.test(lines[j])) end = j + 1;
+                    else if (lines[j].trim() && !lines[j].startsWith("#")) break;
                 }
                 const replacementLine = `${key}: ${formatValue(value)}`;
                 const updatedLines = [...lines.slice(0, i), replacementLine, ...lines.slice(end)];

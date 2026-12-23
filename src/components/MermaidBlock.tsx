@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, mem
 import { createPortal } from "react-dom";
 import { useTheme } from "../context/ThemeContext";
 import { copyDiagramAsPng, saveDiagramSvg } from "../utils/diagramExport";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { attachFocusTrap } from "../utils/focusTrap";
 import { sanitizeDiagramSvg, stripRemoteDiagramImages } from "../utils/diagramSanitize";
 import { getRemoteImages } from "../utils/persistence";
 import { useI18n } from "../i18n";
@@ -339,8 +341,21 @@ const MermaidView = memo(function MermaidView({
         viewportRef.current?.releasePointerCapture(e.pointerId);
     };
 
+    // Drawing the picture again takes a moment on a large diagram: one at a time.
+    const [exporting, setExporting] = useState(false);
+    const exportDiagram = async (use: (picture: string) => Promise<void>) => {
+        if (exporting) return;
+        setExporting(true);
+        try {
+            await use(getExportSvg ? await getExportSvg().catch(() => svg) : svg);
+        } finally {
+            setExporting(false);
+        }
+    };
+
     const toolbar = (
         <div
+            aria-busy={exporting}
             className="absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)]/95 shadow-lg p-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
             role="toolbar"
             aria-label={t("mermaid.toolbarAria")}
@@ -351,7 +366,7 @@ const MermaidView = memo(function MermaidView({
                 className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 onClick={() => setZoom((z) => clampZoom(z / 1.25))}
             >
-                <span className="material-symbols-outlined text-[18px]">remove</span>
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">remove</span>
             </button>
             <button
                 type="button"
@@ -368,7 +383,7 @@ const MermaidView = memo(function MermaidView({
                 className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 onClick={() => setZoom((z) => clampZoom(z * 1.25))}
             >
-                <span className="material-symbols-outlined text-[18px]">add</span>
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
             </button>
             <span className="w-px h-4 bg-[var(--border)] mx-0.5" aria-hidden="true" />
             <button
@@ -376,18 +391,20 @@ const MermaidView = memo(function MermaidView({
                 aria-label={t("mermaid.copyPngAria")}
                 title={t("mermaid.copyPngTitle")}
                 className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                onClick={async () => void copyDiagramAsPng(getExportSvg ? await getExportSvg().catch(() => svg) : svg)}
+                disabled={exporting}
+                onClick={() => exportDiagram(copyDiagramAsPng)}
             >
-                <span className="material-symbols-outlined text-[16px]">content_copy</span>
+                <span className={`material-symbols-outlined text-[16px] ${exporting ? "animate-spin" : ""}`} aria-hidden="true">{exporting ? "progress_activity" : "content_copy"}</span>
             </button>
             <button
                 type="button"
                 aria-label={t("mermaid.saveSvgAria")}
                 title={t("mermaid.saveSvgTitle")}
                 className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                onClick={async () => void saveDiagramSvg(getExportSvg ? await getExportSvg().catch(() => svg) : svg, "diagram")}
+                disabled={exporting}
+                onClick={() => exportDiagram((picture) => saveDiagramSvg(picture, "diagram"))}
             >
-                <span className="material-symbols-outlined text-[16px]">download</span>
+                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">download</span>
             </button>
             {/* Fullscreen lives INSIDE the toolbar. It used to be a separate
                 absolutely-positioned button at the same top-right spot, laid
@@ -404,7 +421,7 @@ const MermaidView = memo(function MermaidView({
                         onFullscreen();
                     }}
                 >
-                    <span className="material-symbols-outlined text-[16px]">open_in_full</span>
+                    <span className="material-symbols-outlined text-[16px]" aria-hidden="true">open_in_full</span>
                 </button>
             )}
         </div>
@@ -444,12 +461,27 @@ const MermaidView = memo(function MermaidView({
                 <div
                     className="mermaid-rendered flex justify-center"
                     data-mermaid-source={source}
+                    onClick={openDiagramLink}
                     dangerouslySetInnerHTML={{ __html: svg }}
                 />
             </div>
         </div>
     );
 });
+
+/**
+ * A `click A "https://..."` link in a diagram is a plain <a> in its SVG, and
+ * following it replaced the whole app with that page: no title bar, no way back,
+ * and free to look like Paperling. It opens in the browser, like every other
+ * link. lib.rs refuses such a navigation as well. SEC-06.
+ */
+function openDiagramLink(e: React.MouseEvent) {
+    const link = (e.target as Element).closest("a");
+    if (!link) return;
+    e.preventDefault();
+    const href = link.getAttribute("href") ?? link.getAttribute("xlink:href") ?? "";
+    if (/^(https?:\/\/|mailto:)/i.test(href)) openUrl(href).catch(() => {/* no browser to open it in */});
+}
 
 function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps) {
     const { t } = useI18n();
@@ -463,6 +495,7 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
     const [remoteAllowed, setRemoteAllowed] = useState(getRemoteImages);
     useEffect(() => subscribeMermaidRemoteToggle(() => setRemoteAllowed(getRemoteImages())), []);
 
+    const fsDialogRef = useRef<HTMLDivElement>(null);
     const fsCloseRef = useRef<HTMLButtonElement>(null);
     // Focus returns here (the diagram's wrapper) when fullscreen closes.
     const fsTriggerRef = useRef<HTMLDivElement>(null);
@@ -541,6 +574,7 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
     // back to the trigger on close.
     useEffect(() => {
         if (!fullscreen) return;
+        const detachTrap = attachFocusTrap(fsDialogRef.current);
         fsCloseRef.current?.focus();
         const onKey = (e: KeyboardEvent) => {
             if (e.key === "Escape") {
@@ -552,6 +586,7 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
         document.addEventListener("keydown", onKey, true);
         return () => {
             document.removeEventListener("keydown", onKey, true);
+            detachTrap();
             fsTriggerRef.current?.querySelector<HTMLElement>("[data-diagram-fullscreen]")?.focus();
         };
     }, [fullscreen]);
@@ -570,6 +605,7 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
         return (
             <div
                 ref={placeholderRef}
+                data-pending=""
                 data-source-line={sourceLine != null ? String(sourceLine) : undefined}
                 data-source-end-line={sourceEndLine != null ? String(sourceEndLine) : undefined}
                 className="my-4 p-4 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-secondary)] animate-pulse text-xs text-[var(--text-muted)] text-center"
@@ -592,6 +628,7 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
             {fullscreen &&
                 createPortal(
                     <div
+                        ref={fsDialogRef}
                         role="dialog"
                         aria-modal="true"
                         aria-label={t("mermaid.fullscreenDialogAria")}
@@ -609,7 +646,7 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
                                     className="w-8 h-8 flex items-center justify-center rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                                     onClick={() => setFullscreen(false)}
                                 >
-                                    <span className="material-symbols-outlined text-[18px]">close</span>
+                                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
                                 </button>
                             </div>
                             <div className="w-full h-full p-2">

@@ -32,7 +32,9 @@ import remarkNoteSyntax, { stripNoteComments } from "../utils/remarkNoteSyntax";
 import { splitMarkdownBlocks, type MarkdownBlock as MarkdownChunk } from "../utils/markdownBlocks";
 import { joinTableTrees, splitLargeTable } from "../utils/largeTables";
 import { FIRST_STEP_CHARS, FIRST_WINDOW, RENDER_ALL_EVENT, WHOLE_NOTE, nextStepChars, visibleBlockCount, widerWindow, type RenderWindow } from "../utils/progressiveBlocks";
-import { setTaskAtLine } from "../utils/taskToggle";
+import { createFenceTracker } from "../utils/codeFence";
+import { rebaseEdit } from "../utils/rebaseEdit";
+import { setShownTask } from "../utils/taskToggle";
 import { isUnsafeRelativePath } from "../utils/documentPaths";
 import { slugify } from "../utils/outline";
 import { isTocMarker, tocMarkdown } from "../utils/tableOfContents";
@@ -199,7 +201,9 @@ const SANITIZE_SCHEMA = {
     // `mark` is not in GitHub's default allowlist; the ==highlight== syntax
     // (remark-flexible-markers) emits it, so it must survive sanitize. `sup`,
     // `sub`, `dl`, `dt` and `dd` are already in defaultSchema.tagNames. SYNTAX-01.
-    tagNames: [...(defaultSchema.tagNames ?? []), "mark"],
+    // `picture` and `source` go: a `srcset` there picks its own image, past the
+    // "Load remote images" setting. The <img> inside still shows. IMG-07.
+    tagNames: [...(defaultSchema.tagNames ?? []).filter((tag) => tag !== "picture" && tag !== "source"), "mark"],
     attributes: {
         ...defaultSchema.attributes,
         // Extended note syntax (remarkNoteSyntax, SYNTAX-02): callout boxes carry
@@ -361,7 +365,10 @@ interface MarkdownPreviewProps {
     /** Reading order (issue #216): "auto" gives each block the direction of
      *  its first strong character; "rtl"/"ltr" force the whole document. */
     textDirection?: TextDirection;
-    onContentChange?: (newContent: string) => void;
+    /** False when the change was refused (an AI review is open). */
+    onContentChange?: (newContent: string) => boolean | void;
+    /** The text as it is right now. `content` trails it in Split view. TASK-03. */
+    getLiveContent?: () => string;
     onScrollFraction?: (fraction: number) => void;
     registerScroller?: (scroller: Scroller | null) => void;
     onWikilinkClick?: (target: string) => void;
@@ -377,6 +384,10 @@ interface MarkdownPreviewProps {
      *  line (null when cleared), so Ctrl+E can put the caret on it. MODE-03. */
     onReaderSelection?: (sel: { line: number; text: string } | null) => void;
 }
+
+/** Jumps instead of gliding for someone who asked Windows for less motion. */
+const scrollMotion = (): ScrollBehavior =>
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
 
 /* ---------- Wikilink pre-processing (NAV-08) ---------- */
 
@@ -397,7 +408,8 @@ function parseEmbedSize(raw: string): { width: number; height?: number } | null 
 
 const rewriteWikilinks = (text: string): string =>
     text.replace(WIKILINK_RE, (_m, bang: string, target: string, alias?: string) => {
-        const t = target.trim();
+        // `[[Note\|alias]]` is how a table writes it; the backslash is the table's.
+        const t = (alias != null ? target.replace(/\\$/, "") : target).trim();
         if (bang === "!") {
             let sizeHash = "";
             let a = wikilinkLabel(t);
@@ -424,15 +436,10 @@ export function rewriteWikilinksOutsideCode(body: string): string {
     // PERF-B5: fast-exit when the document contains no wikilinks at all.
     if (!body.includes("[[")) return body;
     const out: string[] = [];
-    let inFence = false;
+    const fenced = createFenceTracker();
     let inBlockMath = false;
     for (const line of body.split("\n")) {
-        if (/^\s*(```|~~~)/.test(line)) {
-            inFence = !inFence;
-            out.push(line);
-            continue;
-        }
-        if (inFence) {
+        if (!inBlockMath && fenced(line)) {
             out.push(line);
             continue;
         }
@@ -681,7 +688,8 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
             setImageSrc("");
             setError(false);
         }
-        if (!src || blocked) return;
+        if (!src) { setError(true); return; } // `![]()`: nothing will ever arrive
+        if (blocked) return;
 
         // `![[image.png]]` embeds arrive pre-rewritten to wikilink: scheme —
         // resolve them as plain paths next to the document, like a text
@@ -775,7 +783,7 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
 
     if (!imageSrc) {
         return (
-            <span ref={placeholderRef} className="block my-4 p-4 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-secondary)] animate-pulse">
+            <span ref={placeholderRef} data-pending="" className="block my-4 p-4 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-secondary)] animate-pulse">
                 <span className="block h-32 bg-[var(--bg-tertiary)] rounded"></span>
             </span>
         );
@@ -784,7 +792,7 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
     return (
         <img
             src={imageSrc}
-            alt={alt || 'image'}
+            alt={alt}
             {...props}
             style={{
                 ...(props.style ?? {}),
@@ -967,8 +975,9 @@ function FrontmatterCard({
                     <button
                         type="button"
                         onClick={() => updateKey(k, !v)}
-                        className={`relative inline-block w-9 h-5 rounded-full transition-colors ${v ? "bg-[var(--accent)]" : "bg-[var(--border)]"}`}
-                        aria-pressed={v}
+                        className={`frontmatter-switch relative inline-block w-9 h-5 rounded-full transition-colors ${v ? "bg-[var(--accent)]" : "bg-[var(--border)]"}`}
+                        role="switch"
+                        aria-checked={v}
                         aria-label={k}
                     >
                         <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${v ? "translate-x-4" : ""}`} />
@@ -1071,7 +1080,7 @@ function InteractiveTaskCheckbox({ initialChecked }: { initialChecked: boolean }
                 // Never show a tick the note did not get. TASK-02.
                 if (actionsRef?.current.handleTaskToggle(line + offset, next)) setChecked(next);
             }}
-            className="mr-2 cursor-pointer accent-[var(--accent)]"
+            className="me-2 cursor-pointer accent-[var(--accent)]"
         />
     );
 }
@@ -1092,7 +1101,7 @@ function HeadingWithAnchor(
         // The DOM id, not the prop: dedupeHeadingIds may have suffixed it.
         const el = e.currentTarget.closest<HTMLElement>("h1, h2, h3, h4, h5, h6");
         const domId = el?.id || id;
-        el?.scrollIntoView({ behavior: "smooth", block: "start" });
+        el?.scrollIntoView({ behavior: scrollMotion(), block: "start" });
         // Also copy a link to this section. Scrolling a heading to itself is a
         // ~0px move when it's already at the top of the viewport, so without this
         // the click looks like it "does nothing"; the clipboard copy + icon swap
@@ -1113,12 +1122,12 @@ function HeadingWithAnchor(
                 onClick={handleClick}
                 aria-label={t("preview.copyHeadingAria", { title: text })}
                 title={copied ? t("preview.headingCopied") : t("preview.copyHeadingTitle")}
-                className={`text-[var(--text-muted)] hover:text-[var(--accent)] transition-opacity ${
+                className={`text-[var(--text-muted)] hover:text-[var(--accent-ink)] transition-opacity ${
                     IS_MOBILE ? "opacity-100" : "opacity-0 group-hover/heading:opacity-60 hover:!opacity-100"
                 }`}
                 tabIndex={-1}
             >
-                <span className="material-symbols-outlined" style={{ fontSize: "0.7em", verticalAlign: "middle" }}>{copied ? "check" : "link"}</span>
+                <span className="material-symbols-outlined" style={{ fontSize: "0.7em", verticalAlign: "middle" }} aria-hidden="true">{copied ? "check" : "link"}</span>
             </button>
         </>
     );
@@ -1169,7 +1178,7 @@ const TableRenderer = ({ node: _node, ...props }: React.HTMLAttributes<HTMLTable
 // across all documents, edits, and directory changes.
 function ImgRenderer({ src, alt, node: _node, ...props }: React.ImgHTMLAttributes<HTMLImageElement> & { node?: unknown }) {
     const baseDir = useContext(BaseDirContext);
-    return <LocalImage src={src || ""} alt={alt || "image"} baseDir={baseDir} {...props} />;
+    return <LocalImage src={src || ""} alt={alt ?? ""} baseDir={baseDir} {...props} />;
 }
 
 function AnchorRenderer({ href, children, node: _node, ...rest }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) {
@@ -1239,7 +1248,7 @@ function AnchorRenderer({ href, children, node: _node, ...rest }: React.AnchorHT
                         }
                     }
                     if (el) window.dispatchEvent(new CustomEvent("paperling:record-nav"));
-                    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+                    el?.scrollIntoView({ behavior: scrollMotion(), block: "start" });
                 }}
             >
                 {children}
@@ -1563,6 +1572,7 @@ function MarkdownPreviewImpl({
     markdownBodyRef,
     textDirection = "auto",
     onContentChange,
+    getLiveContent,
     onScrollFraction,
     registerScroller,
     onWikilinkClick,
@@ -1616,6 +1626,7 @@ function MarkdownPreviewImpl({
     contentRef.current = liveContent ?? content;
 
     const renderedContentRef = useRef(content);
+    const renderedRef = useRef({ content, fmOffset: 0 });
     const reader = useReaderEditor({
         enabled: readerEditing,
         docKey, content: liveContent ?? content, contentRef, renderedContentRef, mainRef,
@@ -1696,11 +1707,10 @@ function MarkdownPreviewImpl({
         if (!onContentChange || readerFrozenRef.current) return false;
         // node positions are body-relative (frontmatter is stripped before
         // react-markdown sees the text) and 1-based.
-        const next = setTaskAtLine(contentRef.current, bodyLine + fmOffsetRef.current, checked);
-        if (next === null) return false;
-        onContentChange(next);
-        return true;
-    }, [onContentChange]);
+        const { content: shown, fmOffset } = renderedRef.current;
+        const next = setShownTask(shown, getLiveContent?.() ?? contentRef.current, bodyLine + fmOffset, checked);
+        return next !== null && onContentChange(next) !== false;
+    }, [getLiveContent, onContentChange]);
 
     // Ref-backed action bag for module-scope MARKDOWN_COMPONENTS (PERF-A2).
     const actionsRef = useRef<PreviewActions>({
@@ -1787,7 +1797,7 @@ function MarkdownPreviewImpl({
     // inside a transition. A burst of edits (already coalesced by App's debounce)
     // never blocks the commit that paints the latest keystroke, and React can
     // interrupt + restart this reconcile if newer input arrives. PREVIEW-01.
-    const [rendered, setRendered] = useState({ body: renderBody, content });
+    const [rendered, setRendered] = useState({ body: renderBody, content, fmOffset });
     // A tab switch renders the new note in THIS render (not in a background
     // transition), so the previous note never lingers on screen. SWITCH-01.
     const [renderedKey, setRenderedKey] = useState(docKey);
@@ -1796,19 +1806,20 @@ function MarkdownPreviewImpl({
         // offset now (a programmatic scroll may not have fired an event yet).
         if (mainRef.current) lastScrollTopRef.current = mainRef.current.scrollTop;
         setRenderedKey(docKey);
-        setRendered({ body: renderBody, content });
+        setRendered({ body: renderBody, content, fmOffset });
         // Render down to where this note was last read, not further. PERF-D1.
         awaitedJumpRef.current = null;
         setRenderWindow({ ...FIRST_WINDOW, line: (docKey && scrollByKeyRef.current.get(docKey)?.line) || 0 });
     }
     const renderedBody = rendered.body;
     renderedContentRef.current = rendered.content;
+    renderedRef.current = rendered;
     const [shownReaderRevision, setShownReaderRevision] = useState(readerRevision);
     if (!reader.frozen && shownReaderRevision !== readerRevision) {
         // Finishing/undoing replaces a DOM editing session in one commit. A
         // deferred rebuild would briefly show the old source or an empty note.
         setShownReaderRevision(readerRevision);
-        setRendered({ body: renderBody, content });
+        setRendered({ body: renderBody, content, fmOffset });
     }
     const [, startBodyTransition] = useTransition();
     useEffect(() => {
@@ -1817,12 +1828,13 @@ function MarkdownPreviewImpl({
             setRendered((prev) =>
                 prev.body === renderBody && prev.content === content
                     ? prev
-                    : { body: renderBody, content },
+                    : { body: renderBody, content, fmOffset },
             ),
         );
-        // `content` rides along only to report what was rendered.
+        // `content` counts too: a new property changes no visible text but moves
+        // every line, and a click then ticked the task below. TASK-06.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [renderBody, readerRevision]);
+    }, [renderBody, content, readerRevision]);
     // After commit: the DOM now shows `rendered.content`. EXPORT-07.
     const onRenderedRef = useRef(onRendered);
     onRenderedRef.current = onRendered;
@@ -2329,7 +2341,9 @@ function MarkdownPreviewImpl({
                             editable={!!onContentChange && !editingBlock}
                             onChangeKey={(key, val) => {
                                 if (!onContentChange) return;
-                                onContentChange(updateFrontmatterKey(liveContent ?? previewContent, key, val));
+                                const edited = updateFrontmatterKey(previewContent, key, val);
+                                const next = rebaseEdit(previewContent, edited, getLiveContent?.() ?? contentRef.current);
+                                if (next !== null) onContentChange(next);
                             }}
                         />
                     )}

@@ -114,8 +114,30 @@ describe("createLocalImageCache", () => {
         expect(deps.stat).toHaveBeenCalledTimes(2);
 
         const urlB = await get("/d", "b.png", "image/png"); // unretained
-        await get("/d", "c.png", "image/png"); // should evict unretained b.png instead of retained a.png
+        await get("/d", "c.png", "image/png");
+        // b.png was handed out this very moment: its <img> is about to claim it. IMG-08.
+        expect(deps.revokeUrl).not.toHaveBeenCalled();
+        clock += 6000;
+        await get("/d", "d.png", "image/png"); // should evict unretained b.png instead of retained a.png
         expect(deps.revokeUrl).toHaveBeenCalledWith(urlB);
         expect(deps.revokeUrl).not.toHaveBeenCalledWith(urlA);
+    });
+
+    it("comes back to its limit after an export asked for many at once (IMG-09)", async () => {
+        vi.useFakeTimers();
+        try {
+            let n = 0;
+            const revokeUrl = vi.fn();
+            const get = createLocalImageCache({
+                stat: async () => 1, read: async () => new ArrayBuffer(1), createUrl: () => `blob:${++n}`, revokeUrl,
+                cap: 2, preferEvictUnretained: true,
+            });
+            await Promise.all(Array.from({ length: 10 }, (_, i) => get("/d", `${i}.png`, "image/png")));
+            expect(revokeUrl).not.toHaveBeenCalled(); // their <img> are about to claim them
+            vi.advanceTimersByTime(6000);
+            expect(revokeUrl).toHaveBeenCalledTimes(8);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

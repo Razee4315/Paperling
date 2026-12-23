@@ -20,7 +20,7 @@ const loadExportModule = (): Promise<ExportModule> => {
 
 interface ExportMenuProps {
     fileName: string;
-    getExportHtml?: () => Promise<string>;
+    getExportHtml?: () => Promise<string | null>;
     onSuccess?: (format: string) => void;
     /** Told why, in words for the user. EXPORT-08. */
     onError?: (message: string) => void;
@@ -62,22 +62,25 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
     }, [isOpen]);
 
     const disabled = !getExportHtml;
+    const exportingRef = useRef(false);
 
     const handleExport = async (format: ExportFormat) => {
-        if (isExporting || !getExportHtml) return;
-
-        // Capture HTML on demand from the visible preview. The capture flushes
-        // the preview debounce and waits a frame, so it's async (EXPORT-03).
-        const htmlContent = await getExportHtml();
-        if (!htmlContent) {
-            onError?.(t("exportMenu.nothing"));
-            return;
-        }
-
+        if (exportingRef.current || !getExportHtml) return;
+        // From the first click: preparing a long note takes seconds, and until
+        // now the menu stayed open and a second click exported twice. EXPORT-09.
+        exportingRef.current = true;
         setIsExporting(true);
         setIsOpen(false);
 
         try {
+            // Capture HTML on demand from the visible preview. The capture flushes
+            // the preview debounce and waits a frame, so it's async (EXPORT-03).
+            const htmlContent = await getExportHtml();
+            if (htmlContent === null) return;
+            if (!htmlContent) {
+                onError?.(t("exportMenu.nothing"));
+                return;
+            }
             const mod = await loadExportModule();
             if (format === 'html') {
                 // exportToHTML returns false when the save dialog is cancelled.
@@ -101,6 +104,7 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
             console.error(`Failed to export ${format}:`, error);
             onError?.(describeExportError(error, format.toUpperCase()));
         } finally {
+            exportingRef.current = false;
             setIsExporting(false);
         }
     };
@@ -121,13 +125,13 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
             >
                 {isExporting ? (
                     <>
-                        <span className="material-symbols-outlined text-[18px] animate-spin">progress_activity</span>
-                        <span className="hidden sm:inline">{t("exportMenu.exporting")}</span>
+                        <span className="material-symbols-outlined text-[18px] animate-spin" aria-hidden="true">progress_activity</span>
+                        <span className="hidden min-[860px]:inline">{t("exportMenu.exporting")}</span>
                     </>
                 ) : (
                     <>
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">ios_share</span>
-                        <span className="hidden sm:inline">{t("exportMenu.label")}</span>
+                        <span className="hidden min-[860px]:inline">{t("exportMenu.label")}</span>
                     </>
                 )}
             </button>
@@ -156,7 +160,7 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
                         onClick={() => handleExport('docx')}
                         className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-left hover:bg-[var(--bg-hover)] transition-colors"
                     >
-                        <span className="material-symbols-outlined text-[22px] w-6 text-center text-[var(--accent)]" aria-hidden="true">description</span>
+                        <span className="material-symbols-outlined text-[22px] w-6 text-center text-[var(--accent-ink)]" aria-hidden="true">description</span>
                         <span>{t("exportMenu.word")}</span>
                     </button>
                     {onCopy && (
@@ -167,7 +171,7 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
                                 title={t("exportMenu.copyRichTitle")}
                                 className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-left border-t border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] transition-colors"
                             >
-                                <span className="material-symbols-outlined text-[22px] w-6 text-center text-[var(--accent)]" aria-hidden="true">content_copy</span>
+                                <span className="material-symbols-outlined text-[22px] w-6 text-center text-[var(--accent-ink)]" aria-hidden="true">content_copy</span>
                                 <span>{t("exportMenu.copyRich")}</span>
                             </button>
                             <button
@@ -175,7 +179,7 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
                                 onClick={() => { setIsOpen(false); onCopy("html"); }}
                                 className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-left hover:bg-[var(--bg-hover)] transition-colors"
                             >
-                                <span className="material-symbols-outlined text-[22px] w-6 text-center text-[var(--accent)]" aria-hidden="true">code</span>
+                                <span className="material-symbols-outlined text-[22px] w-6 text-center text-[var(--accent-ink)]" aria-hidden="true">code</span>
                                 <span>{t("exportMenu.copyHtml")}</span>
                             </button>
                         </>

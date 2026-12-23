@@ -20,6 +20,8 @@ interface MdNode {
 }
 
 /** Callout types we style; anything else renders with the "note" look. */
+
+import { createFenceTracker } from "./codeFence";
 export const CALLOUT_TYPES = [
     "note", "abstract", "summary", "tldr", "info", "todo", "tip", "hint", "important",
     "success", "check", "done", "question", "help", "faq", "warning", "caution", "attention",
@@ -166,15 +168,10 @@ export default function remarkNoteSyntax() {
 export function stripNoteComments(body: string): string {
     if (!body.includes("%%")) return body;
     const out: string[] = [];
-    let inFence = false;
+    const fenced = createFenceTracker();
     let inComment = false;
     for (const line of body.split("\n")) {
-        if (!inComment && /^\s*(```|~~~)/.test(line)) {
-            inFence = !inFence;
-            out.push(line);
-            continue;
-        }
-        if (inFence) {
+        if (!inComment && fenced(line)) {
             out.push(line);
             continue;
         }

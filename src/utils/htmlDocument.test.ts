@@ -125,6 +125,18 @@ describe("buildHtmlDocument (#295)", () => {
     });
 });
 
+it("stops reading pictures that don't fit any more, and reads one file once (HTML-07)", async () => {
+    const huge = new ArrayBuffer(33 * 1024 * 1024);
+    const readImage = vi.fn(async (_dir: string, path: string) => (path === "a/b.png" ? new ArrayBuffer(3) : huge));
+    const pages = Array.from({ length: 60 }, (_, i) => `<img src="p${i}.png">`).join("");
+    const out = await buildHtmlDocument(`<img src="a//./b.png"><img src="a/b.png">${pages}`, {
+        baseDir: "/site", allowRemoteImages: true, assets: { readImage, readText: vi.fn(async () => "") },
+    });
+    expect(out.match(/data:image/g)).toHaveLength(2);
+    expect(readImage.mock.calls.filter(([, path]) => path === "a/b.png")).toHaveLength(1);
+    expect(readImage.mock.calls.length).toBeLessThan(20);
+});
+
 describe("localAssetPath", () => {
     it("accepts plain relative paths", () => {
         expect(localAssetPath("./a/b.png")).toBe("a/b.png");

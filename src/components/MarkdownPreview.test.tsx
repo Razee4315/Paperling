@@ -874,6 +874,23 @@ describe("task boxes in every kind of list (TASK-02)", () => {
         expect(box.checked).toBe(true);
     });
 
+    it("ticks the task that was clicked after a property was added above (TASK-06)", async () => {
+        const text = (extra: string) => `---\ntitle: Test\n${extra}---\n- [ ] A\n- [ ] B\n`;
+        const onContentChange = vi.fn();
+        const { container, rerender } = render(<MarkdownPreview content={text("")} fileName="t.md" onContentChange={onContentChange} />);
+        await waitFor(() => expect(container.querySelectorAll("input[type='checkbox']")).toHaveLength(2));
+        rerender(<MarkdownPreview content={text("author: Me\n")} fileName="t.md" onContentChange={onContentChange} />);
+        await screen.findByDisplayValue("Me");
+        fireEvent.click(container.querySelectorAll<HTMLInputElement>("input[type='checkbox']")[0]);
+        expect(onContentChange).toHaveBeenCalledWith(text("author: Me\n").replace("[ ] A", "[x] A"));
+    });
+
+    it("an image without an address is not waited for (EXPORT-12)", async () => {
+        const { container } = renderPreview("text ![]() end");
+        await waitFor(() => expect(container.textContent).toContain("text"));
+        await waitFor(() => expect(container.querySelector("[data-pending]")).toBeNull());
+    });
+
     it("never shows a tick that was not written", async () => {
         const { container } = renderPreview("- [ ] read only");
         const box = await waitFor(() => container.querySelector<HTMLInputElement>("input[type='checkbox']")!);

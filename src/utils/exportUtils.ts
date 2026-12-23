@@ -2,7 +2,7 @@ import { Theme, FontFamily, FontSize } from '../context/ThemeContext';
 import { save } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import { getFontName, getFontStack } from './fontFamily';
-import { t, formatDate } from "../i18n";
+import { t, formatDate, getLocale } from "../i18n";
 
 // All export writes go through the validated Rust command `write_export_file`
 // (dialog-chosen path, atomic write) instead of the fs plugin, so the webview
@@ -300,7 +300,8 @@ function generateExportCSS(theme: Theme, font: FontFamily, fontSize: FontSize, c
         }
 
         dd {
-            margin: 0 0 0.25rem 1.5rem;
+            margin: 0 0 0.25rem;
+            margin-inline-start: 1.5rem;
         }
 
         em {
@@ -466,7 +467,7 @@ function generateExportCSS(theme: Theme, font: FontFamily, fontSize: FontSize, c
 
         /* Task lists */
         input[type="checkbox"] {
-            margin-right: 0.5rem;
+            margin-inline-end: 0.5rem;
             transform: scale(1.1);
         }
 
@@ -531,12 +532,69 @@ function applyDocxTransforms(doc: Document, root: HTMLElement): void {
     });
 }
 
+/** The stylesheet prepared for the document being exported. */
 let katexCssCache: string | null = null;
-async function loadKatexCss(): Promise<string> {
-    if (katexCssCache !== null) return katexCssCache;
-    const mod = await import("katex/dist/katex.min.css?raw");
-    katexCssCache = mod.default;
-    return katexCssCache;
+/** Every font family asked for so far: an export that is still being prepared must
+ *  not lose its letters to a second one that needs other fonts. */
+const katexFamilies = new Set<string>();
+const katexFontCache = new Map<string, string>();
+const KATEX_FONT_URLS = import.meta.glob<string>("/node_modules/katex/dist/fonts/*.woff2", { query: "?url", import: "default" });
+
+/** The KaTeX font families that `html` is styled with, read off the stylesheet. */
+export function usedKatexFamilies(css: string, html: string): Set<string> {
+    const classes = new Set(Array.from(html.matchAll(/class="([^"]*)"/g)).flatMap((m) => m[1].split(/\s+/)));
+    const used = new Set<string>();
+    for (const [, selectors, rules] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        const families = rules.match(/KaTeX_\w+/g);
+        if (!families || selectors.trim().startsWith("@")) continue;
+        const applies = selectors.split(",").some((selector) =>
+            (selector.match(/\.[\w-]+/g) ?? []).every((name) => classes.has(name.slice(1))));
+        if (applies) families.forEach((family) => used.add(family));
+    }
+    return used;
+}
+
+/**
+ * KaTeX's stylesheet with the fonts inside. Its own `url(fonts/...)` points at
+ * files that don't exist next to an exported page, and KaTeX tells \u211d from R
+ * by font alone, so math in exports changed its meaning. EXPORT-07.
+ */
+async function loadKatexCss(html: string): Promise<string> {
+    const css = (await import("katex/dist/katex.min.css?raw")).default;
+    usedKatexFamilies(css, html).forEach((family) => katexFamilies.add(family));
+    const used = new Set(katexFamilies);
+    const faces = await Promise.all((css.match(/@font-face\{[^}]*\}/g) ?? []).map(async (face) => {
+        const file = /url\(fonts\/(KaTeX_[\w-]+\.woff2)\)/.exec(face)?.[1];
+        const family = /font-family:\s*"?(KaTeX_\w+)/.exec(face)?.[1];
+        if (!file || !family || !used.has(family)) return "";
+        const data = await loadKatexFont(file).catch(() => null);
+        return data ? face.replace(/src:.*(?=\})/, `src:url(${data}) format("woff2")`) : "";
+    }));
+    const result = faces.join("") + css.replace(/@font-face\{[^}]*\}/g, "");
+    if (used.size === katexFamilies.size) katexCssCache = result;
+    return result;
+}
+
+async function loadKatexFont(file: string): Promise<string | null> {
+    const cached = katexFontCache.get(file);
+    if (cached) return cached;
+    const url = await KATEX_FONT_URLS[`/node_modules/katex/dist/fonts/${file}`]?.();
+    if (!url) return null;
+    // The build puts the smallest font into the program as a data address, which
+    // our own content policy doesn't let us fetch. It is what we need already.
+    if (url.startsWith("data:")) return url;
+    const data = await blobToDataUrl(await (await fetch(url)).blob());
+    katexFontCache.set(file, data);
+    return data;
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(blob);
+    });
 }
 
 export async function prepareExportHtml(rawHtml: string, opts: PrepareExportOptions = {}): Promise<string> {
@@ -545,10 +603,18 @@ export async function prepareExportHtml(rawHtml: string, opts: PrepareExportOpti
     if (!root) return rawHtml;
 
     // Preload KaTeX CSS on demand only when the exported HTML actually contains KaTeX markup.
-    const katexCssPromise = !opts.forDocx && rawHtml.includes("katex") ? loadKatexCss() : null;
+    const katexCssPromise = !opts.forDocx && rawHtml.includes("katex") ? loadKatexCss(rawHtml) : null;
 
     root.querySelectorAll("button").forEach((b) => b.remove());
     root.querySelectorAll(".material-symbols-outlined").forEach((s) => s.remove());
+    // An export started while a paragraph is being edited in Reader carried the
+    // editor along: that paragraph could be typed into in the exported page.
+    root.querySelectorAll("[contenteditable]").forEach((el) => {
+        ["contenteditable", "role", "tabindex", "aria-label", "spellcheck"].forEach((name) => el.removeAttribute(name));
+    });
+    root.querySelectorAll("[data-md-src]").forEach((el) => el.removeAttribute("data-md-src"));
+    // The print view is off screen, where a lazy image may never load. EXPORT-08.
+    root.querySelectorAll("img[loading]").forEach((img) => img.removeAttribute("loading"));
 
     if (opts.lightDiagrams) {
         const diagrams = Array.from(root.querySelectorAll<HTMLElement>(".mermaid-rendered[data-mermaid-source]"));
@@ -604,14 +670,7 @@ export async function prepareExportHtml(rawHtml: string, opts: PrepareExportOpti
                 const img = blobImages[nextIdx++];
                 const src = img.getAttribute("src") || "";
                 try {
-                    const blob = await (await fetch(src)).blob();
-                    const dataUri = await new Promise<string>((resolve, reject) => {
-                        const fr = new FileReader();
-                        fr.onload = () => resolve(fr.result as string);
-                        fr.onerror = () => reject(fr.error);
-                        fr.readAsDataURL(blob);
-                    });
-                    img.setAttribute("src", dataUri);
+                    img.setAttribute("src", await blobToDataUrl(await (await fetch(src)).blob()));
                 } catch (err) {
                     // Blob already revoked or unreadable — leave the src; the alt text
                     // still communicates what belonged there.
@@ -635,6 +694,12 @@ function escapeHtml(text: string): string {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
 }
+
+/** An exported page only shows things: no scripts, and pictures only from the web
+ *  or the page itself. It is opened from disk, also by the PDF export, where a
+ *  hostile note could otherwise point an image at a local file or at a network
+ *  share that collects the user's sign-in. SEC-07. */
+const EXPORT_CSP = "default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'";
 
 // Generate standalone HTML document. KaTeX CSS is loaded lazily on demand by
 // `loadKatexCss()` (triggered in `prepareExportHtml` / `exportToHTML` /
@@ -661,10 +726,11 @@ export function generateHTML(
     const katexCss = htmlContent.includes('katex') ? (katexCssOverride ?? katexCssCache ?? '') : '';
 
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="${getLocale()}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="${EXPORT_CSP}">
     <meta name="generator" content="Paperling">
     <meta name="date" content="${new Date().toISOString()}">
     <title>${safeTitle}</title>
@@ -693,8 +759,7 @@ export async function exportToHTML(
 ): Promise<boolean> {
     const title = fileName.replace(/\.(md|markdown)$/i, '');
     const cleaned = await prepareExportHtml(htmlContent);
-    const katexCss = cleaned.includes('katex') ? await loadKatexCss() : undefined;
-    const fullHTML = generateHTML(cleaned, title, theme, font, fontSize, true, customFont, katexCss);
+    const fullHTML = generateHTML(cleaned, title, theme, font, fontSize, true, customFont);
 
     // Use Tauri save dialog
     const filePath = await save({
@@ -772,7 +837,7 @@ export async function exportToDocx(
     }
 
     const title = fileName.replace(/\.(md|markdown)$/i, '');
-    const cleaned = await prepareExportHtml(htmlContent, { forDocx: true });
+    const cleaned = await prepareExportHtml(htmlContent, { forDocx: true, lightDiagrams: true });
     // A minimal, unthemed document — the converter maps semantic HTML to Word
     // styles, so we deliberately don't inject the screen theme's colors here.
     const docHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body><article>${cleaned}</article></body></html>`;
@@ -982,8 +1047,7 @@ export async function exportToPDF(
     // Same cleanup as HTML export — strips UI chrome (copy buttons, heading
     // anchor icons), re-renders diagrams in light palette, and inlines blob: images.
     const cleaned = await prepareExportHtml(htmlContent, { lightDiagrams: true });
-    const katexCss = cleaned.includes('katex') ? await loadKatexCss() : undefined;
-    const fullHTML = generateHTML(cleaned, title, 'light', font, fontSize, true, customFont, katexCss);
+    const fullHTML = generateHTML(cleaned, title, 'light', font, fontSize, true, customFont);
 
     const canSaveSilently =
         typeof navigator !== 'undefined' &&

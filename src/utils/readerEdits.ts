@@ -13,8 +13,21 @@ export const READER_ISLAND_ATTR = "data-md-src";
 let converterCache: TurndownService | null = null;
 let converterPromise: Promise<TurndownService> | null = null;
 
+/** Two dollar signs make math, also when one of them is in bold: count them over
+ *  everything that is written back together, not per piece of text. READ-08. */
+let severalDollars = false;
+
+function escapeLiterals(text: string): string {
+    const escaped = text.replace(/<(?=[a-z/!?])|&(?=#?\w+;)/gi, "\\$&");
+    return severalDollars ? escaped.replace(/\$/g, "\\$") : escaped;
+}
+
 function buildConverter(Ctor: typeof TurndownService): TurndownService {
     const converter = new Ctor({ headingStyle: "atx", codeBlockStyle: "fenced", bulletListMarker: "-", emDelimiter: "*" });
+    // READ-07: text that would come back as something else. `Vec<String>` turned
+    // into an unknown HTML tag and vanished, `$5 to $10` became math.
+    const escape = converter.escape.bind(converter);
+    converter.escape = (text) => escapeLiterals(escape(text));
     converter.addRule("strike", { filter: ["del", "s"], replacement: (text) => `~~${text}~~` });
     // READ-05: an island writes back exactly the source it was rendered from.
     converter.addRule("island", {
@@ -30,7 +43,7 @@ function buildConverter(Ctor: typeof TurndownService): TurndownService {
             const parent = node.parentNode as HTMLElement | null;
             let prefix = `${options.bulletListMarker} `;
             if (parent?.nodeName === "OL") {
-                const start = Number(parent.getAttribute("start")) || 1;
+                const start = listStart(parent);
                 prefix = `${start + Array.prototype.indexOf.call(parent.children, node)}. `;
             }
             const paragraph = /\n$/.test(content);
@@ -62,8 +75,14 @@ export function preloadReaderConverter(): Promise<void> {
     return converterPromise.then(() => undefined);
 }
 
+/** A list may start at 0. */
+function listStart(list: HTMLElement): number {
+    const start = Number(list.getAttribute("start") ?? 1);
+    return Number.isInteger(start) ? start : 1;
+}
+
 function serializeFallbackNode(node: Node): string {
-    if (node.nodeType === 3) return node.textContent ?? "";
+    if (node.nodeType === 3) return escapeLiterals(node.textContent ?? "");
     if (node.nodeType !== 1) return "";
     const el = node as HTMLElement;
     if (el.hasAttribute(READER_ISLAND_ATTR)) {
@@ -102,7 +121,7 @@ function serializeFallbackNode(node: Node): string {
         return inner ? `${"#".repeat(Number(tag[1]))} ${inner}` : "";
     }
     if (tag === "UL" || tag === "OL") {
-        const start = tag === "OL" ? (Number(el.getAttribute("start")) || 1) : 1;
+        const start = tag === "OL" ? listStart(el) : 1;
         const items: string[] = [];
         let idx = 0;
         for (const child of Array.from(el.children)) {
@@ -253,6 +272,10 @@ export function readerIslands(source: string): ReaderIsland[] {
 
 const UNSUPPORTED_SYNTAX_RE = /%%|<\/?[a-zA-Z!\?]|\[\[|!\[|\[\^|\]\s*\[|\{#|==|`{3,}|~{3,}|(?:^|\s)#[\p{L}\p{N}_-]+|\$\$|\$(?:[^\s$]|[^\s$][^\n$]*?[^\s$])\$|\^([^\s^]+)\^|(?<!~)~([^\s~]+)~(?!~)|^\s*[-*+]\s+\[[ xX]\]|^\s*>\s*\[!|^\s*\[[^\]]+\]:|^[ \t>]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\||$)/mu;
 
+/** Links the page shows without their address (obsidian:, file:, tel:, a path on
+ *  C:). Writing the block back from the page dropped the address. READ-06. */
+const UNSHOWN_LINK_RE = /\]\(\s*<?(?!(?:https?|ircs?|mailto|xmpp):)[a-z][a-z\d+.-]*:/i;
+
 /** READ-02 (#213): edit one source-addressed text block. Extended syntax and
  * embedded media remain read-only rather than being flattened by HTML export.
  * Every byte outside the chosen block, including frontmatter, stays intact. */
@@ -288,12 +311,18 @@ export function readerEditRange(
         }
         syntax = masked + rawSyntax.slice(cursor);
     }
-    if (UNSUPPORTED_SYNTAX_RE.test(syntax)) return null;
+    if (UNSUPPORTED_SYNTAX_RE.test(syntax) || UNSHOWN_LINK_RE.test(syntax)) return null;
     return { start, end, source, islands };
 }
 
 export function readerHtmlToMarkdown(html: string, crlf: boolean): string {
     let markdown: string;
+    severalDollars = html.indexOf("$") !== html.lastIndexOf("$");
+    if (severalDollars) {
+        const text = new DOMParser().parseFromString(html, "text/html");
+        text.querySelectorAll(`[${READER_ISLAND_ATTR}], code`).forEach((el) => el.remove());
+        severalDollars = (text.body.textContent?.match(/\$/g)?.length ?? 0) > 1;
+    }
     if (converterCache) {
         markdown = converterCache.turndown(html);
     } else {
