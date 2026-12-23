@@ -77,7 +77,6 @@ Dark, Graphite, Nord, Midnight, Light, Paper, and Dracula — all tuned for WCAG
 
 - **Clean Interface** — minimal UI that stays out of your way
 - **Reader / Split / Edit views** — Ctrl+E to toggle, Ctrl+\\ for split with bidirectional scroll sync
-- **Focus mode** — dim non-active lines so you can think
 - **Typewriter mode** — caret stays vertically centered
 - **Formatting toolbar** (toggleable) and shortcuts: Ctrl+B / Ctrl+I / Ctrl+K / Ctrl+/
 - **Slash commands** — type `/` at line start for headings, lists, tables, math, mermaid, callouts, and more

@@ -32,7 +32,7 @@ export const features = [
       ],
       [
         "Keep the source in sight",
-        "Split view pairs your source with a synchronized preview. Code view gives the editor the full window.",
+        "Split view pairs your source with a synchronized preview. Edit view gives the editor the full window.",
       ],
       [
         "Keep everyday Markdown portable",

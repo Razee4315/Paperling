@@ -79,3 +79,10 @@ describe("theme selection contrast", () => {
         expect(contrast(vars["--text-muted"], vars["--bg-secondary"])).toBeGreaterThanOrEqual(4.5);
     });
 });
+
+describe("editor text contrast (THEME-07)", () => {
+    it.each(THEMES)("%s keeps quoted text readable while editing", (selector) => {
+        const vars = themeVars(selector);
+        expect(contrast(vars["--syntax-quote"], vars["--bg-editor"] ?? vars["--bg-primary"])).toBeGreaterThanOrEqual(4.5);
+    });
+});
