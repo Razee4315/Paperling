@@ -1,0 +1,21 @@
+---
+import { marks, type MarkName } from "../lib/symbols";
+interface Props {
+  name: MarkName;
+  tone?: "cream" | "cyan" | "ember";
+}
+const { name, tone = "cream" } = Astro.props;
+const mark = marks[name];
+---
+
+<svg
+  class="mark"
+  data-mark={name}
+  data-tone={tone}
+  viewBox={`0 0 ${mark.w} ${mark.h}`}
+  style={`width:${mark.w / 1000}em;height:${mark.h / 1000}em;vertical-align:${-mark.y / 1000}em`}
+  aria-hidden="true"
+>
+  <path class="edge" d={mark.d} />
+  <path class="face" d={mark.d} />
+</svg>

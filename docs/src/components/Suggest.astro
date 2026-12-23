@@ -1,0 +1,223 @@
+---
+import { url } from "../lib/site";
+import { draft, suggestion } from "../lib/note";
+import Icon from "./Icon.astro";
+
+// The two sentences share everything but the middle.
+const a = draft.split(" ");
+const b = suggestion.split(" ");
+let head = 0;
+while (a[head] === b[head]) head++;
+let tail = 0;
+while (a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+const cut = (list: string[], from: number, to: number) =>
+  list.slice(from, to).join(" ");
+---
+
+<section class="suggest" id="ai" data-field="#101722" data-dark>
+  <div class="inside">
+    <h2>AI suggests. You decide.</h2>
+    <p class="sentence" data-state="open">
+      {cut(a, 0, head)}{" "}
+      <del>
+        <span class="old">{cut(a, head, a.length - tail)}</span>
+      </del>
+      <ins>
+        {" "}
+        <span class="new">{cut(b, head, b.length - tail)}</span>
+      </ins>{" "}
+      {cut(a, a.length - tail, a.length)}
+    </p>
+    <div class="choices">
+      <button class="yes" id="accept" type="button" aria-pressed="false">
+        <Icon name="check" />
+        Accept
+      </button>
+      <button class="no" id="reject" type="button" aria-pressed="false">
+        <Icon name="close" />
+        Reject
+      </button>
+    </div>
+    <p class="small">
+      <span id="decision" role="status">
+        A sample edit. Nothing changes until you choose.
+      </span>
+      <a class="text-link" href={url("features/ai-assistant/")}>
+        It’s optional, and you pick the provider
+      </a>
+    </p>
+  </div>
+</section>
+<script>
+  import { calm, gsap } from "../scripts/motion";
+
+  const section = document.querySelector<HTMLElement>("#ai")!;
+  const sentence = section.querySelector<HTMLElement>(".sentence")!;
+  const old = sentence.querySelector<HTMLElement>(".old")!;
+  const fresh = sentence.querySelector<HTMLElement>(".new")!;
+  const accept = section.querySelector<HTMLButtonElement>("#accept")!;
+  const reject = section.querySelector<HTMLButtonElement>("#reject")!;
+  const decision = section.querySelector("#decision")!;
+
+  if (!calm) {
+    gsap.set(old, { "--strike": 0 });
+    gsap.set(fresh, { "--fill": 0 });
+    gsap
+      .timeline({ scrollTrigger: { trigger: sentence, start: "top 68%" } })
+      .to(old, { "--strike": 1, duration: 0.7, ease: "power3.inOut" })
+      .to(fresh, { "--fill": 1, duration: 0.7, ease: "expo.out" }, 0.55);
+  }
+
+  // WEB-24: pressing the chosen button again puts the suggestion back.
+  let state: "open" | "accept" | "reject" = "open";
+  function choose(next: typeof state) {
+    const lost = next === "accept" ? old : next === "reject" ? fresh : null;
+    const apply = () => {
+      state = next;
+      sentence.dataset.state = next;
+      accept.setAttribute("aria-pressed", String(next === "accept"));
+      reject.setAttribute("aria-pressed", String(next === "reject"));
+      decision.textContent =
+        next === "accept"
+          ? "Accepted. The shorter sentence is in your note."
+          : next === "reject"
+            ? "Rejected. Your sentence stays as you wrote it."
+            : "A sample edit. Nothing changes until you choose.";
+    };
+    gsap.killTweensOf([old, fresh]);
+    gsap.set([old, fresh], { clearProps: "all" });
+    if (calm || !lost || state !== "open") return apply();
+    // The words that lose drop out of the line, like the marks in the headline.
+    gsap.to(lost, {
+      y: innerHeight * 0.55,
+      rotation: next === "accept" ? 9 : -9,
+      autoAlpha: 0,
+      duration: 0.55,
+      ease: "power2.in",
+      onComplete() {
+        gsap.set(lost, { clearProps: "all" });
+        apply();
+      },
+    });
+  }
+  accept.addEventListener("click", () =>
+    choose(state === "accept" ? "open" : "accept"),
+  );
+  reject.addEventListener("click", () =>
+    choose(state === "reject" ? "open" : "reject"),
+  );
+</script>
+<style>
+  @property --strike {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 1;
+  }
+  @property --fill {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 1;
+  }
+  .suggest {
+    background: var(--ink);
+    color: #fffbf2;
+    overflow: hidden;
+    padding-block: clamp(90px, 13vw, 200px);
+  }
+  .inside {
+    width: min(1120px, 90%);
+    margin-inline: auto;
+  }
+  h2 {
+    font-size: clamp(22px, 2.1vw, 30px);
+    letter-spacing: -0.01em;
+    color: #ffb54b;
+  }
+  .sentence {
+    margin-block: 28px 48px;
+    min-height: 2.36em;
+    font-size: clamp(38px, 6.4vw, 98px);
+    font-weight: 640;
+    line-height: 1.18;
+    letter-spacing: -0.03em;
+  }
+  del,
+  ins {
+    text-decoration: none;
+  }
+  .old,
+  .new {
+    display: inline;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+  .old {
+    color: #8e97a3;
+    background: linear-gradient(#ff7a4d, #ff7a4d) 0 58% /
+      calc(100% * var(--strike)) 0.075em no-repeat;
+  }
+  .new {
+    padding: 0 0.12em;
+    margin-inline: -0.04em;
+    border-radius: 0.14em;
+    color: color-mix(in srgb, var(--ink) calc(var(--fill) * 100%), transparent);
+    background: linear-gradient(var(--blue), var(--blue)) 0 50% /
+      calc(100% * var(--fill)) 100% no-repeat;
+  }
+  .sentence[data-state="accept"] del,
+  .sentence[data-state="reject"] ins {
+    display: none;
+  }
+  .sentence[data-state="accept"] .new,
+  .sentence[data-state="reject"] .old {
+    color: inherit;
+    background: none;
+    padding: 0;
+    margin: 0;
+  }
+  .choices {
+    display: flex;
+    gap: 12px;
+  }
+  .choices button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 56px;
+    padding: 0 28px;
+    border: 2px solid #fffbf2;
+    border-radius: 99px;
+    font-weight: 700;
+    font-size: 18px;
+    transition:
+      background-color 0.25s,
+      color 0.25s,
+      border-color 0.25s,
+      transform 0.25s var(--out);
+  }
+  .choices button:active {
+    transform: scale(0.96);
+  }
+  .yes:hover,
+  .yes[aria-pressed="true"] {
+    background: var(--blue);
+    border-color: var(--blue);
+    color: var(--ink);
+  }
+  .no:hover,
+  .no[aria-pressed="true"] {
+    background: #fffbf2;
+    color: var(--ink);
+  }
+  .small {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 10px 32px;
+    margin-top: 32px;
+    color: #c3cad2;
+  }
+  .suggest :focus-visible {
+    outline-color: var(--blue);
+  }
+</style>
