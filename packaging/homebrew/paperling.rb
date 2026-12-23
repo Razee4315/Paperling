@@ -2,8 +2,8 @@
 # repository does not accept apps that fail Gatekeeper, and the macOS build is
 # not signed and notarized yet. See packaging/README.md.
 cask "paperling" do
-  version "1.4.0"
-  sha256 "90efe7c1857bd1f304528a0915c39f4988dc8ce9c2d3926e83c3a557759e05aa"
+  version "1.5.0"
+  sha256 "d92318b8d3f8899e1e89a32d68ac24bbc5d0d4129c6b67001b8e470f48c1e00c"
 
   url "https://github.com/Razee4315/Paperling/releases/download/v#{version}/Paperling_#{version}_universal.dmg"
   name "Paperling"
