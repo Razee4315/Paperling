@@ -21,5 +21,5 @@ You can expect an initial response within a few days. Once a fix is released, we
 ## Scope notes
 
 - Paperling is a local-first desktop app. It stores files on your machine and does not run any server of ours.
-- AI features only talk to the model provider you configure yourself, using your own API key stored in the system keychain.
+- AI features are off until you turn them on. They only talk to the model provider you configure yourself, using your own API key stored in the system keychain. They are not available on Android.
 - The documentation site (`docs/`) is a static site on GitHub Pages; its dependencies never ship inside the desktop app.
