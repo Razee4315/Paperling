@@ -1,5 +1,6 @@
 import type TurndownService from "turndown";
 import { markdownLanguage } from "@codemirror/lang-markdown";
+import { minimalDiff } from "./rebaseEdit";
 import { isTocMarker } from "./tableOfContents";
 
 /** Set on a rendered island while Reader editing is on; holds its exact source. */
@@ -343,10 +344,8 @@ export interface ReaderChange { from: number; before: string; after: string }
 /** Store only a changed span in undo history, not a full large note per key. */
 export function readerChange(before: string, after: string): ReaderChange | null {
     if (before === after) return null;
-    let from = 0, oldEnd = before.length, newEnd = after.length;
-    while (from < oldEnd && from < newEnd && before[from] === after[from]) from++;
-    while (oldEnd > from && newEnd > from && before[oldEnd - 1] === after[newEnd - 1]) { oldEnd--; newEnd--; }
-    return { from, before: before.slice(from, oldEnd), after: after.slice(from, newEnd) };
+    const { from, to, insert } = minimalDiff(before, after);
+    return { from, before: before.slice(from, to), after: insert };
 }
 
 export function applyReaderChange(document: string, change: ReaderChange, undo = false): string | null {

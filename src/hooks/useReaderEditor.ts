@@ -341,18 +341,25 @@ export function useReaderEditor(options: Options) {
     }
 
     function record(before: string, after: string, from: Cursor, to: Cursor, group: string) {
-        const change = readerChange(before, after);
-        if (!change) return;
+        if (before === after) return;
         const h = history();
         if (h.expected !== before) { h.undo = []; h.redo = []; }
         const previous = h.undo[h.undo.length - 1], now = Date.now();
-        if (previous && group && previous.group === group && now - previous.time < 800) {
-            const original = applyReaderChange(before, previous.change, true);
-            const combined = original == null ? null : readerChange(original, after);
-            if (combined) { previous.change = combined; previous.after = to; previous.time = now; }
-            else if (original === after) h.undo.pop();
-            else h.undo.push({ change, before: from, after: to, group, time: now });
-        } else h.undo.push({ change, before: from, after: to, group, time: now });
+        // PERF-E4: grouped typing only needs the diff from the start of the
+        // group. A stale change cannot be reversed, so record a separate edit.
+        const original = previous && group && previous.group === group && now - previous.time < 800
+            ? applyReaderChange(before, previous.change, true)
+            : null;
+        const change = readerChange(original ?? before, after);
+        if (!change) {
+            h.undo.pop();
+        } else if (original !== null) {
+            previous.change = change;
+            previous.after = to;
+            previous.time = now;
+        } else {
+            h.undo.push({ change, before: from, after: to, group, time: now });
+        }
         h.redo = [];
         while (h.undo.length > 200 || h.undo.reduce((size, entry) => size + entry.change.before.length + entry.change.after.length, 0) > 1_000_000) h.undo.shift();
     }
