@@ -26,9 +26,6 @@
 import { isLargeTable } from "./largeTables";
 
 export interface MarkdownBlock {
-    /** Stable React key: text hash + occurrence, so unchanged blocks keep
-     *  their identity (and skip re-rendering) when blocks above them change. */
-    key: string;
     /** Markdown to render (may carry appended reference definitions). */
     text: string;
     /** Body lines before this block: rendered line N is body line N + offset. */
@@ -44,16 +41,6 @@ const LIST_ITEM = /^([-*+]|\d{1,9}[.)])(\s|$)/;
 const HTML_CONTAINERS = "details|div|section|article|aside|figure|center|table|blockquote|ul|ol|dl|nav|header|footer|main|pre|script|style|textarea";
 const HTML_OPEN = new RegExp(`<(${HTML_CONTAINERS})(?=[\\s>])[^>]*?(/?)>`, "gi");
 const HTML_CLOSE = new RegExp(`</(${HTML_CONTAINERS})\\s*>`, "gi");
-
-/** 32-bit FNV-1a; only used for React keys, so collisions merely cost a re-render. */
-function hash(text: string): string {
-    let h = 0x811c9dc5;
-    for (let i = 0; i < text.length; i++) {
-        h ^= text.charCodeAt(i);
-        h = Math.imul(h, 0x01000193);
-    }
-    return (h >>> 0).toString(36);
-}
 
 /** Net change in raw-HTML container depth on one line (inline code ignored). */
 function htmlDepthDelta(line: string): number {
@@ -173,15 +160,13 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
     }
 
     const defs = refDefs.length ? `\n\n${refDefs.join("\n")}` : "";
-    const seen = new Map<string, number>();
+    // PERF-E7: the preview reconciles React keys by text. Hashing each
+    // chunk here also rescanned appended reference definitions every time.
     return groupRanges(ranges, lines, chunkChars).map(({ start: s, end }) => {
         let e = end;
         while (e > s && lines[e - 1].trim() === "") e--;
         const own = lines.slice(s, e).join("\n");
         const text = defs && own.includes("[") ? own + defs : own;
-        const h = hash(text);
-        const n = seen.get(h) ?? 0;
-        seen.set(h, n + 1);
-        return { key: `${h}:${n}`, text, lineOffset: s };
+        return { text, lineOffset: s };
     });
 }

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { splitMarkdownBlocks } from "./markdownBlocks";
+import { reconcileBlockKeys } from "../components/MarkdownPreview";
 
 const texts = (body: string) => splitMarkdownBlocks(body, 0)?.map((b) => b.text);
 
@@ -40,15 +41,12 @@ describe("splitMarkdownBlocks (PERF-02)", () => {
     it("gives unchanged blocks the same key when blocks above them change", () => {
         const before = splitMarkdownBlocks("intro\n\n## Keep\n\nbody", 0)!;
         const after = splitMarkdownBlocks("intro edited\nwith a new line\n\n## Keep\n\nbody", 0)!;
-        expect(after[1].key).toBe(before[1].key);
-        expect(after[2].key).toBe(before[2].key);
-        expect(after[0].key).not.toBe(before[0].key);
+        let id = 0;
+        const alloc = () => `k${++id}`;
+        const initial = reconcileBlockKeys(null, before, alloc);
+        const updated = reconcileBlockKeys(initial, after, alloc);
+        expect(updated.map((b) => b.stableKey)).toEqual(initial.map((b) => b.stableKey));
         expect(after[1].lineOffset).toBe(before[1].lineOffset + 1);
-    });
-
-    it("keys identical blocks by occurrence so React keys stay unique", () => {
-        const keys = splitMarkdownBlocks("---\n\ntext\n\n---", 0)!.map((b) => b.key);
-        expect(new Set(keys).size).toBe(3);
     });
 
     it("renders footnote documents whole (footnotes number across the document)", () => {
@@ -73,9 +71,9 @@ describe("splitMarkdownBlocks (PERF-02)", () => {
         const body = Array.from({ length: 30 }, (_, i) => para(i)).join("\n\n");
         const chunks = splitMarkdownBlocks(body)!;
         expect(chunks.length).toBeGreaterThan(3);
-        // Editing the last paragraph leaves every earlier chunk's key alone.
+        // Editing the last paragraph leaves every earlier chunk intact.
         const edited = splitMarkdownBlocks(body.replace(para(29), `${para(29)} edited`))!;
-        expect(edited.slice(0, -1).map((c) => c.key)).toEqual(chunks.slice(0, -1).map((c) => c.key));
+        expect(edited.slice(0, -1)).toEqual(chunks.slice(0, -1));
     });
 
     it("handles an empty body and trailing blank lines", () => {

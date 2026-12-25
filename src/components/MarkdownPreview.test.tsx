@@ -11,6 +11,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { setRemoteImages } from "../utils/persistence";
 import config from "../../src-tauri/tauri.conf.json";
 import { MarkdownPreview, reconcileBlockKeys, sourceLineOf } from "./MarkdownPreview";
+import { splitMarkdownBlocks } from "../utils/markdownBlocks";
 import { useState } from "react";
 import { changeLocale, ensureAllLocalesLoaded } from "../i18n";
 
@@ -761,16 +762,23 @@ describe("shared frozen processor & security equivalence (PERF-A1)", () => {
 });
 
 describe("stable block keys across in-place edits (PERF-A4)", () => {
+    it("keeps distinct keys for repeated sections when a new section is inserted", () => {
+        let id = 0;
+        const alloc = () => `k${++id}`;
+        const section = "## Same\n\nRead [the docs][d].";
+        const body = `${section}\n\n${section}\n\n## End\n\n[d]: https://example.com`;
+        const before = reconcileBlockKeys(null, splitMarkdownBlocks(body)!, alloc);
+        const after = reconcileBlockKeys(before, splitMarkdownBlocks("## New\n\n" + body)!, alloc);
+        expect(before.map((block) => block.stableKey)).toEqual(["k1", "k2", "k3"]);
+        expect(after.map((block) => block.stableKey)).toEqual(["k4", "k1", "k2", "k3"]);
+    });
+
     it("reconcileBlockKeys preserves keys for prefix, suffix, and in-place edited chunk", () => {
         let id = 0;
         const alloc = () => `k${++id}`;
         const initial = reconcileBlockKeys(
             null,
-            [
-                { key: "a:0", text: "# One", lineOffset: 0 },
-                { key: "b:0", text: "Middle v1", lineOffset: 2 },
-                { key: "c:0", text: "# Two", lineOffset: 4 },
-            ],
+            splitMarkdownBlocks("# One\n\nMiddle v1\n\n# Two", 0)!,
             alloc,
         );
         expect(initial.map((b) => b.stableKey)).toEqual(["k1", "k2", "k3"]);
@@ -778,11 +786,7 @@ describe("stable block keys across in-place edits (PERF-A4)", () => {
         // Editing only the middle chunk preserves all 3 keys in place.
         const edited = reconcileBlockKeys(
             initial,
-            [
-                { key: "a:0", text: "# One", lineOffset: 0 },
-                { key: "b2:0", text: "Middle v2", lineOffset: 2 },
-                { key: "c:0", text: "# Two", lineOffset: 4 },
-            ],
+            splitMarkdownBlocks("# One\n\nMiddle v2\n\n# Two", 0)!,
             alloc,
         );
         expect(edited.map((b) => b.stableKey)).toEqual(["k1", "k2", "k3"]);
@@ -790,12 +794,7 @@ describe("stable block keys across in-place edits (PERF-A4)", () => {
         // Inserting a new chunk allocates a fresh key only for the inserted one.
         const inserted = reconcileBlockKeys(
             edited,
-            [
-                { key: "a:0", text: "# One", lineOffset: 0 },
-                { key: "b2:0", text: "Middle v2", lineOffset: 2 },
-                { key: "new:0", text: "Brand new", lineOffset: 4 },
-                { key: "c:0", text: "# Two", lineOffset: 6 },
-            ],
+            splitMarkdownBlocks("# One\n\nMiddle v2\n\nBrand new\n\n# Two", 0)!,
             alloc,
         );
         expect(inserted.map((b) => b.stableKey)).toEqual(["k1", "k2", "k4", "k3"]);
