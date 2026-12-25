@@ -355,6 +355,13 @@ export function useReaderEditor(options: Options) {
         } else h.undo.push({ change, before: from, after: to, group, time: now });
         h.redo = [];
         while (h.undo.length > 200 || h.undo.reduce((size, entry) => size + entry.change.before.length + entry.change.after.length, 0) > 1_000_000) h.undo.shift();
+        // PERF-E9: V8 can keep an entire document alive behind a slice of
+        // 13 or more UTF-16 units. Detach only the retained change, after
+        // grouping and eviction, so the history budget reflects its size.
+        const last = h.undo[h.undo.length - 1];
+        if (last && (last.change.before.length >= 13 || last.change.after.length >= 13) && typeof structuredClone === "function") {
+            last.change = structuredClone(last.change);
+        }
     }
 
     function publish(next: string) {

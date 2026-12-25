@@ -256,6 +256,23 @@ describe("optional Reader editing (#213)", () => {
         fireEvent.click(screen.getByRole("button", { name: "Redo", exact: true }));
         expect(screen.getByLabelText("Source Markdown").textContent).toBe(original.replace("# Heading", "# Changed heading"));
     });
+    it("round-trips both long fragments of a Reader replacement (PERF-E9)", async () => {
+        render(<EditablePreview />);
+        startReaderSession();
+        fireEvent.pointerDown(await screen.findByRole("heading", { name: /^Heading\b/ }));
+        const block = await screen.findByRole("textbox", { name: "Reader text block" });
+        const first = "First pasted heading with accents café";
+        const second = "Second replacement with Japanese 日本語";
+        for (const text of [first, second]) {
+            block.textContent = text;
+            fireEvent.input(block);
+        }
+        fireEvent.click(screen.getByRole("button", { name: "Done", exact: true }));
+        fireEvent.click(screen.getByRole("button", { name: "Undo", exact: true }));
+        expect(screen.getByLabelText("Source Markdown").textContent).toBe(original.replace("Heading", first));
+        fireEvent.click(screen.getByRole("button", { name: "Redo", exact: true }));
+        expect(screen.getByLabelText("Source Markdown").textContent).toBe(original.replace("Heading", second));
+    });
     it("splits a heading with Enter without losing its text or the remainder", async () => {
         render(<EditablePreview />);
         startReaderSession();
