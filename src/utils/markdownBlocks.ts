@@ -159,10 +159,14 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
         while (j < lines.length && lines[j].trim() === "") j++;
         if (j >= lines.length) break;
         const next = lines[j];
-        if (/^\s/.test(next) || LIST_ITEM.test(next) || next.startsWith(":")) continue;
-        ranges.push({ start, end: i });
-        start = -1;
-        i = j - 1; // resume at the next block's first line
+        const continuesBlock = /^\s/.test(next) || LIST_ITEM.test(next) || next.startsWith(":");
+        if (!continuesBlock) {
+            ranges.push({ start, end: i });
+            start = -1;
+        }
+        // PERF-E1: skip the entire blank run even inside a loose list. Keeping
+        // start preserves the blanks without scanning them again on every line.
+        i = j - 1;
     }
     if (start !== -1) {
         // Without the blank lines a saved file ends with: they made a long table
