@@ -19,3 +19,13 @@ it("keeps a sample inside a longer fence, and the note after it", () => {
 it("reads the alias Obsidian writes in tables", () => {
     expect(rewriteWikilinksOutsideCode("| [[Note\\|alias]] |")).toBe("| [alias](wikilink:Note) |");
 });
+
+it("tracks comment, fence and math boundaries on lines without links (PERF-E5)", () => {
+    const note = [
+        "start %%hidden", "plain text", "`code`", "%%tail", "~~~", "[[literal]]", "~~~",
+        "$$", "[[math]]", "$$", "plain", "see [[Ideas]]",
+    ];
+    const stripped = stripNoteComments(note.join("\n"));
+    expect(stripped).toBe(["start ", "", "", "tail", ...note.slice(4)].join("\n"));
+    expect(rewriteWikilinksOutsideCode(stripped)).toBe(stripped.replace("[[Ideas]]", "[Ideas](wikilink:Ideas)"));
+});
