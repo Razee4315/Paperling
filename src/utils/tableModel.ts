@@ -12,7 +12,7 @@
  * length, so a "Format table" pass tidies hand-edited tables).
  */
 
-import type { EditorState, EditorResult } from "./editorActions";
+import { lineStartIndex, lineEndIndex, type EditorState, type EditorResult } from "./editorActions";
 
 export type Align = "none" | "left" | "center" | "right";
 
@@ -44,10 +44,7 @@ export type TableOp =
 
 const SEPARATOR_RE = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
 
-const isPipeRow = (line: string): boolean => {
-    const t = line.trim();
-    return t.length > 0 && t.includes("|");
-};
+const isPipeRow = (line: string): boolean => line.includes("|");
 
 const isSeparatorRow = (line: string): boolean => SEPARATOR_RE.test(line) && line.includes("-");
 
@@ -87,36 +84,33 @@ export function parseTable(lines: string[]): TableModel {
  *  block is a run of consecutive pipe rows whose second line is an alignment
  *  separator. */
 export function findTableAt(text: string, pos: number): TableRegion | null {
-    const lines = text.split("\n");
-    const starts: number[] = [];
-    let acc = 0;
-    for (const ln of lines) {
-        starts.push(acc);
-        acc += ln.length + 1; // +1 for the '\n'
+    // PERF-E3: walk out from the caret instead of indexing every line of
+    // the document. A caret on a newline belongs to the row before it.
+    const caret = clamp(pos, 0, text.length);
+    let from = lineStartIndex(text, caret);
+    let to = lineEndIndex(text, caret);
+    const current = text.slice(from, to);
+    if (!isPipeRow(current)) return null;
+
+    const lines = [current];
+    while (from > 0) {
+        const prev = lineStartIndex(text, from - 1);
+        const line = text.slice(prev, from - 1);
+        if (!isPipeRow(line)) break;
+        lines.push(line);
+        from = prev;
     }
-    // Which line is the caret on? (a caret at a line's end still belongs to it)
-    let caretLine = 0;
-    for (let i = 0; i < lines.length; i++) {
-        const start = starts[i];
-        const end = start + lines[i].length;
-        if (pos >= start && pos <= end) { caretLine = i; break; }
-        if (pos > end) caretLine = i; // past this line; keep advancing
+    lines.reverse();
+    while (to < text.length) {
+        const next = lineEndIndex(text, to + 1);
+        const line = text.slice(to + 1, next);
+        if (!isPipeRow(line)) break;
+        lines.push(line);
+        to = next;
     }
-    if (!isPipeRow(lines[caretLine])) return null;
 
-    let top = caretLine;
-    while (top > 0 && isPipeRow(lines[top - 1])) top--;
-    let bot = caretLine;
-    while (bot < lines.length - 1 && isPipeRow(lines[bot + 1])) bot++;
-
-    // Need at least a header + separator, and the 2nd line must be a separator.
-    if (bot - top < 1) return null;
-    if (!isSeparatorRow(lines[top + 1])) return null;
-
-    const from = starts[top];
-    const to = starts[bot] + lines[bot].length;
-    const model = parseTable(lines.slice(top, bot + 1));
-    return { from, to, text: text.slice(from, to), model };
+    if (lines.length < 2 || !isSeparatorRow(lines[1])) return null;
+    return { from, to, text: text.slice(from, to), model: parseTable(lines) };
 }
 
 /** Which (lineIndex, colIndex) does an absolute offset land on inside a region?
