@@ -108,6 +108,21 @@ describe("collectStaticDomMatches across formatting (FIND-11)", () => {
         expect(found("<p>paper\nplanes, paper\u00a0planes</p>", "paper planes")).toHaveLength(2);
     });
 
+    it("preserves whitespace offsets and stops at the nearest nested block", () => {
+        const html = "<section><div><b>paper</b> \t<i>planes</i></div><div>fly</div></section>";
+        expect(found(html, "paper\u2009 planes")).toEqual(["paper \tplanes"]);
+        expect(found(html, "planesfly")).toEqual([]);
+        expect(found("<table><tr><td><b>paper</b></td><td>planes</td></tr></table>", "paperplanes")).toEqual([]);
+    });
+
+    it("uses native block matching on foreign elements", () => {
+        const el = root("paper");
+        const foreign = document.createElementNS("http://www.w3.org/2000/svg", "DIV");
+        foreign.textContent = "planes";
+        el.append(foreign);
+        expect(collectStaticDomMatches(el, "paperplanes", false)).toHaveLength(foreign.matches("div") ? 0 : 1);
+    });
+
     it("never joins two blocks, or text around skipped controls' labels", () => {
         expect(found("<p>paper</p><p>planes</p><ul><li>paper<ul><li>planes</li></ul></li></ul>", "paperplanes")).toEqual([]);
         expect(found("<h2><span>Title</span><button>link</button></h2>", "titlelink")).toEqual([]);
