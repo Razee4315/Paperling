@@ -154,6 +154,24 @@ describe("optional Reader editing (#213)", () => {
         await waitFor(() => expect(screen.queryByRole("textbox", { name: "Reader text block" })).toBeNull());
         expect(screen.getByText("Plain", { exact: false, selector: "p" })).toBeInTheDocument();
     });
+    it("undoes and redoes a typing group as one change (PERF-E4)", async () => {
+        render(<EditablePreview />);
+        startReaderSession();
+        fireEvent.pointerDown(await screen.findByRole("heading", { name: /^Heading\b/ }));
+        const block = await screen.findByRole("textbox", { name: "Reader text block" });
+        for (const letter of ["a", "b", "c"]) {
+            fireEvent(block, new InputEvent("beforeinput", { bubbles: true, inputType: "insertText" }));
+            block.textContent += letter;
+            fireEvent.input(block);
+        }
+        const edited = original.replace("# Heading", "# Headingabc");
+        expect(screen.getByLabelText("Source Markdown").textContent).toBe(edited);
+        fireEvent.click(screen.getByRole("button", { name: "Done", exact: true }));
+        fireEvent.click(screen.getByRole("button", { name: "Undo", exact: true }));
+        expect(screen.getByLabelText("Source Markdown").textContent).toBe(original);
+        fireEvent.click(screen.getByRole("button", { name: "Redo", exact: true }));
+        expect(screen.getByLabelText("Source Markdown").textContent).toBe(edited);
+    });
     it("ends an edit on a tab switch and refuses specialized blocks", async () => {
         const onChange = vi.fn();
         const { rerender } = renderPreview("Plain text\n\nSome <b>Other</b> html", { onContentChange: onChange, docKey: "a" });
