@@ -22,13 +22,13 @@ const INDENT = "  "; // 2 spaces — markdown-friendly nested lists
 
 /* ---------- Selection / line helpers ---------- */
 
-const lineStartIndex = (text: string, pos: number): number => {
+export const lineStartIndex = (text: string, pos: number): number => {
     if (pos <= 0) return 0;
     const nl = text.lastIndexOf("\n", pos - 1);
     return nl === -1 ? 0 : nl + 1;
 };
 
-const lineEndIndex = (text: string, pos: number): number => {
+export const lineEndIndex = (text: string, pos: number): number => {
     const idx = text.indexOf("\n", pos);
     return idx === -1 ? text.length : idx;
 };

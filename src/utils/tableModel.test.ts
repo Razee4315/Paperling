@@ -110,6 +110,16 @@ describe("findTableAt", () => {
         const r = findTableAt(doc, doc.indexOf("Alice"))!;
         expect(doc.slice(r.from, r.to)).toBe(SIMPLE);
     });
+
+    it("assigns newlines to the preceding row and stops at adjacent blank lines", () => {
+        const text = "\n" + SIMPLE + "\n\n" + SIMPLE;
+        const end = 1 + SIMPLE.length;
+        expect(findTableAt(text, 0)).toBeNull();
+        expect(findTableAt(text, 1)!.from).toBe(1);
+        expect(findTableAt(text, end)!.text).toBe(SIMPLE);
+        expect(findTableAt(text, end + 1)).toBeNull();
+        expect(findTableAt(text, text.length)!.from).toBe(end + 2);
+    });
 });
 
 describe("locateCell", () => {
