@@ -106,7 +106,23 @@ function createStaticOrLiveRange(startNode: Text, start: number, endNode: Text, 
 
 /** Blocks a reader sees as separate pieces of text: a match never runs from
  *  one into the next. */
-const TEXT_BLOCKS = "p,li,h1,h2,h3,h4,h5,h6,td,th,dt,dd,pre,summary,figcaption,blockquote,div,section,article,ul,ol,dl,table";
+const TEXT_BLOCKS = new Set([
+    "p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "td", "th", "dt", "dd",
+    "pre", "summary", "figcaption", "blockquote", "div", "section", "article", "ul", "ol", "dl", "table",
+]);
+const TEXT_BLOCK_SELECTOR = [...TEXT_BLOCKS].join(",");
+
+// PERF-E6: these selectors are all bare tag names. Walk to the nearest
+// block without evaluating the full selector list on every text node.
+function textBlock(parent: Element | null): Element | null {
+    while (parent instanceof HTMLElement) {
+        if (TEXT_BLOCKS.has(parent.localName)) return parent;
+        parent = parent.parentElement;
+    }
+    // SVG and MathML can have mixed-case local names. Keep the browser's
+    // selector semantics for these elements and their ancestors.
+    return parent?.closest(TEXT_BLOCK_SELECTOR) ?? null;
+}
 
 /** Lower-case without moving any offset (a few letters grow, such as "İ"). */
 function foldCase(text: string): string {
@@ -140,7 +156,8 @@ export function collectStaticDomMatches(
 ): AbstractRange[] {
     const found: AbstractRange[] = [];
     const prepare = (text: string) => {
-        const spaced = text.replace(/[\s\u00a0]/g, " ");
+        // Normalize one character at a time, skipping spaces that already match.
+        const spaced = text.replace(/[^\S ]/g, " ");
         return caseSensitive ? spaced : foldCase(spaced);
     };
     const needle = prepare(query);
@@ -172,7 +189,7 @@ export function collectStaticDomMatches(
     while ((node = walker.nextNode()) && found.length < MAX_DOM_MATCHES) {
         const textNode = node as Text;
         if (!textNode.data) continue;
-        const owner = textNode.parentElement?.closest(TEXT_BLOCKS) ?? null;
+        const owner = textBlock(textNode.parentElement);
         if (owner !== block) {
             flush();
             block = owner;
