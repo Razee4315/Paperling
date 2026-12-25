@@ -34,16 +34,6 @@ function islandKind(node: Element): ReaderIslandKind {
     return node.matches("mark") ? "highlight" : "tag";
 }
 
-function countNewlines(text: string): number {
-    let n = 0;
-    let i = text.indexOf("\n");
-    while (i !== -1) {
-        n++;
-        i = text.indexOf("\n", i + 1);
-    }
-    return n;
-}
-
 /** READ-05: pair each rendered island with the source it came from, in order.
  * The block is editable only when both sides agree on every island's kind;
  * any disagreement (math not rendered yet, syntax the preview read differently)
@@ -238,8 +228,7 @@ export function useReaderEditor(options: Options) {
         if (source() !== latest.current.renderedContentRef.current) return false;
         void preloadReaderConverter().catch(() => {});
         const doc = source();
-        const parsed = parseFrontmatter(doc);
-        fmOffsetRef.current = parsed.hasFrontmatter ? countNewlines(doc) - countNewlines(parsed.body) : 0;
+        fmOffsetRef.current = parseFrontmatter(doc).lineOffset;
         lineStartsRef.current = computeLineStarts(doc);
         shiftsRef.current = [];
         uneditable.current = new WeakSet();

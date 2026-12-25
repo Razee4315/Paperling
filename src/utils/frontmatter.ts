@@ -14,6 +14,8 @@ export type FrontmatterValue = string | number | boolean | string[];
 export interface FrontmatterResult {
     /** Body markdown with the frontmatter block stripped. */
     body: string;
+    /** Number of source line breaks removed before the body. */
+    lineOffset: number;
     /** Parsed key-value map. Empty object if no frontmatter present. */
     data: Record<string, FrontmatterValue>;
     /** Keys whose YAML structure is nested/multiline and read-only in the card. */
@@ -105,7 +107,7 @@ function looksLikeYamlFrontmatter(yaml: string): boolean {
 export function parseFrontmatter(source: string): FrontmatterResult {
     const match = matchFrontmatter(source);
     if (!match || !looksLikeYamlFrontmatter(match[1])) {
-        return { body: source, data: {}, hasFrontmatter: false };
+        return { body: source, lineOffset: 0, data: {}, hasFrontmatter: false };
     }
 
     const yaml = match[1];
@@ -194,7 +196,10 @@ export function parseFrontmatter(source: string): FrontmatterResult {
         i++;
     }
 
-    return { body, data, complexKeys, hasFrontmatter: true };
+    // PERF-E8: each YAML line and the opening fence end in a newline.
+    // Only the closing fence can end at EOF without a line break.
+    const lineOffset = lines.length + (match[0].endsWith("\n") ? 2 : 1);
+    return { body, lineOffset, data, complexKeys, hasFrontmatter: true };
 }
 
 const formatScalar = (v: string | number | boolean, inArray = false): string => {
