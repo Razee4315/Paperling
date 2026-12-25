@@ -5,8 +5,22 @@ describe("parseFrontmatter", () => {
     it("returns the source unchanged when there is no frontmatter", () => {
         const r = parseFrontmatter("# Just a heading");
         expect(r.hasFrontmatter).toBe(false);
+        expect(r.lineOffset).toBe(0);
         expect(r.body).toBe("# Just a heading");
         expect(r.data).toEqual({});
+    });
+
+    it("counts only removed line breaks, including an optional closing newline", () => {
+        for (const eol of ["\n", "\r\n"]) {
+            for (const close of ["---", "..."]) {
+                const header = ["---", "title: Test", "", "# note", close].join(eol);
+                expect(parseFrontmatter(header).lineOffset).toBe(4);
+                const body = eol + "first" + eol + "second";
+                const parsed = parseFrontmatter(header + eol + body);
+                expect(parsed.lineOffset).toBe(5);
+                expect(parsed.body).toBe(body);
+            }
+        }
     });
 
     it("parses scalars, inline arrays, block arrays, booleans, and numbers", () => {

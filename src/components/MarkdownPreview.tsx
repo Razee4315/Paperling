@@ -1736,13 +1736,8 @@ function MarkdownPreviewImpl({
     // entry is off by the number of frontmatter lines.
     const fmOffsetRef = useRef(0);
 
-    const { body: parsedBody, data: frontmatter, complexKeys, hasFrontmatter, fmOffset } = useMemo(() => {
-        const res = parseFrontmatter(previewContent);
-        const offset = res.hasFrontmatter
-            ? Math.max(0, countNewlines(previewContent) - countNewlines(res.body))
-            : 0;
-        return { ...res, fmOffset: offset };
-    }, [previewContent]);
+    const { body: parsedBody, data: frontmatter, complexKeys, hasFrontmatter, lineOffset: fmOffset } = useMemo(
+        () => parseFrontmatter(previewContent), [previewContent]);
     fmOffsetRef.current = fmOffset;
 
     // Pre-process wikilinks: [[Foo]] and [[Foo|alias]] → [alias](wikilink:Foo).
