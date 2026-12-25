@@ -454,6 +454,16 @@ export function rewriteWikilinksOutsideCode(body: string): string {
             out.push(line);
             continue;
         }
+        // PERF-E5: fence and math delimiters matter on every line. Only
+        // split protected spans on lines that could contain a link.
+        if (!line.includes("[[")) {
+            out.push(line);
+            continue;
+        }
+        if (!line.includes("`") && !line.includes("$")) {
+            out.push(rewriteWikilinks(line));
+            continue;
+        }
         out.push(
             line
                 .split(INLINE_PROTECTED_RE)

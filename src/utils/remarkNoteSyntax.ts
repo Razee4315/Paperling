@@ -175,9 +175,16 @@ export function stripNoteComments(body: string): string {
             out.push(line);
             continue;
         }
+        // PERF-E5: no delimiter can change the comment state on this line.
+        // Keep a blank line inside multiline comments for source offsets.
+        if (!line.includes("%%")) {
+            out.push(inComment ? "" : line);
+            continue;
+        }
         let result = "";
         // Inline code spans (odd indices) are literal: `50%%` in code is text.
-        line.split(/(`+[^`]*`+)/).forEach((segment, i) => {
+        const segments = line.includes("`") ? line.split(/(`+[^`]*`+)/) : [line];
+        segments.forEach((segment, i) => {
             if (i % 2 === 1) {
                 if (!inComment) result += segment;
                 return;
