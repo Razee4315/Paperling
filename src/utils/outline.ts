@@ -7,6 +7,7 @@
  * and content-relative, the same numbering the editor and preview use.
  */
 
+import { displayMathEnd } from "./codeFence";
 import { stripInlineMarkdown } from "./saveName";
 
 export interface OutlineHeading {
@@ -81,6 +82,14 @@ export function extractHeadings(content: string): OutlineHeading[] {
             if (open) {
                 fence = { char: open[1][0], len: open[1].length };
                 blockFloor = i + 1;
+                continue;
+            }
+        }
+        if (ch === 92 || ch === 36) {
+            const end = displayMathEnd(lines, i);
+            if (end >= i) {
+                i = end;
+                blockFloor = end + 1;
                 continue;
             }
         }

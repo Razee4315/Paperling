@@ -230,6 +230,9 @@ function unprotectedSyntax(source: string): string {
     if (!source.includes("`") && !source.includes("\\")) return source;
     const literal: { from: number; to: number }[] = [];
     markdownLanguage.parser.parse(source).iterate({ enter(node) {
+        // Lezer sees TeX delimiters as Markdown escapes. Keep them visible
+        // to the island matcher, but still mask escaped slashes and code.
+        if (node.name === "Escape" && "()[]".includes(source[node.from + 1])) return;
         if (node.name === "InlineCode" || node.name === "Escape") {
             literal.push({ from: node.from, to: node.to });
             return false;
@@ -250,7 +253,7 @@ export interface ReaderIsland { kind: ReaderIslandKind; text: string; from: numb
 // Leftmost match wins, mirroring the preview: inline math shields what it
 // contains from the wikilink/tag passes, and `![[embed]]` is an image, not a
 // link, so it stays out (and keeps its block read-only).
-const ISLAND_RE = /(?<task>(?<=^[ \t>]*(?:[-*+]|\d+[.)])[ \t]+)\[[ xX]\](?=[ \t]))|(?<math>(?<!\$)\$(?:[^\s$]|[^\s$][^\n$]*?[^\s$])\$(?!\$))|(?<wikilink>(?<!!)\[\[[^\]|\n]+?(?:\|[^\]\n]+)?\]\])|(?<highlight>==[^=\n]+?==)|(?<tag>(?<=^|\s)#[\p{L}\p{N}_/-]*[\p{L}_/-][\p{L}\p{N}_/-]*)/gmu;
+const ISLAND_RE = /(?<task>(?<=^[ \t>]*(?:[-*+]|\d+[.)])[ \t]+)\[[ xX]\](?=[ \t]))|(?<math>\\\((?:[^\\\n]|\\[^()\n])+\\\)|(?<!\$)\$(?:[^\s$]|[^\s$][^\n$]*?[^\s$])\$(?!\$))|(?<wikilink>(?<!!)\[\[[^\]|\n]+?(?:\|[^\]\n]+)?\]\])|(?<highlight>==[^=\n]+?==)|(?<tag>(?<=^|\s)#[\p{L}\p{N}_/-]*[\p{L}_/-][\p{L}\p{N}_/-]*)/gmu;
 
 function extractIslands(source: string, syntax: string): ReaderIsland[] {
     const islands: ReaderIsland[] = [];
@@ -311,6 +314,8 @@ export function readerEditRange(
         }
         syntax = masked + rawSyntax.slice(cursor);
     }
+    // Display equations stay read-only in Reader, just like $$ blocks.
+    if (syntax.includes("\\(") || (syntax.includes("\\[") && syntax.includes("\\]"))) return null;
     if (UNSUPPORTED_SYNTAX_RE.test(syntax) || UNSHOWN_LINK_RE.test(syntax)) return null;
     return { start, end, source, islands };
 }
