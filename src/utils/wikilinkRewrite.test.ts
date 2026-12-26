@@ -40,6 +40,11 @@ describe("rewriteWikilinksOutsideCode (NAV-08)", () => {
         );
     });
 
+    it("protects TeX math from link rewriting and resumes after the closing bracket", () => {
+        const tex = "\\(f[[i]]\\)\n\\[\ng[[j]]\n\\]";
+        expect(rewriteWikilinksOutsideCode(tex + "\n[[Real]]")).toBe(tex + "\n[Real](wikilink:Real)");
+    });
+
     it("leaves [[...]] inside block math untouched", () => {
         const doc = "$$\nm[[i]] = 0\n$$\n[[Real]]";
         expect(rewriteWikilinksOutsideCode(doc)).toBe(
