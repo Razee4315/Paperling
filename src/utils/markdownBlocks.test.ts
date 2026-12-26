@@ -20,8 +20,15 @@ describe("splitMarkdownBlocks (PERF-02)", () => {
 
     it("keeps $$ math blocks and HTML comments whole", () => {
         expect(texts("$$\na\n\nb\n$$\n\nnext")).toEqual(["$$\na\n\nb\n$$", "next"]);
+        expect(texts("$$meta\na\n\nb\n$$\n\nnext")).toEqual(["$$meta\na\n\nb\n$$", "next"]);
         expect(texts("$$x$$\n\nnext")).toEqual(["$$x$$", "next"]);
         expect(texts("<!-- one\n\ntwo -->\n\nnext")).toEqual(["<!-- one\n\ntwo -->", "next"]);
+    });
+
+    it("keeps TeX displays intact without swallowing later blocks after an unmatched opener", () => {
+        const equation = "\\[\na\n\n=\nb\n\\]";
+        expect(texts(equation + "\n\nnext")).toEqual([equation, "next"]);
+        expect(texts("\\[oops\n\nnext")).toEqual(["\\[oops", "next"]);
     });
 
     it("keeps raw-HTML containers like <details> together with their markdown body", () => {

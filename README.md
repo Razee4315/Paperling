@@ -97,7 +97,7 @@ Dark, Graphite, Nord, Midnight, Light, Paper, and Dracula — all tuned for WCAG
 
 - **GitHub Flavored Markdown** with task lists, tables, strikethrough
 - **Code blocks** with syntax highlighting and one-click copy; wide ones grow past the reading column
-- **Math** via KaTeX (`$inline$`, `$$block$$`) — loaded only when needed
+- **Math** via KaTeX with `$...$` or `\(...\)` inline and `$$...$$` or `\[...\]` for display equations — loaded only when needed
 - **Chemistry** via mhchem — `$\ce{2 H2 + O2 -> 2 H2O}$`, ions, isotopes, Kröger-Vink defects
 - **Mermaid diagrams** (` ```mermaid `) — flowcharts, sequence, class, state, gantt, ER, mindmaps; zoom, pan, fullscreen, copy as PNG, save as SVG
 - **Callouts, #tags and %%comments%%** — Obsidian-style `> [!NOTE]` boxes (foldable), tag pills that search your folder, hidden comments

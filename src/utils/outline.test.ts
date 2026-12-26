@@ -29,6 +29,14 @@ describe("extractHeadings (TOC-03)", () => {
         expect(extractHeadings(md)).toEqual([{ text: "Real", level: 1, line: 5 }]);
     });
 
+    it("keeps equation lines out of the outline without hiding real headings", () => {
+        const md = "\\[\na\n=\nb\n\\]\n\nReal\n====\n\n\\[unclosed\n\n# Next";
+        expect(extractHeadings(md)).toEqual([
+            { text: "Real", level: 1, line: 7 },
+            { text: "Next", level: 1, line: 12 },
+        ]);
+    });
+
     it("ignores empty ATX headings", () => {
         expect(extractHeadings("#\n\n## \n\n## ok")).toEqual([{ text: "ok", level: 2, line: 5 }]);
     });

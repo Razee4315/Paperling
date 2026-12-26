@@ -131,6 +131,70 @@ function renderPreview(content: string, extraProps: Record<string, unknown> = {}
     );
 }
 
+describe("TeX math delimiters (#353)", () => {
+    it("loads KaTeX without dollars and keeps a lone equals sign out of headings", async () => {
+        const note = String.raw`Intensity \(I_\lambda\).
+
+\[
+\frac{dI_\lambda}{ds}
+=
+-\alpha_\lambda I_\lambda + j_\lambda
+\]
+
+After`;
+        const { container } = renderPreview(note);
+        await waitFor(() => expect(container.querySelectorAll(".katex")).toHaveLength(2), { timeout: 10000 });
+        expect(container.querySelectorAll(".katex-display")).toHaveLength(1);
+        expect(container.querySelector("h1, .katex-error")).toBeNull();
+        expect(container.querySelector(".katex-display annotation")?.textContent).toContain("\\frac{dI_\\lambda}{ds}\n=");
+        expect(sourceLineOf(screen.getByText("After"))).toBe(9);
+    }, 15000);
+
+    it("keeps incomplete delimiters from capturing later code or another equation", async () => {
+        const { container } = renderPreview("\\[oops\n\n- item\n\n~~~\n\\]\n~~~\n\n\\(unfinished \\(x\\)");
+        await waitFor(() => expect(container.querySelector(".katex annotation")?.textContent).toBe("x"));
+        expect(container.querySelectorAll(".katex")).toHaveLength(1);
+        expect(container.querySelector("li")?.textContent).toContain("item");
+        expect(container.querySelector("pre code")?.textContent).toContain("\\]");
+    });
+
+    it("mixes all four forms and leaves escaped delimiters and code literal", async () => {
+        const note = [
+            String.raw`\(a\) and $b$`, "\\[c\\]  ", "$$d$$",
+            String.raw`\\(literal\\)`, "`\\(code\\)`", "~~~\n\\[sample\\]\n~~~",
+        ].join("\n\n");
+        const { container } = renderPreview(note);
+        await waitFor(() => expect(container.querySelectorAll(".katex")).toHaveLength(4));
+        expect(Array.from(container.querySelectorAll(".katex-display annotation"), n => n.textContent)).toEqual(["c", "d"]);
+        expect(screen.getByText("\\(code\\)", { selector: "code" })).toBeInTheDocument();
+        expect(container.querySelector("pre code")?.textContent).toContain("\\[sample\\]");
+    });
+
+    it("keeps commands, list-like lines and doubled backslashes inside a display", async () => {
+        const tex = String.raw`\begin{aligned}
+x &= a \\[4pt]
+y &= b
+- c
+\end{aligned}`;
+        const { container } = renderPreview(["\\[", tex, "\\]"].join("\n"));
+        await waitFor(() => expect(container.querySelector(".katex-display annotation")?.textContent).toBe(tex));
+        expect(container.querySelector("ul, .katex-error")).toBeNull();
+    });
+
+    it("preserves the original delimiters when editing adjacent text in Reader", async () => {
+        const note = String.raw`See \(x_1\) and $y$.`;
+        const change = vi.fn();
+        const { container } = renderPreview(note, { liveContent: note, onContentChange: change, docKey: "a" });
+        await waitFor(() => expect(container.querySelectorAll(".katex")).toHaveLength(2));
+        startReaderSession();
+        fireEvent.pointerDown(screen.getByText("See", { exact: false, selector: "p" }));
+        const block = await screen.findByRole("textbox", { name: "Reader text block" });
+        block.firstChild!.textContent = "Compare ";
+        fireEvent.input(block);
+        expect(change).toHaveBeenCalledWith(note.replace("See", "Compare"));
+    });
+});
+
 describe("optional Reader editing (#213)", () => {
     const original = "---\ntitle: Keep\n---\n\n# Heading\n\nPlain **text**.\n\n```diagram\ngraph TD; A-->B\n```\n";
     function EditablePreview() {

@@ -8,7 +8,7 @@
  * preview isn't visible — and split view stuttered on anything long.
  *
  * A boundary is only placed where CommonMark itself would end every open
- * construct: a blank line, outside fenced code / $$ math / HTML comments /
+ * construct: a blank line, outside fenced code / display math / HTML comments /
  * raw-HTML containers, followed by a line that starts at column 0 and is not
  * a list item or a definition (those can continue across blank lines). When
  * in doubt, blocks are simply merged — a larger block is always correct,
@@ -23,6 +23,7 @@
  *    inside the block are unaffected.
  */
 
+import { displayMathEnd } from "./codeFence";
 import { isLargeTable } from "./largeTables";
 
 export interface MarkdownBlock {
@@ -108,7 +109,6 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
     const ranges: { start: number; end: number }[] = [];
     const refDefs: string[] = [];
     let fence: { char: string; len: number } | null = null;
-    let inMath = false;
     let inComment = false;
     let htmlDepth = 0;
     let start = -1; // first line of the current block, -1 = between blocks
@@ -128,10 +128,6 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
             if (close && close[1][0] === fence.char && close[1].length >= fence.len) fence = null;
             continue;
         }
-        if (inMath) {
-            if (line.includes("$$")) inMath = false;
-            continue;
-        }
         if (inComment) {
             if (line.includes("-->")) inComment = false;
             continue;
@@ -141,9 +137,9 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
             fence = { char: open[1][0], len: open[1].length };
             continue;
         }
-        const trimmed = line.trim();
-        if (trimmed.startsWith("$$") && !(trimmed.length > 2 && trimmed.endsWith("$$") && trimmed.length >= 4)) {
-            inMath = true;
+        const mathEnd = displayMathEnd(lines, i);
+        if (mathEnd >= i) {
+            i = mathEnd;
             continue;
         }
         if (/^ {0,3}<!--/.test(line) && !line.includes("-->")) {

@@ -13,6 +13,7 @@ import { urlAttributes } from "html-url-attributes";
 import { common, createLowlight } from "lowlight";
 import remarkGfm from "remark-gfm";
 import remarkFlexibleMarkers from "remark-flexible-markers";
+import remarkTexMath from "../utils/remarkTexMath";
 import remarkSupersub from "../utils/remarkSupersub";
 import { remarkDefinitionList, defListHastHandlers } from "remark-definition-list";
 import remarkCustomHeadingId from "../utils/remarkCustomHeadingId";
@@ -32,7 +33,7 @@ import remarkNoteSyntax, { stripNoteComments } from "../utils/remarkNoteSyntax";
 import { splitMarkdownBlocks, type MarkdownBlock as MarkdownChunk } from "../utils/markdownBlocks";
 import { joinTableTrees, splitLargeTable } from "../utils/largeTables";
 import { FIRST_STEP_CHARS, FIRST_WINDOW, RENDER_ALL_EVENT, WHOLE_NOTE, nextStepChars, visibleBlockCount, widerWindow, type RenderWindow } from "../utils/progressiveBlocks";
-import { createFenceTracker } from "../utils/codeFence";
+import { createFenceTracker, displayMathEnd } from "../utils/codeFence";
 import { rebaseEdit } from "../utils/rebaseEdit";
 import { setShownTask } from "../utils/taskToggle";
 import { isUnsafeRelativePath } from "../utils/documentPaths";
@@ -65,10 +66,12 @@ function OrderedList({ node, children, style, ...props }: React.ComponentProps<"
 // $$...$$ for block math, $...$ for inline math (not preceded/followed by digit
 // to avoid false positives like "$5 and $10"). Bare \ce{...} / \pu{...} also
 // matches, but only to warm the bundle while someone is mid-typing a chemistry
-// block: RENDERING still requires math delimiters ($...$ or $$...$$), because
+// block: RENDERING still requires math delimiters, because
 // nothing converts a bare \ce{} into a math node (#111).
 const MATH_DETECTION_REGEX = /(\$\$[\s\S]+?\$\$)|(^ {0,3}(?:`{3,}|~{3,})[ \t]*math\b)|((?:^|[^\d$])\$(?:[^\s$]|[^\s$][^\n$]*?[^\s$])\$(?!\d))|(\\ce\{)|(\\pu\{)/m;
 const hasMath = (s: string): boolean => {
+    // #353: files using only TeX delimiters must load the same lazy plugins.
+    if ((s.includes("\\(") && s.includes("\\)")) || (s.includes("\\[") && s.includes("\\]"))) return true;
     // PERF-B5: fast-exit before running the multiline regex on prose-only docs.
     if (!s.includes("$") && !s.includes("\\ce{") && !s.includes("\\pu{") && !s.includes("math")) {
         return false;
@@ -393,8 +396,8 @@ const scrollMotion = (): ScrollBehavior =>
 
 const WIKILINK_RE = /(!?)\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]/g;
 // One capture group → String.split keeps protected spans at odd indices:
-// code spans, single-line $$…$$ and inline $…$ are literal text, never links.
-const INLINE_PROTECTED_RE = /(`+[^`]*`+|\$\$[^$]*\$\$|\$[^$\n]+\$)/;
+// code spans and single-line math are literal text, never links.
+const INLINE_PROTECTED_RE = /(`+[^`]*`+|\$\$[^$]*\$\$|\$[^$\n]+\$|\\\((?:[^\\]|\\[^()])*\\\)|\\\[(?:[^\\]|\\[^\[\]])*\\\])/;
 
 function parseEmbedSize(raw: string): { width: number; height?: number } | null {
     const match = /^(\d{1,4})(?:x(\d{1,4}))?$/i.exec(raw.trim());
@@ -437,21 +440,17 @@ export function rewriteWikilinksOutsideCode(body: string): string {
     if (!body.includes("[[")) return body;
     const out: string[] = [];
     const fenced = createFenceTracker();
-    let inBlockMath = false;
-    for (const line of body.split("\n")) {
-        if (!inBlockMath && fenced(line)) {
+    const lines = body.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (fenced(line)) {
             out.push(line);
             continue;
         }
-        // Multi-line $$ block: everything between the $$ fences is literal.
-        if (inBlockMath) {
-            out.push(line);
-            if (line.includes("$$")) inBlockMath = false;
-            continue;
-        }
-        if (/^\s*\$\$\s*$/.test(line)) {
-            inBlockMath = true;
-            out.push(line);
+        const mathEnd = displayMathEnd(lines, i);
+        if (mathEnd >= i) {
+            out.push(lines.slice(i, mathEnd + 1).join("\n"));
+            i = mathEnd;
             continue;
         }
         out.push(
@@ -1381,7 +1380,7 @@ function buildMarkdownProcessor(
     const p: any = unified()
         .use(remarkParse)
         .use(remarkGfm, GFM_OPTIONS);
-    if (mathPlugins) p.use(mathPlugins.remark);
+    if (mathPlugins) p.use(mathPlugins.remark).use(remarkTexMath);
     p.use(remarkFlexibleMarkers)
         .use(remarkSupersub)
         .use(remarkDefinitionList)
@@ -1411,7 +1410,7 @@ function buildTocProcessor(
     const p: any = unified()
         .use(remarkParse)
         .use(remarkGfm, GFM_OPTIONS);
-    if (mathPlugins) p.use(mathPlugins.remark);
+    if (mathPlugins) p.use(mathPlugins.remark).use(remarkTexMath);
     p.use(remarkFlexibleMarkers)
         .use(remarkSupersub)
         .use(remarkDefinitionList)
