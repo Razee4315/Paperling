@@ -813,14 +813,14 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                     were unreachable because the pane never scrolled.
                     SET-02. */}
                 <div className="flex-1 flex flex-col min-w-0 min-h-0">
-                    <header className="flex items-center justify-between px-6 py-3 border-b border-[var(--border)]">
+                    <div className="flex items-center justify-between px-6 py-3 border-b border-[var(--border)]">
                         <h2 className="text-base font-semibold text-[var(--text-primary)]">
                             {t(sections.find((s) => s.id === section)?.labelKey ?? "settings.title")}
                         </h2>
                         <button onClick={onClose} aria-label={t("settings.close")} className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors">
                             <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
                         </button>
-                    </header>
+                    </div>
 
                     <div key={section} className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 [overflow-wrap:anywhere] space-y-6">
                         {section === "appearance" && (

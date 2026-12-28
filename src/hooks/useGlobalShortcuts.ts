@@ -82,9 +82,9 @@ function overlayOwnsKeys(event: KeyboardEvent): boolean {
     // A mobile panel fills the screen. Desktop panels are docked, so keep
     // normal shortcuts elsewhere (including the shortcut to toggle Files)
     // but do not close or change notes while typing a name or AI draft.
-    if (IS_MOBILE) return !!document.querySelector("aside[data-panel]");
+    if (IS_MOBILE) return !!document.querySelector(":is(aside, nav)[data-panel]");
     const target = event.target instanceof Element ? event.target : document.activeElement;
-    return !!target?.closest("aside[data-panel]") && isTextTarget(target);
+    return !!target?.closest(":is(aside, nav)[data-panel]") && isTextTarget(target);
 }
 
 /**

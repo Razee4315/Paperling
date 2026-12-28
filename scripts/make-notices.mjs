@@ -55,13 +55,13 @@ function npmPackages() {
         for (const dep of Object.keys(pkg.dependencies ?? {})) visit(dep, dir);
     };
     for (const name of Object.keys(json(join(root, "package.json")).dependencies)) visit(name, root);
-    return [...seen.values()];
+    return seen;
 }
 
 /** The crates linked into the desktop and Android programs, without build tools. */
 function crates() {
     const found = new Map();
-    for (const target of ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "aarch64-linux-android"]) {
+    for (const target of ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-linux-android"]) {
         const meta = JSON.parse(execFileSync("cargo", ["metadata", "--locked", "--format-version", "1", "--filter-platform", target, "--manifest-path", join(root, "src-tauri", "Cargo.toml")], { encoding: "utf8", maxBuffer: 512 * 1024 * 1024 }));
         const packages = new Map(meta.packages.map((p) => [p.id, p]));
         const nodes = new Map(meta.resolve.nodes.map((n) => [n.id, n]));
@@ -122,13 +122,15 @@ function licenceTexts(dirs) {
     return texts;
 }
 
-const npm = npmPackages();
+const javascript = npmPackages();
+const npm = [...javascript.values()];
 const rust = crates();
 const cargoDirs = JSON.parse(execFileSync("cargo", ["metadata", "--locked", "--format-version", "1", "--manifest-path", join(root, "src-tauri", "Cargo.toml")], { encoding: "utf8", maxBuffer: 512 * 1024 * 1024 })).packages.map((p) => dirname(p.manifest_path));
 const npmDirs = readdirSync(join(root, "node_modules")).flatMap((name) => name.startsWith("@")
     ? readdirSync(join(root, "node_modules", name)).map((sub) => join(root, "node_modules", name, sub))
     : [join(root, "node_modules", name)]);
-const texts = licenceTexts([...npmDirs, ...cargoDirs]);
+// Include nested dependencies when looking up full licence texts.
+const texts = licenceTexts([...new Set([...npmDirs, ...javascript.keys(), ...cargoDirs])]);
 
 const list = (packages) => packages
     .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version))

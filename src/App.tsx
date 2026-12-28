@@ -10,7 +10,7 @@ import type { EditorLink } from "./utils/editorLinks";
 
 import { ThemeProvider, useTheme, type Theme } from "./context/ThemeContext";
 import { TitleBar } from "./components/TitleBar";
-import { MobileTopBar, MobileMenu } from "./components/MobileTopBar";
+import { MobileTopBar, MobileMenu, WorkspaceContent } from "./components/MobileTopBar";
 import { MobileBottomNav } from "./components/MobileBottomNav";
 import { SaveAsNameModal } from "./components/SaveAsNameModal";
 import { ZenTopBar } from "./components/ZenTopBar";
@@ -162,7 +162,7 @@ import {
   findAnchorLine, matchOpenTabForWikilink, splitWikilinkTarget, matchWorkspaceNote, wikilinkCandidates, type WorkspaceListing,
 } from "./utils/wikilinkAnchor";
 import { isRelativeNoteHref, resolveRelativePath } from "./utils/resolveRelativePath";
-import { dirOf, joinPath, lastUsedDirectory, suggestFileName } from "./utils/saveName";
+import { dirOf, joinPath } from "./utils/saveName";
 import { extractHeadings } from "./utils/outline";
 import { errMessage } from "./utils/errors";
 import { describeFileError, fileErrorKind } from "./utils/fileErrors";
@@ -381,9 +381,10 @@ function AppContent() {
   // The app-private notes root (Android scoped storage: OS-picked files are
   // SAF URIs the Rust file commands can't read, so the phone works inside this
   // one folder). Share lookups between Files and the name dialog.
-  const { notesDir, resolveNotes, saveAsRequest, mobilePromptSavePath, handleSaveAsConfirm } =
+  const { notesDir, resolveNotes, saveAsRequest, mobilePromptSavePath, handleSaveAsConfirm, invalidateName, cancelMobileSave } =
     useMobileNotes(IS_MOBILE && isTauri(), showToast);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
 
   // Close all panels. Defined early: the Android open-file bridge (below)
   // puts the sheets away when a note arrives from outside the app.
@@ -469,6 +470,7 @@ function AppContent() {
     tabs,
     activeTabId,
     docSwapId,
+    requestDocumentFocus,
     booting,
     isLoading,
     isDirty,
@@ -543,13 +545,19 @@ function AppContent() {
   const reportDeviceError = useCallback((message?: string) => {
     showToast(message || t("toast.deviceFileOpenError"), "error");
   }, [showToast, t]);
-  useDeviceFiles(IS_MOBILE && isTauri(), booting, loadFile, closeAllPanels, reportDeviceError);
+  const dismissForDeviceOpen = useCallback(() => {
+    setMenuOpen(false);
+    setTabMenu(null);
+    cancelMobileSave();
+    closeAllPanels();
+  }, [cancelMobileSave, closeAllPanels]);
+  useDeviceFiles(IS_MOBILE && isTauri(), booting, loadFile, dismissForDeviceOpen, reportDeviceError);
 
   const previewRef = useRef<HTMLDivElement>(null);
   // Reader-mode adapter for the shared FindBar. Stable identity (reads previewRef
   // at call time) so the bar's effects don't churn.
   const previewFindController = useMemo(() => createPreviewFindController(previewRef), []);
-  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const splitContainerRef = useRef<HTMLElement>(null);
 
   // Bidirectional scroll sync between editor and preview (split mode only).
   const { registerCodeScroller, registerPreviewScroller, onCodeScrollFraction, onPreviewScrollFraction } =
@@ -577,8 +585,8 @@ function AppContent() {
   // Reader-mode find only makes sense over the preview; close it (and drop
   // its highlights) when the user switches to code or split.
   useEffect(() => {
-    if (mode !== "preview") setPreviewFindOpen(false);
-  }, [mode]);
+    if (mode !== "preview" || isHtmlDoc) setPreviewFindOpen(false);
+  }, [mode, isHtmlDoc]);
 
   // A document swap that leaves focus nowhere (Ctrl+W closed the focused
   // tab's editor, a native Open dialog returned, a file was dropped) puts it
@@ -587,10 +595,8 @@ function AppContent() {
     // A reader selection belongs to the note it was made in. MODE-03.
     readerSelectionRef.current = null;
     const active = document.activeElement;
-    if (!active || active === document.body) {
-      window.dispatchEvent(new CustomEvent("paperling:focus-document"));
-    }
-  }, [docSwapId]);
+    if (!IS_MOBILE && activeTabId && (!active || active === document.body)) requestDocumentFocus();
+  }, [activeTabId, docSwapId, requestDocumentFocus]);
 
   // The full-screen "Loading..." overlay only appears for a SLOW read. A
   // normal open takes a few frames, and blurring the whole window for them
@@ -949,13 +955,7 @@ function AppContent() {
     }
     setShowUnsavedBeforeClose(false);
     for (const dirty of dirtyTabs) {
-      let path = dirty.filePath;
-      if (!path) {
-        const selected = await promptForSavePath(suggestFileName(dirty.content, dirty.fileName), lastUsedDirectory(getRecentFiles()));
-        if (!selected) return false; // cancelled a save-as → keep the app open
-        path = selected;
-      }
-      if (!await saveSelection(dirty.id, dirty.filePath, path, dirty.content, dirty.fileName)) return false;
+      if (!await saveSelection(dirty.id, dirty.filePath, dirty.filePath, dirty.content, dirty.fileName)) return false;
     }
     // An edit can land while writing the last tab, including one already
     // visited in this loop. Update and shutdown callers both need to know.
@@ -964,7 +964,7 @@ function AppContent() {
       return false;
     }
     return true;
-  }, [checkTabDiskChanged, collectDirtyTabs, conflictPrompt, filePath, isAutosaveParked, saveSelection, promptForSavePath, showToast]);
+  }, [checkTabDiskChanged, collectDirtyTabs, conflictPrompt, filePath, isAutosaveParked, saveSelection, showToast]);
 
   const handleSaveAndCloseWindow = useCallback(async () => {
     if (!(await saveAllDirtyTabs())) return;
@@ -2475,8 +2475,6 @@ function AppContent() {
     }));
   }, [tabs, activeTabId, fileName, filePath, isDirty]);
 
-  // Right-click menu on a tab: {id, x, y} while open. TABS-12.
-  const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const handleTabContextMenu = useCallback((id: string, x: number, y: number) => {
     setTabMenu({ id, x, y });
   }, []);
@@ -2494,6 +2492,7 @@ function AppContent() {
             onSave={handleSaveFile}
             onOpenTabActions={activeTabId ? (x, y) => handleTabContextMenu(activeTabId, x, y) : undefined}
             tabActionsOpen={!!tabMenu && tabMenu.id === activeTabId}
+            onCloseTabActions={() => setTabMenu(null)}
             fileName={fileName}
             isDirty={isDirty}
             onOpenMenu={openMobileMenu}
@@ -2577,13 +2576,15 @@ function AppContent() {
         />
       )}
 
+      <WorkspaceContent covered={IS_MOBILE && menuOpen}>
       {/* Tab bar — always shown once a file is open (even with one tab), with a
           + button, so it's clear more files can be opened in tabs. TABS-01. */}
       {hasFile && !zenActive && tabBarItems.length >= 1 && (
         // The docked side panels start at this row, so the tab strip moves
         // over beside them (like the editor below) instead of hiding its
         // first tabs underneath. RLL-03.
-        <div
+        <nav
+          aria-label={t("tabBar.openFiles")}
           className="flex min-w-0 shrink-0 items-center bg-[var(--bg-titlebar)]"
           style={{
             paddingLeft: !IS_MOBILE && showFileExplorer ? SIDEBAR_WIDTH : 0,
@@ -2598,6 +2599,7 @@ function AppContent() {
               tabs={tabBarItems}
               activeId={activeTabId}
               onSelect={activateTab}
+              onPointerFocus={IS_MOBILE ? undefined : requestDocumentFocus}
               onClose={closeTab}
               onNewTab={handleNewFile}
               onReorder={handleReorderTab}
@@ -2605,7 +2607,7 @@ function AppContent() {
             />
           </div>
           {!IS_MOBILE && <ModeToggle mode={mode} onSetMode={setMode} />}
-        </div>
+        </nav>
       )}
 
       {/* Startup update popup; UpdateDialog + react-markdown are only fetched
@@ -2674,8 +2676,9 @@ function AppContent() {
               onOpenFile={handleOpenFileAction}
             />
           )}
-          <div
+          <main
             ref={splitContainerRef}
+            aria-label={fileName ?? undefined}
             className="flex-1 overflow-hidden flex flex-row"
             // Reserve space on the right for the AI panel so editor/preview reflow
             // beside it instead of being covered. The panel itself is fixed at
@@ -2693,6 +2696,7 @@ function AppContent() {
                 transition: "padding 0.15s ease",
             }}
           >
+            <h1 className="sr-only">{fileName || "Untitled.md"}</h1>
             <div
               data-split-left
               className="overflow-hidden flex flex-col"
@@ -2764,6 +2768,9 @@ function AppContent() {
                 <Suspense fallback={null}>
                   {isHtmlDoc ? (
                     <HtmlPreview
+                      docKey={activeTabId}
+                      docSwapId={docSwapId}
+                      visible={mode !== "code"}
                       content={previewDisplayContent}
                       fileName={fileName || ""}
                       filePath={filePath}
@@ -2799,14 +2806,14 @@ function AppContent() {
                   preview controller that searches the rendered text and
                   highlights matches via the CSS Custom Highlight API. */}
               <FindBar
-                isOpen={previewFindOpen}
+                isOpen={previewFindOpen && mode === "preview" && !isHtmlDoc}
                 openRequest={previewFindRequest}
                 controller={previewFindController}
                 revision={previewFindOpen ? previewDisplayContent : ""}
                 onClose={closePreviewFind}
               />
             </div>
-          </div>
+          </main>
 
           {historyTarget && (
             <Suspense fallback={null}>
@@ -2933,6 +2940,8 @@ function AppContent() {
           />
         </Suspense>
       )}
+
+      </WorkspaceContent>
 
       {/* Unsaved-changes dialog for window close — fed by the Tauri
           close-requested interception above, so it covers Alt+F4 and the
@@ -3088,6 +3097,7 @@ function AppContent() {
         const others = tabs.length > 1;
         return (
           <TabContextMenu
+            label={t("explorer.moreActions", { name: tabBarItems.find((entry) => entry.id === tabMenu.id)?.label ?? "" })}
             x={tabMenu.x}
             y={tabMenu.y}
             onClose={() => setTabMenu(null)}
@@ -3123,7 +3133,9 @@ function AppContent() {
       {IS_MOBILE && saveAsRequest && (
         <SaveAsNameModal
           isOpen
+          key={saveAsRequest.id}
           defaultName={saveAsRequest.defaultName}
+          onNameChange={invalidateName}
           notesPath={notesDir}
           onConfirm={handleSaveAsConfirm}
         />

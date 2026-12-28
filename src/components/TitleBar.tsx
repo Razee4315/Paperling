@@ -1,5 +1,6 @@
 import { memo, useEffect, useState } from "react";
 import type { MouseEvent } from "react";
+import { WindowSizeIcon } from "./WindowSizeIcon";
 import { Window } from "@tauri-apps/api/window";
 import { SettingsMenu } from "./SettingsMenu";
 import { ExportMenu } from "./ExportMenu";
@@ -279,7 +280,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                                 title={isFullscreen ? (fullscreenShortcut ? t("titleBar.exitFullscreenTitle", { shortcut: fullscreenShortcut }) : t("titleBar.exitFullscreen")) : sizeAction}
                                 className="chrome-btn flex items-center justify-center w-7 min-[420px]:w-8 sm:w-9 h-8"
                             >
-                                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">{isFullscreen ? "fullscreen_exit" : maximized ? "filter_none" : "crop_square"}</span>
+                                <WindowSizeIcon fullscreen={!!isFullscreen} maximized={maximized} />
                             </button>
                             <button
                                 onClick={handleCloseClick}

@@ -551,10 +551,14 @@ const MIGRATION_PREFIX = KEY_REVISION_PREFIX + "migrating:";
 
 // Absence can mean a pre-1.6 profile. A corrupt record or a denied read
 // cannot establish that, so never infer an owner from the current endpoint.
-function keyMarker(): string | null {
+function keyMarker(): string | null | undefined {
+    // Undefined indicates temporary storage failure. A durable tombstone
+    // ("!") is deliberately different so old secrets remain revoked.
+    let raw: string | null;
+    try { raw = localStorage.getItem(KEY_AI_KEY_ORIGIN); }
+    catch { return undefined; }
+    if (raw === null) return null;
     try {
-        const raw = localStorage.getItem(KEY_AI_KEY_ORIGIN);
-        if (raw === null) return null;
         const value: unknown = JSON.parse(raw);
         return typeof value === "string" ? value : "!";
     } catch { return "!"; }
@@ -662,7 +666,13 @@ export async function clearAIKey(): Promise<void> {
 }
 
 export function initAIKey(): Promise<void> {
-    return (aiKeyLoad ??= (IS_MOBILE || keyGeneration > 0) ? Promise.resolve() : loadAIKey());
+    if (aiKeyLoad) return aiKeyLoad;
+    if (IS_MOBILE || keyGeneration > 0) return Promise.resolve();
+    const marker = keyMarker();
+    // Reopening Settings can retry a blocked read. Do not start a keychain
+    // operation until the binding (or its absence) is known. AI-40.
+    if (marker === undefined) return Promise.resolve();
+    return (aiKeyLoad = loadAIKey(marker));
 }
 
 function boundCredential(stored: string, revision: string): Credential | null {
@@ -677,8 +687,7 @@ function boundCredential(stored: string, revision: string): Credential | null {
     return null;
 }
 
-async function loadAIKey(): Promise<void> {
-    const marker = keyMarker();
+async function loadAIKey(marker: string | null): Promise<void> {
     if (marker === "!") return;
     const retry = marker?.startsWith(MIGRATION_PREFIX) ? readMigration(marker) : null;
     if (marker?.startsWith(MIGRATION_PREFIX) && !retry) return;
@@ -696,7 +705,10 @@ async function loadAIKey(): Promise<void> {
         if (generation === keyGeneration) aiKeyLoad = null;
         return;
     }
-    if (generation !== keyGeneration || keyMarker() !== marker || typeof stored !== "string") return;
+    if (generation !== keyGeneration) return;
+    const latest = keyMarker();
+    if (latest === undefined) aiKeyLoad = null;
+    if (latest !== marker || typeof stored !== "string") return;
     const revision = retry?.revision ?? marker;
     if (revision?.startsWith(KEY_REVISION_PREFIX)) {
         const record = boundCredential(stored, revision);
@@ -751,7 +763,12 @@ async function loadAIKey(): Promise<void> {
         keyStorageError(false);
         return;
     }
-    const active = () => generation === keyGeneration && keyMarker() === checkpoint;
+    const active = () => {
+        if (generation !== keyGeneration) return false;
+        const current = keyMarker();
+        if (current === undefined) aiKeyLoad = null;
+        return current === checkpoint;
+    };
     const pending = { revision: migration.revision, endpoint, key, pending: true as const };
     const payload = JSON.stringify(pending);
     aiKeySaveChain = aiKeySaveChain.then(async () => {
@@ -810,7 +827,12 @@ export const setAIConfig = (cfg: { endpoint: string; model: string; apiKey?: str
     const owner = normalizeAIEndpoint(cfg.endpoint);
     if (cfg.endpoint && !owner) return;
     const previous = normalizeAIEndpoint(safeGet<string>(KEY_AI_ENDPOINT, ""));
-    if (cfg.apiKey === undefined && previous !== owner && !keyMarker()?.startsWith(KEY_REVISION_PREFIX)) {
+    const marker = cfg.apiKey === undefined && previous !== owner ? keyMarker() : null;
+    if (marker === undefined) {
+        notifyPreferenceFailure();
+        return;
+    }
+    if (cfg.apiKey === undefined && previous !== owner && !marker?.startsWith(KEY_REVISION_PREFIX)) {
         // Changing the address before an old key could be read must not make
         // the next startup treat the new address as its last known owner.
         if (!writeValue(KEY_AI_KEY_ORIGIN, KEY_REVISION_PREFIX + "unbound")) {

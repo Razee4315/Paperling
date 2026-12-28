@@ -573,12 +573,11 @@ function FileExplorerImpl({
         : t("mobileNav.files");
 
     return (
-        <aside
+        <nav
             ref={panelRef}
             onKeyDownCapture={(event) => {
                 if (event.key === "Escape" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.stopPropagation();
             }}
-            role="navigation"
             aria-label={t("explorer.ariaLabel")}
             tabIndex={-1}
             data-panel="left"
@@ -867,6 +866,7 @@ function FileExplorerImpl({
             )}
             {menu && (
                 <TabContextMenu
+                    label={t("explorer.moreActions", { name: menu.entry.name })}
                     x={menu.x}
                     y={menu.y}
                     onClose={() => setMenu(null)}
@@ -905,7 +905,7 @@ function FileExplorerImpl({
                     ]}
                 />
             )}
-        </aside>
+        </nav>
     );
 }
 

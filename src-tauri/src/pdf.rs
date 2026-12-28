@@ -166,13 +166,13 @@ impl PdfStage {
             ".paperling-pdf-{}-{nanos:x}-{seq:x}",
             std::process::id()
         ));
-        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+            std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
         }
-        builder.create(&dir)?;
+        #[cfg(not(unix))]
+        std::fs::create_dir(&dir)?;
         let directory = std::sync::Arc::new(same_file::Handle::from_path(&dir)?);
         Ok(Self {
             path: dir.join("output.pdf"),

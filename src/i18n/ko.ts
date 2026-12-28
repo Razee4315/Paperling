@@ -405,6 +405,7 @@ const ko: Dict = {
     },
 
     tabBar: {
+        keyboardHelp: "왼쪽 및 오른쪽 화살표 키로 파일을 전환하고 Delete 키로 선택한 파일을 닫습니다.",
         openFiles: "열린 파일",
         unsavedName: "{name} (저장 안 됨)",
         closeNamed: "{name} 닫기",

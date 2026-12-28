@@ -49,7 +49,7 @@ export function StatsDialog({ isOpen, content, onClose }: StatsDialogProps) {
             initialFocusRef={closeButtonRef}
             panelClassName="w-[420px] max-w-[92vw] overscroll-contain"
         >
-            <header className="sticky top-0 bg-[var(--bg-primary)] flex items-center justify-between px-5 py-3 border-b border-[var(--border)]">
+            <div className="sticky top-0 bg-[var(--bg-primary)] flex items-center justify-between px-5 py-3 border-b border-[var(--border)]">
                 <div className="flex items-center gap-3">
                     <img src={iconClock} alt="" aria-hidden="true" draggable={false} className="w-8 h-8 object-contain select-none" />
                     <h2 id="stats-title" className="text-base font-semibold text-[var(--text-primary)]">{t("stats.title")}</h2>
@@ -63,7 +63,7 @@ export function StatsDialog({ isOpen, content, onClose }: StatsDialogProps) {
                 >
                     <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
                 </button>
-            </header>
+            </div>
             <dl className="px-5 py-4 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                 {rows.map(([label, value]) => (
                     <div key={label} className="contents">

@@ -74,7 +74,11 @@ describe("rewriteWikilinksOutsideCode (NAV-08)", () => {
 });
 
 it("keeps an encoded filename hash separate from an encoded heading hash", () => {
+    // A written extension is significant: C#.md and C#.markdown may coexist.
+    expect(rewriteWikilinksOutsideCode("[[C%23#C%23 basics]]")).toBe(
+        "[C# › C# basics](wikilink:C%2523%23C%2523%20basics)",
+    );
     expect(rewriteWikilinksOutsideCode("[[C%23.md#C%23 basics]]")).toBe(
-        "[C# › C# basics](wikilink:C%2523.md%23C%2523%20basics)",
+        "[C#.md › C# basics](wikilink:C%2523.md%23C%2523%20basics)",
     );
 });

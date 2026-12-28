@@ -4,7 +4,7 @@ import { useI18n } from "../i18n";
 interface SplitDividerProps {
     onDrag: (ratio: number) => void;
     ratio?: number;
-    containerRef: React.RefObject<HTMLDivElement | null>;
+    containerRef: React.RefObject<HTMLElement | null>;
 }
 
 const MIN_RATIO = 0.2;

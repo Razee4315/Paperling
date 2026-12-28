@@ -9,6 +9,9 @@ interface HtmlPreviewProps {
     content: string;
     fileName: string;
     filePath: string | null;
+    docKey?: string | null;
+    docSwapId?: number;
+    visible?: boolean;
 }
 
 const assets: HtmlAssetReader = {
@@ -32,7 +35,10 @@ const assets: HtmlAssetReader = {
  * page remove its own sandbox. The white background is what a page without one
  * assumes, whatever the app's theme. #295.
  */
-export function HtmlPreview({ content, fileName, filePath }: HtmlPreviewProps) {
+export function HtmlPreview({ content, fileName, filePath, docKey, docSwapId, visible }: HtmlPreviewProps) {
+    useEffect(() => {
+        if (visible) window.dispatchEvent(new CustomEvent("paperling:preview-ready", { detail: { docKey, docSwapId } }));
+    }, [visible, docKey, docSwapId]);
     const { t } = useI18n();
     const [remoteImages, setRemoteImages] = useState(getRemoteImages);
     // A single frame belongs to a specific file, revision and image policy.
@@ -63,7 +69,7 @@ export function HtmlPreview({ content, fileName, filePath }: HtmlPreviewProps) {
     }, [request]);
 
     return (
-        <main className="flex-1 min-h-0 flex flex-col bg-white" data-html-preview>
+        <section aria-label={t("modeToggle.readerAria")} className="flex-1 min-h-0 flex flex-col bg-white" data-html-preview tabIndex={-1}>
             {(failed || srcDoc === null) && (
                 <p role="status" className="p-6 text-sm text-neutral-600">{failed ? t("htmlPreview.failed") : t("common.loading")}</p>
             )}
@@ -76,6 +82,6 @@ export function HtmlPreview({ content, fileName, filePath }: HtmlPreviewProps) {
                     className="flex-1 w-full border-0 bg-white"
                 />
             )}
-        </main>
+        </section>
     );
 }

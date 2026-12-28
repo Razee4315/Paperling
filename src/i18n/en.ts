@@ -439,6 +439,7 @@ const en = {
 
     // The open-file tab strip.
     tabBar: {
+        keyboardHelp: "Use the left and right arrow keys to switch files. Press Delete to close the selected file.",
         openFiles: "Open files",
         unsavedName: "{name} (unsaved changes)",
         closeNamed: "Close {name}",

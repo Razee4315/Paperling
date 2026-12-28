@@ -194,7 +194,7 @@ describe("optional Reader editing (#213)", () => {
         fireEvent.keyDown(block, { key: "Escape" });
         expect(screen.queryByRole("textbox", { name: "Reader text block" })).toBeNull();
         expect(document.querySelector(".reader-edit-toolbar")).not.toBeNull();
-        fireEvent.keyDown(document.querySelector("main")!, { key: "Escape" });
+        fireEvent.keyDown(document.querySelector<HTMLElement>("[data-preview-pane]")!, { key: "Escape" });
         expect(document.querySelector(".reader-edit-toolbar")).toBeNull();
         expect(screen.getByLabelText("Source Markdown").textContent).toBe(original);
     });
@@ -469,6 +469,14 @@ describe("extended markdown syntax", () => {
         expect(headings[1].id).toBe("dup");
         expect(headings[2].id).toBe("dup-1");
     });
+
+    it("renders the chemistry extension on the same KaTeX instance as the document", async () => {
+        const { container } = renderPreview("Water is $\\ce{H2O}$.");
+        await waitFor(() => expect(container.querySelector(".katex .katex-html")).toBeTruthy(), { timeout: 10000 });
+        const visible = container.querySelector(".katex-html")!.textContent ?? "";
+        expect(visible.replace(/\s/g, "")).toContain("H2O");
+        expect(container.querySelector(".katex-error")).toBeNull();
+    }, 15000);
 
     it("does not mangle tildes inside inline math when KaTeX is active", async () => {
         // hasMath() triggers the lazy math chain; remark-math extracts $a~b$
@@ -1080,7 +1088,7 @@ it.each([false, true])("remembers the prior Reader position across a hidden tab 
         </div>;
     }
     const { container, rerender } = render(<Pane id="a" visible />);
-    const main = container.querySelector("main")!;
+    const main = container.querySelector<HTMLElement>("[data-preview-pane]")!;
     Object.defineProperty(main, "clientHeight", {
         get: () => main.parentElement?.dataset.visible === "true" ? 600 : 0,
     });
@@ -1118,7 +1126,7 @@ it("uses the first selected source line for a backward drag and clears a whitesp
 it("does not replay a split handoff after a newer top request or tab switch", () => {
     const registerScroller = vi.fn();
     const { container, rerender } = renderPreview("One\n\nTwo", { docKey: "a", registerScroller });
-    const main = container.querySelector("main")!;
+    const main = container.querySelector<HTMLElement>("[data-preview-pane]")!;
     Object.defineProperty(main, "clientHeight", { value: 600 });
     main.getBoundingClientRect = () => ({ top: -120 }) as DOMRect;
     const scroller = registerScroller.mock.calls[0][0];
@@ -1141,7 +1149,7 @@ it("replays preview navigation after its listeners mount and ignores editor-only
     try {
         const props = { content: "# One\n\n# Two", docKey: "tab", allowReaderEditing: false };
         const { container, rerender } = render(<MarkdownPreview {...props} docSwapId={3} visible={false} />);
-        const main = container.querySelector("main")!;
+        const main = container.querySelector<HTMLElement>("[data-preview-pane]")!;
         main.scrollTo = vi.fn() as unknown as typeof main.scrollTo;
         expect(ready).not.toHaveBeenCalled();
         rerender(<MarkdownPreview {...props} docSwapId={3} visible />);
@@ -1165,7 +1173,7 @@ it("replays preview navigation after its listeners mount and ignores editor-only
 
 it("jumps proportionally inside metadata and long blocks before the next heading (SYNC-03)", () => {
     const { container } = renderPreview("---\ntitle: Demo\nauthor: Name\n---\n```\nA\nB\n```\n\nEnd");
-    const main = container.querySelector("main")!;
+    const main = container.querySelector<HTMLElement>("[data-preview-pane]")!;
     main.scrollTo = vi.fn() as unknown as typeof main.scrollTo;
     const anchors = container.querySelectorAll<HTMLElement>(".markdown-body [data-source-line]");
     expect(anchors).toHaveLength(2);
@@ -1190,7 +1198,7 @@ it("updates the active line after a reflow without sending a synthetic scroll to
     try {
         const onLineChange = vi.fn(), onScrollFraction = vi.fn();
         const { container } = renderPreview("One\n\nTwo", { onLineChange, onScrollFraction });
-        const main = container.querySelector("main")!;
+        const main = container.querySelector<HTMLElement>("[data-preview-pane]")!;
         Object.defineProperties(main, { clientHeight: { value: 100 }, scrollHeight: { value: 500 } });
         const [first, second] = container.querySelectorAll<HTMLElement>(".markdown-body p");
         let secondTop = 100;
@@ -1220,7 +1228,7 @@ describe("long notes render from the top down (PERF-D1)", { timeout: 30_000 }, (
     it("maps the rendered tail only to visible lines, but an editor End reaches the real bottom", () => {
         const registerScroller = vi.fn();
         const { container } = renderPreview("---\ntitle: Test\n---\n" + long, { registerScroller });
-        const main = container.querySelector("main")!;
+        const main = container.querySelector<HTMLElement>("[data-preview-pane]")!;
         Object.defineProperties(main, {
             clientHeight: { value: 100 }, scrollHeight: { get: () => parts(container) * 100 },
         });
@@ -1283,14 +1291,14 @@ describe("long notes render from the top down (PERF-D1)", { timeout: 30_000 }, (
 
     it("Ctrl+A selects the whole note, not the part shown so far", () => {
         const { container } = renderPreview(long);
-        Object.defineProperty(container.querySelector("main")!, "clientHeight", { value: 600 });
+        Object.defineProperty(container.querySelector<HTMLElement>("[data-preview-pane]")!, "clientHeight", { value: 600 });
         act(() => { fireEvent.keyDown(document.body, { key: "a", ctrlKey: true }); });
         expect(parts(container)).toBe(100);
     });
 
     it("renders down to a line someone jumps to", () => {
         const { container } = renderPreview(long);
-        const main = container.querySelector("main")!;
+        const main = container.querySelector<HTMLElement>("[data-preview-pane]")!;
         main.scrollTo = vi.fn() as unknown as typeof main.scrollTo;
         const line = long.split("\n").indexOf("## Part 35") + 1;
         act(() => { window.dispatchEvent(new CustomEvent("paperling:goto-line", { detail: { line } })); });
@@ -1301,7 +1309,7 @@ describe("long notes render from the top down (PERF-D1)", { timeout: 30_000 }, (
 
     it("a new Ctrl+click anchor wins over a line jump still waiting for its blocks", () => {
         const { container } = renderPreview("[Earlier](#part-2)\n\n" + long);
-        const main = container.querySelector("main")!;
+        const main = container.querySelector<HTMLElement>("[data-preview-pane]")!;
         main.scrollTo = vi.fn() as unknown as typeof main.scrollTo;
         const target = container.querySelector<HTMLElement>("#part-2")!;
         target.scrollIntoView = vi.fn();
@@ -1317,7 +1325,7 @@ describe("long notes render from the top down (PERF-D1)", { timeout: 30_000 }, (
     it("a split-view snap cancels a pending jump to a later section", () => {
         const registerScroller = vi.fn();
         const { container } = renderPreview(long, { registerScroller });
-        const main = container.querySelector("main")!;
+        const main = container.querySelector<HTMLElement>("[data-preview-pane]")!;
         main.scrollTo = vi.fn() as unknown as typeof main.scrollTo;
         act(() => {
             window.dispatchEvent(new CustomEvent("paperling:goto-line", { detail: { line: 180 } }));

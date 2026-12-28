@@ -303,7 +303,7 @@ describe("keyboard ownership across layers (SHC-19)", () => {
         const h = makeHandlers({ closeActiveTab: vi.fn(), openFind: vi.fn() });
         render(<>
             <Harness handlers={h} />
-            <aside data-panel="left"><input aria-label="New file" /><button>Files</button></aside>
+            <nav data-panel="left"><input aria-label="New file" /><button>Files</button></nav>
             <aside data-panel="right"><textarea aria-label="Assistant draft" /></aside>
             <div role="dialog" className="find-bar"><input aria-label="Find" /></div>
             <div className="cm-editor"><div className="cm-content">Note</div></div>
@@ -327,7 +327,7 @@ describe("keyboard ownership across layers (SHC-19)", () => {
     it("protects the document covered by a mobile sheet even when its focus drops", () => {
         platform.IS_MOBILE = true;
         const h = makeHandlers({ closeActiveTab: vi.fn() });
-        render(<><Harness handlers={h} /><aside data-panel="left"><button>Files</button></aside></>);
+        render(<><Harness handlers={h} /><nav data-panel="left"><button>Files</button></nav></>);
         press({ key: "w", ctrlKey: true });
         fireEvent.keyDown(screen.getByText("Files"), { key: "p", ctrlKey: true });
         expect(h.closeActiveTab).not.toHaveBeenCalled();

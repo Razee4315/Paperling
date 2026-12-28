@@ -549,8 +549,8 @@ export function installFakeTauri(): void {
             await new Promise((r) => setTimeout(r, 400));
         },
         tabs: () =>
-            [...document.querySelectorAll("[role=tab]")].map(
-                (t) => (t.getAttribute("aria-selected") === "true" ? "*" : "") + t.getAttribute("aria-label"),
+            [...document.querySelectorAll("[data-tab-select]")].map(
+                (t) => (t.getAttribute("aria-current") === "page" ? "*" : "") + t.getAttribute("aria-label"),
             ),
         status: () => (document.querySelector("footer") as HTMLElement | null)?.innerText.replace(/\n/g, " | "),
         pos() {

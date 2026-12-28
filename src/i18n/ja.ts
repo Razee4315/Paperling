@@ -405,6 +405,7 @@ const ja: Dict = {
     },
 
     tabBar: {
+        keyboardHelp: "左右の矢印キーでファイルを切り替え、Delete キーで選択中のファイルを閉じます。",
         openFiles: "開いているファイル",
         unsavedName: "{name}（未保存）",
         closeNamed: "{name} を閉じる",

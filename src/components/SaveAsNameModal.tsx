@@ -18,6 +18,7 @@ interface SaveAsNameModalProps {
     notesPath?: string | null;
     /** Resolves with the chosen destination (already normalized name), or null on cancel. */
     onConfirm: (choice: SaveAsChoice | null) => void;
+    onNameChange?: () => void;
 }
 
 /**
@@ -33,7 +34,7 @@ interface SaveAsNameModalProps {
  * The notes path is shown in full because "where did my file go" was the
  * number-one confusion in on-device testing.
  */
-export function SaveAsNameModal({ isOpen, defaultName, notesPath, onConfirm }: SaveAsNameModalProps) {
+export function SaveAsNameModal({ isOpen, defaultName, notesPath, onConfirm, onNameChange }: SaveAsNameModalProps) {
     const { t } = useI18n();
     const [value, setValue] = useState(defaultName ?? "");
     const inputRef = useRef<HTMLInputElement>(null);
@@ -82,7 +83,7 @@ export function SaveAsNameModal({ isOpen, defaultName, notesPath, onConfirm }: S
                     ref={inputRef}
                     type="text"
                     value={value}
-                    onChange={(e) => setValue(e.target.value)}
+                    onChange={(e) => { onNameChange?.(); setValue(e.target.value); }}
                     onKeyDown={(e) => {
                         // Escape is handled once by Modal. Enter accepting a
                         // conversion candidate must not save the note.

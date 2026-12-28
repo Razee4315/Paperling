@@ -5,7 +5,7 @@
 // so every theme rendered CM's default lavender (#d7d4f0), unreadable against
 // light/paper text. The theme must mirror that selector shape for
 // --selection-bg to win.
-import { useState } from "react";
+import { StrictMode, useState } from "react";
 import * as bubble from "./AIBubble";
 import * as persistence from "../utils/persistence";
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
@@ -291,7 +291,29 @@ describe("AI review editing boundaries", () => {
 });
 
 describe("delayed editor commands", () => {
-    it("accepts navigation immediately on ready without consuming a later preview restore", () => {
+    it("only the surviving editor consumes a selection when React replays mount effects", async () => {
+        const ready = vi.fn(() => {
+            window.dispatchEvent(new CustomEvent("paperling:reveal-text", {
+                detail: { docKey: "a", docSwapId: 1, line: 2, text: "fake disk" },
+            }));
+        });
+        window.addEventListener("paperling:editor-ready", ready);
+        try {
+            const { container } = render(<StrictMode>
+                <CodeEditor content={"first\nA **fake disk**."} docKey="a" docSwapId={1} onChange={vi.fn()} />
+            </StrictMode>);
+            await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+            const view = mountedEditor(container);
+            const { from, to } = view.state.selection.main;
+            expect(view.state.sliceDoc(from, to)).toBe("fake disk");
+            act(() => { view.dispatch(view.state.replaceSelection("real disk")); });
+            expect(view.state.doc.toString()).toBe("first\nA **real disk**.");
+        } finally {
+            window.removeEventListener("paperling:editor-ready", ready);
+        }
+    });
+
+    it("accepts navigation immediately on ready without consuming a later preview restore", async () => {
         const onChange = vi.fn();
         const { container, rerender } = render(
             <CodeEditor visible={false} content="old" docKey="a" docSwapId={1} onChange={onChange} />,
@@ -304,8 +326,10 @@ describe("delayed editor commands", () => {
         });
         window.addEventListener("paperling:editor-ready", ready);
         try {
-            rerender(<CodeEditor content="first\nsecond\nthird" docKey="b" docSwapId={2} onChange={onChange} />);
-            expect(ready).toHaveBeenCalled();
+            rerender(<CodeEditor content={"first\nsecond\nthird"} docKey="b" docSwapId={2} onChange={onChange} />);
+            await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+            expect(mountedEditor(container)).toBe(view);
+            expect(view.state.doc.lines).toBe(3);
             expect(view.state.selection.main.head).toBe(6);
             const target = { docKey: "b", docSwapId: 2, pane: "preview" };
             expect(command("scroll-top", target)).toBe(false);
@@ -320,7 +344,7 @@ describe("delayed editor commands", () => {
         }
     });
 
-    it("announces only visible documents, leaves hidden requests pending and consumes stale commands", () => {
+    it("announces only visible documents, leaves hidden requests pending and consumes stale commands", async () => {
         const ready = vi.fn();
         const onChange = vi.fn();
         window.addEventListener("paperling:editor-ready", ready);
@@ -332,6 +356,7 @@ describe("delayed editor commands", () => {
             expect(ready).not.toHaveBeenCalled();
             expect(command("editor-command", { id: "date", docKey: "a", docSwapId: 1 })).toBe(false);
             rerender(<CodeEditor content="note" docKey="b" docSwapId={2} onChange={onChange} />);
+            await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
             expect(ready.mock.calls[0][0].detail).toEqual({ docKey: "b", docSwapId: 2 });
             expect(command("editor-command", { id: "date", docKey: "a", docSwapId: 1 })).toBe(true);
             const stale = { text: "a late result", docKey: "b", docSwapId: 1, handled: false };

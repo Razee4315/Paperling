@@ -106,6 +106,26 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
 
+      - name: Set up Node for third-party notices
+        if: ${{ !cancelled() && matrix.platform == 'ubuntu-24.04' && steps.frontend.outcome == 'success' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+
+      - name: Regenerate notices from locked dependencies
+        id: notices
+        if: ${{ !cancelled() && matrix.platform == 'ubuntu-24.04' && steps.frontend.outcome == 'success' }}
+        run: node scripts/make-notices.mjs
+
+      - name: Keep generated notices for review
+        if: ${{ !cancelled() && steps.notices.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: paperling-notices
+          path: src/assets/third-party-notices.txt
+          retention-days: 7
+          if-no-files-found: error
+
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 18

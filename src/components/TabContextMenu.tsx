@@ -15,6 +15,7 @@ interface TabContextMenuProps {
     x: number;
     y: number;
     actions: TabMenuAction[];
+    label?: string;
     onClose: () => void;
 }
 
@@ -22,16 +23,17 @@ interface TabContextMenuProps {
  * Small floating menu for a tab's right-click actions (close variants, copy
  * path, reveal). Closes on outside click, Escape, scroll, or blur. TABS-12.
  */
-export function TabContextMenu({ x, y, actions, onClose }: TabContextMenuProps) {
+export function TabContextMenu({ x, y, actions, label, onClose }: TabContextMenuProps) {
     const ref = useRef<HTMLDivElement>(null);
+    const surface = useRef<HTMLElement>(null);
     const onMenuKeyDown = useDropdownKeyboard(true, ref, onClose);
 
     useEffect(() => {
         const onDown = (e: MouseEvent) => {
-            if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+            if (surface.current && !surface.current.contains(e.target as Node)) onClose();
         };
         const onKey = (e: KeyboardEvent) => {
-            if (!e.defaultPrevented && !e.isComposing && e.key === "Escape") {
+            if (!e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();
                 onClose();
@@ -54,7 +56,7 @@ export function TabContextMenu({ x, y, actions, onClose }: TabContextMenuProps) 
     const width = Math.max(0, Math.min(220, window.innerWidth - 16));
     const left = Math.max(8, Math.min(x, window.innerWidth - width - 8));
     useLayoutEffect(() => {
-        const menu = ref.current;
+        const menu = surface.current;
         if (!menu) return;
         const available = window.visualViewport?.height ?? window.innerHeight;
         menu.style.maxHeight = Math.max(0, available - 16) + "px";
@@ -64,28 +66,28 @@ export function TabContextMenu({ x, y, actions, onClose }: TabContextMenuProps) 
     // Portal into document.body so CSS `transform` + `overflow-hidden` on panels
     // like FileExplorer cannot create a clipping containing block for `fixed`.
     return createPortal(
-        <div
-            ref={ref}
-            role="menu"
-            onKeyDown={onMenuKeyDown}
+        <section ref={surface}
+            aria-label={label}
             style={{ left, top: 8, width, overflowY: "auto", overscrollBehavior: "contain" }}
-            className="fixed z-[120] py-1 rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] shadow-2xl text-sm no-select"
+            className="context-menu fixed z-[120] py-1 rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] shadow-2xl text-sm no-select"
         >
-            {actions.map((a, i) => (
-                <div key={i}>
-                    {a.dividerBefore && <div className="my-1 border-t border-[var(--border)]" />}
-                    <button
-                        role="menuitem"
-                        disabled={a.disabled}
-                        onClick={() => { a.onClick(); onClose(); }}
-                        className="w-full flex items-center min-h-8 [@media(pointer:coarse)]:min-h-11 gap-2.5 px-3 py-1.5 text-left text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-40 disabled:cursor-default transition-colors"
-                    >
-                        <span aria-hidden="true" className="material-symbols-outlined text-[16px] shrink-0">{a.icon}</span>
-                        <span className="break-words min-w-0">{a.label}</span>
-                    </button>
-                </div>
-            ))}
-        </div>,
+            <div ref={ref} role="menu" aria-label={label} onKeyDown={onMenuKeyDown}>
+                {actions.map((a, i) => (
+                    <div key={i}>
+                        {a.dividerBefore && <div className="my-1 border-t border-[var(--border)]" />}
+                        <button
+                            role="menuitem"
+                            disabled={a.disabled}
+                            onClick={() => { a.onClick(); onClose(); }}
+                            className="w-full flex items-center min-h-8 [@media(pointer:coarse)]:min-h-11 gap-2.5 px-3 py-1.5 text-left text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-40 disabled:cursor-default transition-colors"
+                        >
+                            <span aria-hidden="true" className="material-symbols-outlined text-[16px] shrink-0">{a.icon}</span>
+                            <span className="break-words min-w-0">{a.label}</span>
+                        </button>
+                    </div>
+                ))}
+            </div>
+        </section>,
         document.body,
     );
 }

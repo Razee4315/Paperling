@@ -417,6 +417,7 @@ const ptBR: Dict = {
     },
 
     tabBar: {
+        keyboardHelp: "Use as setas para a esquerda e para a direita para trocar de arquivo. Pressione Delete para fechar o arquivo selecionado.",
         openFiles: "Arquivos abertos",
         unsavedName: "{name} (alterações não salvas)",
         closeNamed: "Fechar {name}",

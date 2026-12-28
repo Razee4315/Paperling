@@ -12,9 +12,23 @@ vi.mock("../utils/aiChat", async (original) => ({ ...await original<typeof impor
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 const props = { isOpen: true, onClose: vi.fn(), note: "old text", docKey: "tab-1", fileName: "a.md", selectionText: "", aiConfig: { endpoint: "http://localhost:1234/v1/chat/completions", model: "local", apiKey: "" }, width: 400, onWidthChange: vi.fn() };
 afterEach(() => { cleanup(); clearChatDrafts(); localStorage.clear(); vi.resetAllMocks(); });
+function rejectChatStorage() {
+    const set = Storage.prototype.setItem;
+    return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, name, value) {
+        if (name === "paperling:aiChatSessions") throw new Error("quota");
+        set.call(this, name, value);
+    });
+}
+
 async function send(text: string) {
+    const before = vi.mocked(streamChat).mock.calls.length;
     fireEvent.change(screen.getByRole("textbox"), { target: { value: text } });
-    fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
+    // Persistence and the storage warning commit in an effect after the
+    // streaming button disappears. Flush the mocked reply and that render.
+    await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send", exact: true }));
+    });
+    await waitFor(() => expect(streamChat).toHaveBeenCalledTimes(before + 1));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull());
 }
 
@@ -399,7 +413,7 @@ it("does not overwrite a chat archive after opening with unreadable storage", as
 
 it("warns before sending a clipped note and reports when the transcript cannot be saved", async () => {
     vi.mocked(streamChat).mockResolvedValueOnce("answer");
-    const fail = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    const fail = rejectChatStorage();
     try {
         render(<AIPanel {...props} note={"x".repeat(100_001)} />);
         expect(screen.getByText(t("aiPanel.partialContext", { count: 100_000 }))).toBeInTheDocument();
@@ -412,7 +426,7 @@ it("warns before sending a clipped note and reports when the transcript cannot b
 it("retries active and earlier unsaved conversations on close after a temporary storage failure", async () => {
     vi.mocked(streamChat).mockResolvedValue("answer");
     const panel = render(<AIPanel {...props} />);
-    const fail = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    const fail = rejectChatStorage();
     try {
         await send("earlier question");
         fireEvent.click(screen.getByLabelText("New chat"));
@@ -421,14 +435,20 @@ it("retries active and earlier unsaved conversations on close after a temporary 
         expect(screen.getByText(t("aiPanel.historyFailed"))).toBeInTheDocument();
     } finally { fail.mockRestore(); }
     panel.unmount();
-    expect(getChatSessions().map((row) => row.title).sort()).toEqual(["active question", "earlier question"]);
+    const sessions = getChatSessions();
+    expect(sessions.map((row) => row.title).sort()).toEqual(["active question", "earlier question"]);
+    for (const row of sessions) expect(row.messages.map((message) => message.content)).toEqual([row.title, "answer"]);
 });
 
 it("never retries a pending conversation cleared in Settings", async () => {
     vi.mocked(streamChat).mockResolvedValue("answer");
     const panel = render(<AIPanel {...props} />);
-    const fail = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
-    try { await send("private question"); } finally { fail.mockRestore(); }
+    const fail = rejectChatStorage();
+    try {
+        await send("private question");
+        expect(fail).toHaveBeenCalledWith("paperling:aiChatSessions", expect.any(String));
+        expect(screen.getByText(t("aiPanel.historyFailed"))).toBeInTheDocument();
+    } finally { fail.mockRestore(); }
     act(() => { window.dispatchEvent(new Event("paperling:ai-chats-cleared")); });
     panel.unmount();
     expect(getChatSessions()).toHaveLength(0);

@@ -1005,7 +1005,7 @@ function CodeEditorImpl({
             updateListener,
             pasteHandler,
             // A function, so the name follows the interface language. A11Y-04.
-            EditorView.contentAttributes.of(() => ({ "aria-label": htmlRef.current ? "HTML" : tr("editor.ariaLabel") })),
+            EditorView.contentAttributes.of(() => ({ tabindex: "0", "aria-label": htmlRef.current ? "HTML" : tr("editor.ariaLabel") })),
             EditorView.theme({ "&": { outline: "none" } }),
         ];
 
@@ -2240,8 +2240,18 @@ function CodeEditorImpl({
 
     // Registered last so commands replay only after their listeners exist.
     useEffect(() => {
-        if (!visible || !viewRef.current) return;
-        window.dispatchEvent(new CustomEvent("paperling:editor-ready", { detail: { docKey, docSwapId } }));
+        const view = viewRef.current;
+        if (!visible || !view) return;
+        // MODE-07. StrictMode can dispose the first view and immediately
+        // create another. Only the surviving view can consume a queued
+        // selection, edit or jump. Replaying edits on both would duplicate them.
+        let cancelled = false;
+        queueMicrotask(() => {
+            if (cancelled || viewRef.current !== view || !visibleRef.current ||
+                shownKeyRef.current !== docKey || appliedSwapRef.current !== docSwapId) return;
+            window.dispatchEvent(new CustomEvent("paperling:editor-ready", { detail: { docKey, docSwapId } }));
+        });
+        return () => { cancelled = true; };
     }, [docKey, docSwapId, visible]);
 
     const currentAISelection = () => {
@@ -2268,7 +2278,7 @@ function CodeEditorImpl({
     };
 
     return (
-        <main className="flex-1 flex flex-col overflow-hidden relative">
+        <section aria-label={tr("modeToggle.codeAria")} className="flex-1 flex flex-col overflow-hidden relative">
             {reviewRequested && !reviewActive && <div role="status" className="p-2 text-sm">{tr("common.loading")}</div>}
             {reviewActive && (
                 <div className="flex flex-wrap items-center gap-2 px-3 py-1 min-h-9 shrink-0 bg-[var(--bg-secondary)] border-b border-[var(--accent)] text-xs no-select">
@@ -2336,7 +2346,7 @@ function CodeEditorImpl({
                     />
                 )}
             </div>
-        </main>
+        </section>
     );
 }
 

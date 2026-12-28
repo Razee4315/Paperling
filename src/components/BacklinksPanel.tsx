@@ -101,9 +101,8 @@ function BacklinksPanelImpl({
     };
 
     return (
-        <aside
+        <nav
             ref={panelRef}
-            role="navigation"
             aria-label={t("backlinks.title")}
             tabIndex={-1}
             inert={!isOpen}
@@ -184,7 +183,7 @@ function BacklinksPanelImpl({
                     </ul>
                 )}
             </div>
-        </aside>
+        </nav>
     );
 }
 

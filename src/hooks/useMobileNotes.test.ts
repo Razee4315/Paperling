@@ -40,6 +40,51 @@ describe("mobile notes directory", () => {
     expect(invoke).toHaveBeenCalledOnce();
   });
 
+  it.each([false, true])("never saves an earlier filename during a slow lookup (resubmitted=%s)", async (resubmit) => {
+    let finish!: (value: { path: string }) => void;
+    vi.mocked(invoke).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const notify = vi.fn();
+    const { result } = renderHook(() => useMobileNotes(true, notify));
+    let answer!: Promise<string | null>;
+    act(() => { answer = result.current.mobilePromptSavePath("draft.md"); });
+    const confirm = (name: string) => result.current.handleSaveAsConfirm({ destination: "notes", name });
+    await act(async () => {
+      const original = confirm("draft");
+      result.current.invalidateName();
+      const latest = resubmit ? confirm("corrected") : null;
+      finish({ path: "/data/notes" });
+      await Promise.all([original, latest]);
+    });
+    if (!resubmit) {
+      expect(result.current.saveAsRequest).not.toBeNull();
+      await act(() => confirm("corrected"));
+    }
+    expect(await answer).toBe("/data/notes/corrected.md");
+    expect(invoke).toHaveBeenCalledOnce();
+  });
+
+  it("dismisses an Android handoff without resolving the next prompt with the old name", async () => {
+    vi.mocked(invoke).mockResolvedValue({ path: "/data/notes" });
+    const notify = vi.fn();
+    const { result } = renderHook(() => useMobileNotes(true, notify));
+    await waitFor(() => expect(result.current.notesDir).toBe("/data/notes"));
+    let first!: Promise<string | null>;
+    let next!: Promise<string | null>;
+    act(() => { first = result.current.mobilePromptSavePath("draft"); });
+    const stale = result.current.handleSaveAsConfirm;
+    const id = result.current.saveAsRequest!.id;
+    act(() => {
+      result.current.cancelMobileSave();
+      next = result.current.mobilePromptSavePath("draft");
+    });
+    expect(await first).toBeNull();
+    expect(result.current.saveAsRequest!.id).not.toBe(id);
+    await act(() => stale({ destination: "notes", name: "old" }));
+    expect(result.current.saveAsRequest).not.toBeNull();
+    await act(() => result.current.handleSaveAsConfirm({ destination: "notes", name: "new" }));
+    expect(await next).toBe("/data/notes/new.md");
+  });
+
   it("does not initialize private storage on desktop", () => {
     renderHook(() => useMobileNotes(false, vi.fn()));
     expect(invoke).not.toHaveBeenCalled();

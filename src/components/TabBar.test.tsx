@@ -19,6 +19,9 @@ afterEach(() => {
     platform.IS_TOUCH = false;
 });
 
+const fileGroup = () => screen.getByRole("group", { name: "Open files" });
+const documentButtons = () => screen.getAllByRole("button").filter((el) => el.hasAttribute("data-tab-select"));
+
 function renderTabs(dirtyStates: { name: string; dirty: boolean }[]) {
     return render(
         <TabBar
@@ -47,15 +50,15 @@ describe("TabBar unsaved indicator", () => {
         // fixed slot that clean tabs keep too (invisible), so a tab never
         // changes width when it becomes dirty or is saved. TABS-23.
         const bullet = (name: string) =>
-            screen.getByRole("tab", { name: new RegExp(`^${name.replace(".", "\\.")}`) }).querySelector("span[aria-hidden='true'].w-1\\.5")!;
+            screen.getByRole("button", { name: new RegExp(`^${name.replace(".", "\\.")}`) }).querySelector("span[aria-hidden='true'].w-1\\.5")!;
         expect(bullet("notes.md").textContent).toBe("•");
         expect(bullet("notes.md").className).not.toContain("invisible");
         expect(bullet("other.md").className).toContain("invisible");
         expect(screen.getByText("notes.md")).toBeInTheDocument();
 
         // Accessible name exposes unsaved state for screen readers.
-        expect(screen.getByRole("tab", { name: "notes.md (unsaved changes)" })).toBeInTheDocument();
-        expect(screen.getByRole("tab", { name: "other.md" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "notes.md (unsaved changes)" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "other.md" })).toBeInTheDocument();
     });
 });
 
@@ -92,7 +95,7 @@ describe("TabBar mouse drag reorder", () => {
         const props = { activeId: "t0", onSelect, onClose: vi.fn(), onNewTab: vi.fn(), onReorder };
         const { rerender } = render(<TabBar tabs={items} {...props} />);
         const reorderExternally = () => rerender(<TabBar tabs={[items[0], items[2], items[1]]} {...props} />);
-        const tabs = screen.getAllByRole("tab");
+        const tabs = documentButtons();
         tabs.forEach((el, i) => {
             el.parentElement!.getBoundingClientRect = () => ({ left: i * 100, right: (i + 1) * 100, top: 0, bottom: 36, width: 100, height: 36, x: i * 100, y: 0, toJSON: () => ({}) });
             el.setPointerCapture = vi.fn();
@@ -110,7 +113,7 @@ describe("TabBar mouse drag reorder", () => {
         expect(tabs[0].parentElement!.style.transform).toBe("translateX(200px)");
         expect(tabs[1].parentElement!.style.transform).toBe("translateX(-100px)");
         fireEvent.pointerUp(tabs[0], ptr(250));
-        fireEvent.click(tabs[0]);
+        fireEvent.click(tabs[0], { detail: 1 });
         expect(tabs[0].parentElement!.style.transform).toBe("");
         expect(onReorder).toHaveBeenCalledWith(0, 2);
         // The release isn't also a click on the tab.
@@ -136,7 +139,7 @@ describe("TabBar mouse drag reorder", () => {
         reorderExternally();
         for (const tab of tabs) expect(tab.parentElement!.style.transform).toBe("");
         fireEvent.pointerUp(tabs[0], ptr(250));
-        fireEvent.click(tabs[0]);
+        fireEvent.click(tabs[0], { detail: 1 });
         expect(onReorder).not.toHaveBeenCalled();
         expect(onSelect).not.toHaveBeenCalled();
     });
@@ -146,7 +149,7 @@ describe("TabBar mouse drag reorder", () => {
         fireEvent.pointerDown(tabs[1], ptr(150));
         fireEvent.pointerMove(tabs[1], ptr(152));
         fireEvent.pointerUp(tabs[1], ptr(152));
-        fireEvent.click(tabs[1]);
+        fireEvent.click(tabs[1], { detail: 1 });
         expect(onReorder).not.toHaveBeenCalled();
         expect(onSelect).toHaveBeenCalledWith("t1");
     });
@@ -163,8 +166,8 @@ describe("TabBar mouse drag reorder", () => {
 describe("tab strip accessibility", () => {
     const tabs = ["A", "B"].map((id) => ({ id, name: "notes.md", label: "notes.md · " + id, dirty: false }));
     function setup() {
-        const props = { tabs, activeId: "A", onSelect: vi.fn(), onClose: vi.fn(), onNewTab: vi.fn(), onContextMenu: vi.fn() };
-        return { ...render(<TabBar {...props} />), props, first: screen.getAllByRole("tab")[0] };
+        const props = { tabs, activeId: "A", onSelect: vi.fn(), onPointerFocus: vi.fn(), onClose: vi.fn(), onNewTab: vi.fn(), onContextMenu: vi.fn() };
+        return { ...render(<TabBar {...props} />), props, first: documentButtons()[0] };
     }
     it("distinguishes duplicate names, keeps Close independent and New outside the scroller", () => {
         const { first, props } = setup();
@@ -172,12 +175,32 @@ describe("tab strip accessibility", () => {
         expect(first).toHaveAttribute("title", "notes.md · A");
         const close = screen.getByRole("button", { name: "Close notes.md · A" });
         expect(close.tabIndex).toBe(0);
-        expect(close.closest('[role="tab"]')).toBeNull();
-        expect(screen.getByRole("button", { name: "New tab" }).closest('[role="tablist"]')).toBeNull();
+        expect(close.parentElement).toBe(first.parentElement);
+        expect(fileGroup()).toContainElement(close);
+        expect(fileGroup()).not.toContainElement(screen.getByRole("button", { name: "New tab" }));
+        expect(screen.getByRole("button", { current: "page" })).toBe(first);
+        expect(fileGroup()).toHaveAccessibleDescription(/arrow keys/i);
         fireEvent.click(close);
         expect(props.onClose).toHaveBeenCalledWith("A");
         expect(props.onSelect).not.toHaveBeenCalled();
     });
+    it("moves focus off the previous Close button when a shortcut switches files", () => {
+        const { props, rerender } = setup();
+        screen.getByRole("button", { name: "Close notes.md · A" }).focus();
+        rerender(<TabBar {...props} activeId="B" />);
+        expect(screen.getByRole("button", { current: "page" })).toHaveFocus();
+        expect(documentButtons()[1]).toHaveFocus();
+    });
+
+    it("moves focus to the document only on pointer clicks", () => {
+        const { props, first } = setup();
+        fireEvent.click(first, { detail: 0 });
+        expect(props.onSelect).toHaveBeenCalledExactlyOnceWith("A");
+        expect(props.onPointerFocus).not.toHaveBeenCalled();
+        fireEvent.click(first, { detail: 1 });
+        expect(props.onPointerFocus).toHaveBeenCalledTimes(1);
+    });
+
     it("reveals the whole selected tab when a docked panel changes the strip width", () => {
         let resize!: () => void;
         const disconnect = vi.fn();
@@ -191,7 +214,7 @@ describe("tab strip accessibility", () => {
             const { first, unmount } = setup();
             const item = first.parentElement!;
             item.scrollIntoView = vi.fn();
-            expect(observe).toHaveBeenCalledWith(screen.getByRole("tablist"));
+            expect(observe).toHaveBeenCalledWith(fileGroup());
             resize();
             expect(item.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
             expect(item).toHaveClass("max-w-[min(220px,100%)]");
@@ -209,13 +232,14 @@ describe("tab strip accessibility", () => {
         fireEvent.keyDown(first, { key: "Delete" });
         expect(props.onClose).toHaveBeenCalledWith("A");
         rerender(<TabBar {...props} activeId="B" tabs={tabs.slice(1)} />);
-        expect(screen.getByRole("tab")).toHaveFocus();
+        expect(screen.getByRole("button", { current: "page" })).toHaveFocus();
     });
     it.each(["Enter", " "])("activates with %j without leaving the strip or stealing a modified key", (key) => {
         const { props } = setup();
-        const second = screen.getAllByRole("tab")[1];
+        const second = documentButtons()[1];
         second.focus();
-        fireEvent.keyDown(second, { key, ctrlKey: true });
+        expect(fireEvent.keyDown(second, { key, ctrlKey: true })).toBe(true);
+        fireEvent.click(second, { detail: 0, ctrlKey: true });
         fireEvent.keyDown(second, { key, isComposing: true, keyCode: 229 });
         expect(props.onSelect).not.toHaveBeenCalled();
         expect(fireEvent.keyDown(second, { key })).toBe(false);
@@ -240,7 +264,7 @@ describe("tab strip accessibility", () => {
             </>;
         }
         render(<Shell />);
-        const tab = screen.getAllByRole("tab")[0];
+        const tab = documentButtons()[0];
         tab.focus();
         fireEvent.keyDown(tab, { key: "F10", shiftKey: true });
         expect(tab).toHaveAttribute("aria-expanded", "true");
@@ -255,18 +279,18 @@ describe("tab strip accessibility", () => {
             expect(screen.getByText("Discard")).toHaveFocus();
             fireEvent.click(screen.getByText("Discard"));
         }
-        expect(screen.getByRole("tab")).toHaveFocus();
+        expect(screen.getByRole("button", { current: "page" })).toHaveFocus();
     });
 
     function dirtyPrompt() {
         const props = { onSelect: vi.fn(), onClose: vi.fn(), onNewTab: vi.fn() };
         const dirty = [{ ...tabs[0], dirty: true }, tabs[1]];
-        const shell = (phase: "before" | "prompt" | "closed") => <>
-            <TabBar {...props} activeId={phase === "closed" ? "B" : "A"}
+        const shell = (phase: "before" | "prompt" | "switched" | "cancelled" | "closed") => <>
+            <TabBar {...props} activeId={phase === "prompt" || phase === "before" ? "A" : "B"}
                 tabs={phase === "closed" ? tabs.slice(1) : dirty}
-                closingId={phase === "prompt" ? "A" : undefined} />
+                closingId={phase === "prompt" || phase === "switched" ? "A" : undefined} />
             <input aria-label="Editor" />
-            <Modal isOpen={phase === "prompt"} onClose={vi.fn()} ariaLabel="Close tab">
+            <Modal isOpen={phase === "prompt" || phase === "switched"} onClose={vi.fn()} ariaLabel="Close tab">
                 <button>Discard</button>
             </Modal>
         </>;
@@ -284,13 +308,23 @@ describe("tab strip accessibility", () => {
         show("before");
         expect(close).toHaveFocus();
 
-        const tab = screen.getAllByRole("tab")[0];
+        const tab = documentButtons()[0];
         tab.focus();
         fireEvent.keyDown(tab, { key: "Delete" });
         show("prompt");
         expect(screen.getByText("Discard")).toHaveFocus();
         show("closed");
-        expect(screen.getByRole("tab")).toHaveFocus();
+        expect(screen.getByRole("button", { current: "page" })).toHaveFocus();
+    });
+    it("returns to the current file if a new file opened during a close confirmation", () => {
+        const { show } = dirtyPrompt();
+        const close = screen.getByRole("button", { name: "Close notes.md · A" });
+        close.focus();
+        show("prompt");
+        show("switched");
+        expect(screen.getByText("Discard")).toHaveFocus();
+        show("cancelled");
+        expect(screen.getByRole("button", { current: "page" })).toHaveFocus();
     });
     it("leaves focus in the editor after closing a tab from outside the strip", () => {
         const { show } = dirtyPrompt();
@@ -304,7 +338,7 @@ describe("tab strip accessibility", () => {
     it.each(["IS_MOBILE", "IS_TOUCH"] as const)("fits 44px close buttons without clipping on %s", (mode) => {
         platform[mode] = true;
         setup();
-        expect(screen.getByRole("tablist")).toHaveClass("h-11");
+        expect(fileGroup()).toHaveClass("h-11");
         expect(screen.getByRole("button", { name: "Close notes.md · B" })).toHaveClass("w-11", "h-11");
         expect(screen.getByRole("button", { name: "New tab" })).toHaveClass("w-11");
     });
@@ -317,7 +351,9 @@ describe("tab strip accessibility", () => {
             vi.advanceTimersByTime(550);
             fireEvent.pointerUp(first, pointer);
             expect(props.onContextMenu).toHaveBeenCalledTimes(1);
-            fireEvent.click(screen.getAllByRole("tab")[1]);
+            fireEvent.click(first, { detail: 0 });
+            expect(props.onSelect).toHaveBeenCalledExactlyOnceWith("A");
+            fireEvent.click(documentButtons()[1], { detail: 1 });
             expect(props.onSelect).toHaveBeenCalledWith("B");
             fireEvent.pointerDown(first, pointer);
             unmount();

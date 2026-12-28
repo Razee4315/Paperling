@@ -420,6 +420,7 @@ const zhTW: Dict = {
     },
 
     tabBar: {
+        keyboardHelp: "使用左右方向鍵切換檔案。按 Delete 鍵關閉選取的檔案。",
         openFiles: "已開啟的檔案",
         unsavedName: "{name}（未儲存）",
         closeNamed: "關閉 {name}",

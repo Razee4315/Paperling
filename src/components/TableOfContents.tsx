@@ -93,9 +93,8 @@ function TableOfContentsImpl({
     };
 
     return (
-        <aside
+        <nav
             ref={panelRef}
-            role="navigation"
             aria-label={t("toc.ariaLabel")}
             tabIndex={-1}
             inert={!isOpen}
@@ -200,7 +199,7 @@ function TableOfContentsImpl({
                     </ul>
                 )}
             </div>
-        </aside>
+        </nav>
     );
 }
 

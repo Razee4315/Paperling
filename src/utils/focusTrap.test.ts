@@ -48,6 +48,18 @@ describe("attachFocusTrap (A11Y-06)", () => {
         expect(tab()).toBe(false); // Native Tab between regular controls.
     });
 
+    it("keeps a deliberate focus transfer made before dialog cleanup", () => {
+        document.body.innerHTML = '<button id="old">Old</button><button id="next">Next</button><div id="dialog" tabindex="-1"></div>';
+        document.getElementById("old")!.focus();
+        const dialog = document.getElementById("dialog")!;
+        detach = attachFocusTrap(dialog);
+        dialog.focus();
+        const next = document.getElementById("next")!;
+        next.focus();
+        detach();
+        expect(document.activeElement).toBe(next);
+    });
+
     it("brings the focus back after the focused button went away", () => {
         setUp('<button id="one">1</button><button id="two">2</button>');
         (document.activeElement as HTMLElement | null)?.blur();

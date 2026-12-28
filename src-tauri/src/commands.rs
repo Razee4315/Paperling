@@ -1663,7 +1663,8 @@ fn sanitize_image_name(name: &str) -> Result<String, CommandError> {
     // backslash is a legal filename character, so the Path::file_name() check
     // below would let a Windows-style "..\foo.png" traversal payload through;
     // rejecting separators up front keeps the behavior identical cross-platform.
-    if trimmed.contains('/') || trimmed.contains('\\') {
+    // A colon also addresses a Windows drive or alternate data stream.
+    if trimmed.contains(['/', '\\', ':']) {
         return Err(CommandError::WriteError(
             "Invalid image filename".to_string(),
         ));
@@ -1691,6 +1692,28 @@ fn sanitize_image_name(name: &str) -> Result<String, CommandError> {
             "Unsupported image filename extension".to_string(),
         )),
     }
+}
+
+/// IMG-07. A pasted image may create the immediate images folder, never
+/// missing ancestors or a directory reached through a link inside the note.
+async fn image_directory(parent: &std::path::Path) -> Result<PathBuf, CommandError> {
+    let parent = if parent.as_os_str().is_empty() { std::path::Path::new(".") } else { parent };
+    let root = tokio::fs::canonicalize(parent).await.map_err(|e| CommandError::WriteError(e.to_string()))?;
+    let dir = root.join("images");
+    match tokio::fs::create_dir(&dir).await {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(CommandError::WriteError(e.to_string())),
+    }
+    let meta = tokio::fs::symlink_metadata(&dir).await.map_err(|e| CommandError::WriteError(e.to_string()))?;
+    if !meta.is_dir() {
+        return Err(CommandError::WriteError("Invalid images directory".into()));
+    }
+    let resolved = tokio::fs::canonicalize(&dir).await.map_err(|e| CommandError::WriteError(e.to_string()))?;
+    if resolved.parent() != Some(root.as_path()) {
+        return Err(CommandError::WriteError("Invalid images directory".into()));
+    }
+    Ok(resolved)
 }
 
 /// Save image data to a file in the images subdirectory
@@ -3083,6 +3106,7 @@ mod tests {
         assert!(sanitize_image_name("../foo.png").is_err());
         assert!(sanitize_image_name("..\\foo.png").is_err());
         assert!(sanitize_image_name("foo/bar.png").is_err());
+        assert!(sanitize_image_name("photo:other.png").is_err());
         assert!(sanitize_image_name("foo\\bar.png").is_err());
         assert!(sanitize_image_name("..").is_err());
         assert!(sanitize_image_name(".").is_err());
@@ -3308,6 +3332,28 @@ mod tests {
         assert!(entries.iter().all(|e| !e.is_dir));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn images_requires_a_real_directory_beside_the_document() {
+        tauri::async_runtime::block_on(async {
+            let root = encoding_test_dir("images");
+            let child = root.join("images");
+            std::fs::write(&child, "existing note").unwrap();
+            assert!(super::image_directory(&root).await.is_err());
+            assert_eq!(std::fs::read_to_string(&child).unwrap(), "existing note");
+            std::fs::remove_file(&child).unwrap();
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&root, &child).unwrap();
+                assert!(super::image_directory(&root).await.is_err());
+                std::fs::remove_file(&child).unwrap();
+            }
+            let (left, right) = tokio::join!(super::image_directory(&root), super::image_directory(&root));
+            assert_eq!(left.unwrap(), child.canonicalize().unwrap());
+            assert_eq!(right.unwrap(), child.canonicalize().unwrap());
+            std::fs::remove_dir_all(root).unwrap();
+        });
     }
 
     #[test]

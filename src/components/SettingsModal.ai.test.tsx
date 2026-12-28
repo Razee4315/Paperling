@@ -10,8 +10,17 @@ beforeEach(() => {
     vi.resetModules();
     localStorage.clear();
     keychain = "stored-key";
+    // Delay only the initial read. Migration then verifies its own native
+    // write with a second read, before offering the pending key to the user.
+    let firstRead = true;
+    answerKey = () => {};
     vi.mocked(invoke).mockReset().mockImplementation((command, args) => {
-        if (command === "get_ai_key") return new Promise((resolve) => { answerKey = () => resolve(keychain); });
+        if (command === "get_ai_key") {
+            if (!firstRead) return Promise.resolve(keychain);
+            firstRead = false;
+            const snapshot = keychain;
+            return new Promise((resolve) => { answerKey = () => resolve(snapshot); });
+        }
         if (command === "set_ai_key") keychain = (args as { key: string }).key;
         return Promise.resolve(null);
     });
@@ -24,15 +33,21 @@ const open = async () => {
     return render(<ThemeProvider><SettingsModal isOpen onClose={vi.fn()} initialSection="ai" /></ThemeProvider>);
 };
 
+async function finishInitialRead() {
+    const settings = await import("../utils/persistence");
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_ai_key"));
+    const pending = settings.initAIKey();
+    await act(async () => { answerKey(); await pending; });
+}
+
 describe("AI settings", () => {
     it("keeps the stored key when the address is changed before the key has loaded (AI-20)", async () => {
         const { unmount } = await open();
         fireEvent.change(screen.getByPlaceholderText(/chat\/completions/), { target: { value: "https://example.com/v1/chat/completions" } });
-        await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_ai_key"));
-        await act(async () => { answerKey(); await new Promise((resolve) => setTimeout(resolve)); });
+        await finishInitialRead();
         unmount();
-        await new Promise((resolve) => setTimeout(resolve, 20));
         expect(keychain).toBe("stored-key");
+        expect(invoke).not.toHaveBeenCalledWith("set_ai_key", expect.anything());
     });
 
     it("does not hand the key of one service to another, and gives it back (AI-21)", async () => {
@@ -40,11 +55,13 @@ describe("AI settings", () => {
         await open();
         const address = screen.getByPlaceholderText(/chat\/completions/);
         const key = screen.getByLabelText(/API key/i, { selector: "input" }) as HTMLInputElement;
-        await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_ai_key"));
-        await act(async () => { answerKey(); await new Promise((resolve) => setTimeout(resolve)); });
+        await finishInitialRead();
         expect(key.value).toBe("");
         const { t } = await import("../i18n");
-        expect(screen.getByText("https://one.example/v1/chat/completions")).toBeInTheDocument();
+        expect(await screen.findByText("https://one.example/v1/chat/completions")).toBeInTheDocument();
+        expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "get_ai_key")).toHaveLength(2);
+        const pending = JSON.parse(keychain);
+        expect(pending).toMatchObject({ pending: true, endpoint: "https://one.example/v1/chat/completions" });
         fireEvent.change(address, { target: { value: "https://one.example/v1/other" } });
         expect(screen.queryByRole("button", { name: t("settings.aiConfirmKey") })).toBeNull();
         fireEvent.change(address, { target: { value: "https://one.example/v1/chat/completions" } });
@@ -58,10 +75,15 @@ describe("AI settings", () => {
         // Also when Settings is closed in between: nothing was deleted.
         fireEvent.change(address, { target: { value: "https://two.example/v1/chat/completions" } });
         cleanup();
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        expect(JSON.parse(keychain)).toMatchObject({ endpoint: "https://one.example/v1/chat/completions", key: "stored-key" });
-        const { getAIConfig } = await import("../utils/persistence");
-        expect(getAIConfig().apiKey).toBe("");
+        await waitFor(() => expect(JSON.parse(keychain)).toEqual({
+            revision: pending.revision, endpoint: "https://one.example/v1/chat/completions", key: "stored-key",
+        }));
+        vi.resetModules();
+        const settings = await import("../utils/persistence");
+        await settings.initAIKey();
+        expect(settings.getAIConfig()).toMatchObject({ endpoint: "https://two.example/v1/chat/completions", apiKey: "" });
+        settings.setAIConfig({ endpoint: "https://one.example/v1/chat/completions", model: "chat" });
+        expect(settings.getAIConfig().apiKey).toBe("stored-key");
     });
 
     it("keeps a freshly pasted key bound to the service it was entered for", async () => {
@@ -69,7 +91,14 @@ describe("AI settings", () => {
         const address = screen.getByPlaceholderText(/chat\/completions/);
         const key = screen.getByLabelText(/API key/i, { selector: "input" }) as HTMLInputElement;
         fireEvent.change(address, { target: { value: "https://one.example/v1/chat/completions" } });
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_ai_key"));
         fireEvent.change(key, { target: { value: "new-key" } });
+        fireEvent.blur(key);
+        await waitFor(() => expect(JSON.parse(keychain)).toMatchObject({
+            endpoint: "https://one.example/v1/chat/completions", key: "new-key",
+        }));
+        await finishInitialRead();
+        expect(key.value).toBe("new-key");
         fireEvent.change(address, { target: { value: "https://two.example/v1/chat/completions" } });
         expect(key.value).toBe("");
         fireEvent.change(address, { target: { value: "https://one.example/v1/other" } });

@@ -2528,7 +2528,8 @@ function MarkdownPreviewImpl({
 
     return (
         <>
-            <main
+            <section
+                aria-label={t("modeToggle.readerAria")}
                 ref={mainRef}
                 data-preview-pane=""
                 // Focusable (not in the Tab order) so Space / PageDown /
@@ -2655,7 +2656,7 @@ function MarkdownPreviewImpl({
                     </div>
                 </div>
                 </div>
-            </main>
+            </section>
 
             {zoomImage && (
                 <div

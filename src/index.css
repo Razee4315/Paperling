@@ -579,7 +579,7 @@ body {
 
 /* Scrollers and clipped cards cut off an outside ring at their edges.
    Use the control's own ink so it works on filled and plain rows. */
-.tab-strip :is([role="tab"], [data-tab-close]):focus-visible,
+.tab-strip :is([data-tab-select], [data-tab-close]):focus-visible,
 .preview-column > div > button[aria-expanded]:focus-visible,
 .settings-nav button:focus-visible,
 [data-panel] [aria-current]:focus-visible,
@@ -890,6 +890,8 @@ html.mobile .find-bar input[type="text"] {
   min-height: 44px;
 }
 
+html.mobile .context-menu [role="menuitem"],
+html.touch .context-menu [role="menuitem"],
 html.mobile [data-panel] [role="option"],
 html.mobile [data-panel] [role="menuitem"],
 html.mobile .mobile-menu [role="menuitem"] {
@@ -903,7 +905,7 @@ html.mobile .tab-strip {
   height: 44px;
 }
 
-html.mobile .tab-strip [role="tab"] {
+html.mobile .tab-strip [data-tab-select] {
   padding-right: 0;
 }
 

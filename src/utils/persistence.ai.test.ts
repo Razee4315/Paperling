@@ -283,6 +283,30 @@ describe("provider-bound credentials (AI-22)", () => {
         await vi.waitFor(() => expect(JSON.parse(secret).pending).toBeUndefined());
     });
 
+    it.each([1, 2])("recovers without rebinding after a transient failure reading credential marker %s", async (at) => {
+        const marker = "paperling:aiKeyOrigin";
+        const revision = "paperling-key-v3:verified";
+        secret = JSON.stringify({ endpoint: one.endpoint, revision, key: "approved" });
+        localStorage.setItem(marker, JSON.stringify(revision));
+        localStorage.setItem("paperling:aiEndpoint", JSON.stringify(one.endpoint));
+        const read = Storage.prototype.getItem;
+        let reads = 0;
+        const blocked = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, key) {
+            if (key === marker && ++reads === at) throw new Error("temporary storage failure");
+            return read.call(this, key);
+        });
+        try {
+            const settings = await restart();
+            expect(settings.getAIConfig().apiKey).toBe("");
+            expect(invoke).toHaveBeenCalledTimes(at - 1);
+            await settings.initAIKey();
+            expect(settings.getAIConfig().apiKey).toBe("approved");
+            expect(invoke).toHaveBeenCalledTimes(at);
+            expect(invoke).not.toHaveBeenCalledWith("set_ai_key", expect.anything());
+            expect(localStorage.getItem(marker)).toBe(JSON.stringify(revision));
+        } finally { blocked.mockRestore(); }
+    });
+
     it("does not interpret a versioned record as a raw key after profile reset", async () => {
         secret = JSON.stringify({ origin: "https://one.test", revision: "paperling-key-v2:unknown", key: "old" });
         localStorage.setItem("paperling:aiEndpoint", JSON.stringify(two.endpoint));

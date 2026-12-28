@@ -54,10 +54,10 @@ const report = () => writeJson("checks", { mode, scenarios, findings, failures }
 // in the log and per-screen reports for human review.
 const enforced = new Set([
     "aria-command-name", "aria-dialog-name", "aria-hidden-focus", "aria-input-field-name",
-    "aria-required-attr", "aria-required-parent", "aria-roles", "aria-toggle-field-name",
+    "aria-allowed-role", "aria-required-children", "aria-required-attr", "aria-required-parent", "aria-roles", "aria-toggle-field-name",
     "aria-valid-attr", "aria-valid-attr-value", "button-name", "document-title",
     "frame-title", "html-has-lang", "image-alt", "input-button-name", "label",
-    "link-name", "nested-interactive", "select-name", "summary-name",
+    "landmark-no-duplicate-main", "landmark-no-duplicate-banner", "link-name", "nested-interactive", "select-name", "summary-name",
 ]);
 
 async function capture(page, name, details = {}, audit = true) {
@@ -140,6 +140,9 @@ async function scenario(name, width, height, run, { touch = false, motion = "red
     }
 }
 
+const fileStrip = (page) => page.getByRole("group", { name: "Open files", exact: true });
+const fileButton = (page, name) => fileStrip(page).getByRole("button", { name, exact: true });
+
 async function focused(locator) {
     assert.ok(await locator.evaluate((el) => document.activeElement === el), "Expected focus on " + locator);
 }
@@ -148,7 +151,13 @@ async function focused(locator) {
 // buttons covering each other or a popover extending beyond the viewport.
 async function bounds(locator, { parent, minimum = 1, hit = true } = {}) {
     await locator.waitFor();
-    const box = await locator.evaluate((el) => {
+    const box = await locator.evaluate(async (el) => {
+        // A menu can be translated between two consecutive measurements.
+        // Finish its finite entrance and layout animations before sampling.
+        const animations = el.getAnimations().filter((a) => a.playState === "running" &&
+            Number.isFinite(a.effect?.getComputedTiming().endTime));
+        await Promise.allSettled(animations.map((animation) => animation.finished));
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
         const rect = el.getBoundingClientRect();
         const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
         return { ...rect.toJSON(), hit: el.contains(target), vw: innerWidth, vh: innerHeight };
@@ -157,7 +166,7 @@ async function bounds(locator, { parent, minimum = 1, hit = true } = {}) {
     assert.ok(box.width >= minimum && box.height >= minimum &&
         box.top >= containing.top - 0.5 && box.left >= containing.left - 0.5 &&
         box.bottom <= containing.bottom + 0.5 && box.right <= containing.right + 0.5 &&
-        (!hit || box.hit), String(locator) + " clipped or covered: " + JSON.stringify(box));
+        (!hit || box.hit), String(locator) + " clipped or covered: " + JSON.stringify({ box, containing }));
     return box;
 }
 
@@ -247,7 +256,7 @@ async function desktop(page) {
 
 async function tabs(page) {
     await page.goto(base + query);
-    const tab = (name) => page.getByRole("tab", { name, exact: true });
+    const tab = (name) => fileButton(page, name);
     const welcome = tab("Welcome.md");
     const other = tab("Ideas.md");
     const editor = page.locator(".cm-content:visible").first();
@@ -256,7 +265,8 @@ async function tabs(page) {
         await page.locator("footer").getByText(label, { exact: true }).waitFor();
         // Wait past any pane-reveal callback that could reset a restored cursor.
         await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-        assert.equal(await tab(name).getAttribute("aria-selected"), "true");
+        assert.equal(await tab(name).getAttribute("aria-current"), "page");
+        assert.equal(await fileStrip(page).locator('[aria-current="page"]').count(), 1);
         assert.equal(await button(page, view).getAttribute("aria-pressed"), "true");
         assert.ok((await page.locator("footer").innerText()).includes(label));
         const pos = await page.evaluate(() => window.__t.pos());
@@ -295,7 +305,7 @@ async function tabs(page) {
     // Verify the restored insertion point by typing, even if the DEV-only
     // CodeMirror inspector isn't present in this version of CodeMirror.
     const original = await disk(page, ideas);
-    await editor.focus();
+    await focused(editor);
     await page.keyboard.insertText("!");
     await editorText(page, "# I!deas");
     await button(page, saveNow).press("Enter");
@@ -340,7 +350,7 @@ async function compact(page, mac) {
         assert.ok(box.left >= previous.right - 0.5, name + " overlaps its neighbor");
         previous = controls[name] = box;
     }
-    const strip = await bounds(page.getByRole("tablist"));
+    const strip = await bounds(fileStrip(page));
     await bounds(button(page, "Close Welcome.md"), { parent: strip, minimum: 24 });
     previous = await bounds(button(page, "New tab"), { minimum: 24 });
     for (const name of ["Reader mode", "Split view", "Edit mode"]) {
@@ -400,7 +410,7 @@ async function mobile(page) {
     assert.equal(await edit.getAttribute("aria-pressed"), null);
     await page.locator("[data-source-line] strong").filter({ hasText: "fake disk" }).first().waitFor();
     assert.equal(await page.locator(".cm-content").count(), 0, "Cold Reader must not load the editor");
-    const strip = await bounds(page.getByRole("tablist"));
+    const strip = await bounds(fileStrip(page));
     await bounds(button(page, "Close Welcome.md"), { parent: strip, minimum: 44 });
     await capture(page, "phone-reader");
     await menu.tap();
@@ -462,7 +472,7 @@ async function phoneSave(page) {
     await saved.waitFor();
     assert.equal(await saved.getAttribute("aria-disabled"), "true");
     assert.equal(await status.textContent(), "Saved");
-    await page.getByRole("tab", { name: "Phone draft.md", exact: true }).waitFor();
+    await fileButton(page, "Phone draft.md").waitFor();
     await capture(page, "phone-first-saved", { bytes });
 
     await editor.press("Control+End");

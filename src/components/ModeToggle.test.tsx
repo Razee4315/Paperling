@@ -3,7 +3,10 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ModeToggle } from "./ModeToggle";
 
 const platform = vi.hoisted(() => ({ IS_TOUCH: false }));
-vi.mock("../utils/platform", () => platform);
+vi.mock("../utils/platform", async (original) => ({
+    ...await original<typeof import("../utils/platform")>(),
+    get IS_TOUCH() { return platform.IS_TOUCH; },
+}));
 
 afterEach(cleanup);
 

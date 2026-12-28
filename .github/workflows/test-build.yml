@@ -75,9 +75,10 @@ jobs:
 
       - name: Package portable zip (verification for issue #48)
         shell: pwsh
-        run: pwsh scripts/make-portable-zip.ps1 `
-          -ExeDir "src-tauri/target/x86_64-pc-windows-msvc/release" `
-          -OutFile "dist/Paperling-portable-test.zip"
+        run: |
+          ./scripts/make-portable-zip.ps1 `
+            -ExeDir "src-tauri/target/x86_64-pc-windows-msvc/release" `
+            -OutFile "dist/Paperling-portable-test.zip"
 
       - name: Upload installers as run artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

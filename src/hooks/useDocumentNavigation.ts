@@ -19,13 +19,43 @@ export function useDocumentNavigation(
   const currentLineRef = useRef(currentLine);
   const pending = useRef<Jump | null>(null);
   const ready = useRef(new Set<Pane>());
+  const focus = useRef<{ swap: number; from: Element | null; mode?: ViewMode } | null>(null);
   const view = useRef({ docKey, docSwapId, mode, hasPreview });
 
   const bumpDocSwap = useCallback(() => {
     pending.current = null;
+    focus.current = null;
     ready.current.clear();
     setDocSwapId(++generation.current);
   }, []);
+
+  // A tab can restore a different view mode. Focus its committed pane
+  // only after it can receive input, unless the user has already moved on.
+  const deliverFocus = useCallback(() => {
+    const target = focus.current;
+    const shown = view.current;
+    if (!target || target.swap !== shown.docSwapId || target.swap !== generation.current) return;
+    target.mode ??= shown.mode;
+    const pane = shown.mode === "preview" ? "preview" : "editor";
+    if (!ready.current.has(pane)) return;
+    focus.current = null;
+    if (shown.mode !== target.mode || !shown.docKey ||
+        (document.activeElement !== target.from && document.activeElement !== document.body) ||
+        document.querySelector('[aria-modal="true"], .mobile-menu')) return;
+    if (pane === "editor") {
+      window.dispatchEvent(new CustomEvent("paperling:focus-document", {
+        detail: { docKey: shown.docKey, docSwapId: shown.docSwapId },
+      }));
+    } else {
+      const selector = shown.hasPreview ? "[data-preview-pane]" : "[data-html-preview]";
+      document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+    }
+  }, []);
+
+  const requestDocumentFocus = useCallback(() => {
+    focus.current = { swap: generation.current, from: document.activeElement };
+    deliverFocus();
+  }, [deliverFocus]);
 
   const deliver = useCallback(() => {
     const jump = pending.current;
@@ -61,7 +91,8 @@ export function useDocumentNavigation(
     if (mode === "code" || !hasPreview) ready.current.delete("preview");
     view.current = { docKey, docSwapId, mode, hasPreview };
     deliver();
-  }, [docKey, docSwapId, mode, hasPreview, deliver]);
+    deliverFocus();
+  }, [docKey, docSwapId, mode, hasPreview, deliver, deliverFocus]);
 
   // A render with the previous tab's unchanged cursor must not overwrite
   // the saved line while the new document is still waiting for its pane.
@@ -76,9 +107,10 @@ export function useDocumentNavigation(
       const shown = view.current;
       if (!target || target.docKey !== shown.docKey || target.docSwapId !== shown.docSwapId ||
         target.docSwapId !== generation.current) return;
-      if (pane === "editor" ? shown.mode === "preview" : shown.mode === "code" || !shown.hasPreview) return;
+      if (pane === "editor" ? shown.mode === "preview" : shown.mode === "code") return;
       ready.current.add(pane);
       deliver();
+      deliverFocus();
     };
     const editor = announce("editor");
     const preview = announce("preview");
@@ -88,7 +120,7 @@ export function useDocumentNavigation(
       window.removeEventListener("paperling:editor-ready", editor);
       window.removeEventListener("paperling:preview-ready", preview);
     };
-  }, [deliver]);
+  }, [deliver, deliverFocus]);
 
-  return { docSwapId, bumpDocSwap, currentLineRef, requestLine };
+  return { docSwapId, bumpDocSwap, currentLineRef, requestLine, requestDocumentFocus };
 }

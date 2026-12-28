@@ -309,7 +309,7 @@ describe("useFileSession", () => {
       if (command === "get_file_info") return Promise.resolve({ modified: diskMtime });
       if (command === "read_file" && args?.path) {
         const data = diskMtime === 10 ? files.get(args.path) : { ...files.get(args.path)!, content: "alpha from agent", modified: diskMtime };
-        if (diskMtime === 10) return Promise.resolve(data);
+        if (diskMtime === 10 || releaseRead) return Promise.resolve(data);
         return new Promise((resolve) => { releaseRead = () => resolve(data); });
       }
       return Promise.resolve(30);
@@ -330,7 +330,12 @@ describe("useFileSession", () => {
     });
 
     expect(result.current.content).toBe("alpha, typed during the read");
-    expect(result.current.conflictPrompt?.fileName).toBe("a.md");
+    expect(result.current.originalContent).toBe("alpha");
+    expect(result.current.isDirty).toBe(true);
+    // The focus check itself should raise this, before the next 1.5 s tick.
+    await waitFor(() => expect(result.current.conflictPrompt).toMatchObject({
+      fileName: "a.md", diskMtime: 50,
+    }), { timeout: 800 });
   });
 
   const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -859,14 +864,19 @@ describe("useFileSession crash recovery (HOT-02/04)", () => {
         expect(recovered).toHaveLength(0);
       } else {
         expect(recovered).toEqual([expect.objectContaining({
-          fileName: "Recovered b.md", content: "recovered bravo", originalContent: "bravo",
+          filePath: null, fileName: "Recovered b.md", content: "recovered bravo", originalContent: "", knownMtime: 0,
         })]);
+        expect(result.current.collectDirtyTabs()).toContainEqual(expect.objectContaining({
+          id: recovered[0].id, filePath: null, content: "recovered bravo",
+        }));
       }
       // The next recovery-store mirror must retain the old draft as well as
       // any new live edits; it previously removed the only crashed copy.
       await new Promise((resolve) => setTimeout(resolve, 1000));
       const backups = JSON.parse(localStorage.getItem("paperling.buffer-backup.v1") ?? "[]") as { content: string }[];
-      expect(backups.some((backup) => backup.content === "recovered bravo")).toBe(true);
+      expect(backups).toContainEqual(expect.objectContaining({
+        filePath: liveContent === "recovered bravo" ? "C:/b.md" : null, content: "recovered bravo",
+      }));
       if (liveContent !== "bravo") expect(backups.some((backup) => backup.content === liveContent)).toBe(true);
     },
   );
@@ -1260,6 +1270,76 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
     expect(saves().sort()).toEqual(["first draft", "second draft"]);
   });
 
+  it.each([false, true])("holds autosave on the Save As source until the new path is known (background=%s)", async (background) => {
+    vi.useFakeTimers();
+    const settings = options({ autoSaveEnabled: true, promptSavePath: async () => "C:/new-copy.md" });
+    const { result } = renderHook(() => useFileSession(settings));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("copy"));
+    const release = hold();
+    let save!: Promise<void>;
+    await act(async () => { save = result.current.handleSaveAs(); await vi.advanceTimersByTimeAsync(0); });
+    expect(saves()).toEqual(["copy"]);
+    act(() => result.current.setContent("after selecting"));
+    if (background) await act(() => result.current.loadFile("C:/own-b.md"));
+    await pass(2000);
+    expect(saves()).toEqual(["copy"]);
+    await release();
+    await act(async () => { await save; });
+    await pass(2000);
+    expect(saves()).toEqual(["copy", "after selecting"]);
+    expect(disk.get("C:/own-a.md")?.content).toBe("alpha");
+    expect(disk.get("C:/new-copy.md")?.content).toBe("after selecting");
+    expect(result.current.collectDirtyTabs()).toEqual([]);
+  });
+
+  it.each([false, true])("restarts a skipped autosave after a cancelled Save As (background=%s)", async (background) => {
+    vi.useFakeTimers();
+    let cancel!: () => void;
+    const promptSavePath = () => new Promise<null>((resolve) => { cancel = () => resolve(null); });
+    const settings = options({ autoSaveEnabled: true, promptSavePath });
+    const { result } = renderHook(() => useFileSession(settings));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("keep this"));
+    let save!: Promise<void>;
+    act(() => { save = result.current.handleSaveAs(); });
+    // Declining a second overlapping picker must not unlock the first.
+    await act(() => result.current.handleSaveAs());
+    if (background) await act(() => result.current.loadFile("C:/own-b.md"));
+    await pass(2000);
+    expect(saves()).toEqual([]);
+    await act(async () => { cancel(); await save; });
+    await pass(2000);
+    expect(saves()).toEqual(["keep this"]);
+    expect(disk.get("C:/own-a.md")?.content).toBe("keep this");
+  });
+
+  it.each(["new", "tutorial", "open"])("never reuses an untitled tab with a pending save for %s", async (next) => {
+    const settings = options({ promptSavePath: async () => "C:/new-draft.md" });
+    const { result } = renderHook(() => useFileSession(settings));
+    act(() => result.current.handleNewFile());
+    const old = result.current.activeTabId;
+    act(() => result.current.setContent("my text"));
+    const release = hold();
+    let save!: Promise<void>;
+    await act(async () => { save = result.current.handleSaveAs(); await tick(); });
+    expect(saves()).toEqual(["my text"]);
+    act(() => result.current.setContent(""));
+    if (next === "new") act(() => result.current.handleNewFile());
+    else if (next === "tutorial") act(() => result.current.openTutorial("welcome"));
+    else await act(() => result.current.loadFile("C:/own-b.md"));
+    const current = result.current.activeTabId;
+    expect(current).not.toBe(old);
+    await release();
+    await act(async () => { await save; });
+    expect(result.current.activeTabId).toBe(current);
+    expect(result.current.content).toBe(next === "new" ? "" : next === "tutorial" ? "welcome" : "bravo");
+    expect(result.current.tabs.find((tab) => tab.id === old)).toMatchObject({
+      filePath: "C:/new-draft.md", content: "", originalContent: "my text",
+    });
+    expect(result.current.collectDirtyTabs().map(({ id }) => id)).toEqual([old]);
+  });
+
   it("binds approval to the revision found after the save picker", async () => {
     const { result } = renderHook(() => useFileSession(options({ promptSavePath: async () => "C:/own-b.md" })));
     await act(() => result.current.loadFile("C:/own-a.md"));
@@ -1536,6 +1616,115 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
     expect(result.current.conflictPrompt).toBeNull();
   });
 
+  it("declining an overwrite preserves an already accepted Save As and the original file", async () => {
+    vi.useFakeTimers();
+    const settings = options({ autoSaveEnabled: true });
+    const { result } = renderHook(() => useFileSession(settings));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    const id = result.current.activeTabId!;
+    act(() => result.current.setContent("copy me"));
+    const release = hold();
+    let first!: Promise<string | null>;
+    const copy = (to: string) => result.current.saveSelection(id, "C:/own-a.md", to, "copy me", "a.md");
+    await act(async () => { first = copy("C:/copy.md"); await vi.advanceTimersByTimeAsync(0); });
+    expect(saves()).toEqual(["copy me"]);
+    (ask as Mock).mockReset().mockResolvedValueOnce(false);
+    await act(async () => { expect(await copy("C:/own-b.md")).toBeNull(); });
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(result.current.isSaving(id)).toBe(true);
+    await release();
+    expect(await first).toBe("C:/copy.md");
+    await pass(2000);
+    expect(result.current.filePath).toBe("C:/copy.md");
+    expect(disk.get("C:/own-a.md")?.content).toBe("alpha");
+    expect(disk.get("C:/own-b.md")?.content).toBe("bravo");
+    expect(disk.get("C:/copy.md")?.content).toBe("copy me");
+    expect(saves()).toEqual(["copy me"]);
+  });
+
+  it.each([false, true])("retains the successful copy if the newer approved write fails (first receipt arrives first=%s)", async (early) => {
+    vi.useFakeTimers();
+    const settings = options({ autoSaveEnabled: true });
+    const { result } = renderHook(() => useFileSession(settings));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    const id = result.current.activeTabId!;
+    act(() => result.current.setContent("copy me"));
+    const release = hold();
+    const native = (invoke as Mock).getMockImplementation()!;
+    let complete!: () => void;
+    const gate = new Promise<void>((resolve) => { complete = resolve; });
+    (invoke as Mock).mockImplementation(async (command: string, args?: { path: string }) => {
+      if (command === "save_file" && args?.path === "C:/own-b.md") {
+        await gate;
+        disk.set(args.path, { content: "replacement", modified: 555 });
+      }
+      return native(command, args);
+    });
+    const copy = (to: string) => result.current.saveSelection(id, "C:/own-a.md", to, "copy me", "a.md");
+    let first!: Promise<string | null>;
+    let second!: Promise<string | null>;
+    await act(async () => { first = copy("C:/copy.md"); await vi.advanceTimersByTimeAsync(0); });
+    (ask as Mock).mockReset().mockResolvedValueOnce(true);
+    await act(async () => { second = copy("C:/own-b.md"); await vi.advanceTimersByTimeAsync(0); });
+    expect(saves()).toEqual(["copy me", "copy me"]);
+    if (early) await release();
+    await pass(2000);
+    expect(disk.get("C:/own-a.md")?.content).toBe("alpha");
+    await act(async () => { complete(); expect(await second).toBeNull(); });
+    if (!early) await release();
+    expect(await first).toBe("C:/copy.md");
+    await pass(2000);
+    expect(result.current.filePath).toBe("C:/copy.md");
+    expect(disk.get("C:/own-a.md")?.content).toBe("alpha");
+    expect(disk.get("C:/own-b.md")?.content).toBe("replacement");
+    expect(disk.get("C:/copy.md")?.content).toBe("copy me");
+    expect(result.current.isSaving()).toBe(false);
+  });
+
+  it("parks an external replacement that reuses our most recent save timestamp", async () => {
+    vi.useFakeTimers();
+    const settings = options({ autoSaveEnabled: true });
+    const { result } = renderHook(() => useFileSession(settings));
+    const path = "C:/own-a.md";
+    await act(() => result.current.loadFile(path));
+    act(() => result.current.setContent("saved baseline"));
+    await act(() => result.current.handleSaveFile());
+    disk.set(path, { content: "external", modified: disk.get(path)!.modified });
+    act(() => result.current.setContent("my changes"));
+    await pass(2000);
+    expect(invoke).toHaveBeenCalledWith("save_file", expect.objectContaining({
+      path, content: "my changes", expectedRevision: "saved baseline",
+    }));
+    expect(disk.get(path)?.content).toBe("external");
+    expect(result.current.isDirty).toBe(true);
+    expect(result.current.isAutosaveParked(path)).toBe(true);
+    expect(result.current.conflictPrompt?.fileName).toBe("own-a.md");
+  });
+
+  it.each([false, true])("does not block the new path while an older copy is pending (background=%s)", async (background) => {
+    vi.useFakeTimers();
+    const settings = options({ autoSaveEnabled: true });
+    const { result } = renderHook(() => useFileSession(settings));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    const id = result.current.activeTabId!;
+    const release = hold();
+    const copy = (to: string) => result.current.saveSelection(id, "C:/own-a.md", to, "alpha", "a.md");
+    let first!: Promise<string | null>;
+    await act(async () => { first = copy("C:/slow.md"); await vi.advanceTimersByTimeAsync(0); });
+    expect(saves()).toEqual(["alpha"]);
+    holdSave = null; // leave only the first invocation held
+    await act(async () => { expect(await copy("C:/new.md")).toBe("C:/new.md"); });
+    act(() => result.current.setContent("edit on new path"));
+    if (background) await act(() => result.current.loadFile("C:/own-b.md"));
+    await pass(2000);
+    expect(disk.get("C:/new.md")?.content).toBe("edit on new path");
+    expect(disk.get("C:/own-a.md")?.content).toBe("alpha");
+    await release();
+    expect(await first).toBeNull();
+    expect(result.current.tabs.find((tab) => tab.id === id)?.filePath).toBe("C:/new.md");
+    expect(result.current.collectDirtyTabs()).toHaveLength(0);
+  });
+
   it("retargets to the newest Save As when two copies finish together", async () => {
     const { result } = renderHook(() => useFileSession(options()));
     await act(() => result.current.loadFile("C:/own-a.md"));
@@ -1654,6 +1843,8 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
     act(() => result.current.setContent("mine"));
     disk.set("C:/own-a.md", { content: "theirs", modified: ++clock });
     await act(() => result.current.handleSaveFile());
+    expect(result.current.conflictPrompt?.fileName).toBe("own-a.md");
+    expect(saves()).toEqual([]);
     readError = "Failed to read file";
     await act(() => result.current.handleConflictLoadFromDisk());
     expect(result.current.conflictPrompt).not.toBeNull();
@@ -1662,7 +1853,9 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
     try {
       (ask as Mock).mockReset().mockResolvedValue(false);
       await act(() => result.current.handleConflictLoadFromDisk());
-      expect(ask).toHaveBeenCalled();
+      expect(record).toHaveBeenCalledWith("C:/own-a.md", "mine", "before-restore");
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(saves()).toEqual([]);
       expect(result.current.content).toBe("mine");
       expect(result.current.conflictPrompt).not.toBeNull();
       act(() => result.current.deferConflict());
@@ -1670,6 +1863,7 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
       await act(() => result.current.handleSaveFile());
       expect(result.current.conflictPrompt).not.toBeNull();
       expect(saves()).toEqual([]);
+      expect(disk.get("C:/own-a.md")?.content).toBe("theirs");
     } finally { record.mockRestore(); }
   });
 

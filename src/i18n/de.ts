@@ -417,6 +417,7 @@ const de: Dict = {
     },
 
     tabBar: {
+        keyboardHelp: "Mit den Pfeiltasten links und rechts wechseln Sie die Datei. Mit Entf schließen Sie die ausgewählte Datei.",
         openFiles: "Geöffnete Dateien",
         unsavedName: "{name} (ungespeicherte Änderungen)",
         closeNamed: "{name} schließen",

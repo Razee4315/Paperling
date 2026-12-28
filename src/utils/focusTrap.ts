@@ -39,7 +39,8 @@ export function tabStops(container: HTMLElement): HTMLElement[] {
         const cached = hidden.get(node);
         if (cached !== undefined) return cached;
         const style = getComputedStyle(node);
-        const excluded = node.hidden || node.hasAttribute("inert") || style.display === "none" ||
+        // hidden="until-found" also removes descendants from the tab order.
+        const excluded = Boolean(node.hidden) || node.hasAttribute("inert") || style.display === "none" ||
             style.visibility === "hidden" || (node !== container && !!node.parentElement && isHidden(node.parentElement));
         hidden.set(node, excluded);
         return excluded;
@@ -114,8 +115,11 @@ export function attachFocusTrap(
         if (detached) return;
         detached = true;
         container.removeEventListener("keydown", handler);
-        const restore = cycleTab ? topTrap() === container
-            : (container.contains(document.activeElement) || document.activeElement === document.body);
+        // A layout effect may already have picked a successor (for example
+        // Close on a tab that stopped being active during confirmation).
+        // Never override that deliberate transfer during passive cleanup.
+        const restore = (!cycleTab || topTrap() === container) &&
+            (container.contains(document.activeElement) || document.activeElement === document.body);
         if (cycleTab) {
             traps.splice(traps.lastIndexOf(container), 1);
             document.removeEventListener("keydown", fromBody);

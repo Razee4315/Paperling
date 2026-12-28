@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { subscribeExternalChecks, type ExternalCheckTrigger } from "../utils/externalCheck";
 import { decideDiskChange } from "../utils/diskGuard";
@@ -53,8 +53,8 @@ export interface UseExternalChangeWatcherOptions {
  * buffer is clean, reload silently; if the buffer is dirty, warn that saving will
  * overwrite. EXT-01.
  *
- * `reload`/`onReloaded`/`onConflict` should be stable (useCallback); everything
- * else is read through refs so the focus listener mounts once.
+ * Keep a stat or reload alive across renders. Typing during the read must
+ * raise the conflict even if that render replaces the callbacks.
  */
 export function useExternalChangeWatcher({
   filePathRef,
@@ -67,6 +67,11 @@ export function useExternalChangeWatcher({
   onReloaded,
   onConflict,
 }: UseExternalChangeWatcherOptions): void {
+  const callbacks = useRef({ reload, onReloaded, onConflict });
+  useLayoutEffect(() => {
+    callbacks.current = { reload, onReloaded, onConflict };
+  }, [reload, onReloaded, onConflict]);
+
   useEffect(() => {
     let watching = true;
     const checking = new Set<string>();
@@ -121,25 +126,26 @@ export function useExternalChangeWatcher({
               }
             }
           }
+          const { reload } = callbacks.current;
           const reloaded = prefetched ? await reload(path, prefetched) : await reload(path);
           if (reloaded === false) {
-            if (stillChecking()) onConflict(info.modified);
+            if (stillChecking()) callbacks.current.onConflict(info.modified);
           } else {
             if (!watching || !samePath(filePathRef.current, path) || conflictPendingRef?.current ||
               isReviewActiveRef.current || idleWriteToken() !== writeToken) return;
             if (knownMtimeRef.current === known) knownMtimeRef.current = info.modified;
-            onReloaded(trigger);
+            callbacks.current.onReloaded(trigger);
           }
         } else if (decision.kind === "changed") {
           // EXT-12: do NOT overwrite knownMtimeRef before the user picks Keep mine.
-          onConflict(info.modified);
+          callbacks.current.onConflict(info.modified);
         } else {
           // mtime couldn't decide (lost baseline or rollback): confirm by
           // content before raising the dialog; re-anchor mtime only when clean.
           const disk = await readTextFile<{ content: string }>(path, { recordHistory: false }).catch(() => null);
           if (!stillChecking()) return;
           if (disk !== null && typeof disk.content === "string") {
-            if (disk.content !== originalContentRef.current) onConflict(info.modified);
+            if (disk.content !== originalContentRef.current) callbacks.current.onConflict(info.modified);
             else knownMtimeRef.current = info.modified;
           }
         }
@@ -151,5 +157,5 @@ export function useExternalChangeWatcher({
     };
     const unsubscribe = subscribeExternalChecks((trigger) => void checkExternalChange(trigger));
     return () => { watching = false; unsubscribe(); };
-  }, [filePathRef, contentRef, originalContentRef, knownMtimeRef, isReviewActiveRef, conflictPendingRef, reload, onReloaded, onConflict]);
+  }, [filePathRef, contentRef, originalContentRef, knownMtimeRef, isReviewActiveRef, conflictPendingRef]);
 }

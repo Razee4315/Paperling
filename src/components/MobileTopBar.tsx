@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef } from "react";
+import { memo, useEffect, useRef, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useDropdownKeyboard } from "../hooks/useDropdownKeyboard";
 import { useI18n } from "../i18n";
@@ -20,6 +20,7 @@ interface MobileTopBarProps {
     menuOpen?: boolean;
     onOpenTabActions?: (x: number, y: number) => void;
     tabActionsOpen?: boolean;
+    onCloseTabActions?: () => void;
     onOpenMenu: () => void;
     onOpenPalette: () => void;
 }
@@ -35,7 +36,7 @@ interface MobileTopBarProps {
  */
 export const MobileTopBar = memo(function MobileTopBar({
     fileName, isDirty, hasPath = true, onSave, menuOpen = false, onOpenMenu, onOpenPalette,
-    onOpenTabActions, tabActionsOpen = false,
+    onOpenTabActions, onCloseTabActions, tabActionsOpen = false,
 }: MobileTopBarProps) {
     const { t } = useI18n();
     const dismissingActions = useRef(false);
@@ -67,6 +68,7 @@ export const MobileTopBar = memo(function MobileTopBar({
             {fileName && onOpenTabActions ? (
                 <button
                     type="button"
+                    inert={menuOpen}
                     aria-label={t("explorer.moreActions", { name: fileName })}
                     aria-haspopup="menu"
                     aria-expanded={tabActionsOpen}
@@ -83,6 +85,7 @@ export const MobileTopBar = memo(function MobileTopBar({
                         const dismiss = dismissingActions.current && event.detail > 0;
                         dismissingActions.current = false;
                         if (dismiss) return;
+                        if (tabActionsOpen && onCloseTabActions) { onCloseTabActions(); return; }
                         const rect = event.currentTarget.getBoundingClientRect();
                         onOpenTabActions(rect.left, rect.bottom);
                     }}
@@ -104,6 +107,7 @@ export const MobileTopBar = memo(function MobileTopBar({
             {fileName && onSave && (
                 <button
                     type="button"
+                    inert={menuOpen}
                     data-tour="save"
                     aria-label={saveLabel}
                     title={saveLabel}
@@ -119,6 +123,7 @@ export const MobileTopBar = memo(function MobileTopBar({
             )}
 
             <button
+                inert={menuOpen}
                 onClick={onOpenPalette}
                 aria-label={t("mobileBar.paletteAria")}
                 className="flex items-center justify-center w-11 h-11 rounded-[var(--radius-md)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors shrink-0"
@@ -128,6 +133,13 @@ export const MobileTopBar = memo(function MobileTopBar({
         </header>
     );
 });
+
+/** The stable ancestor also covers content that mounts after the menu.
+ * Keep the app bar trigger and portalled menus outside the inert subtree.
+ * Display contents preserves the shell's flex layout on both platforms. */
+export function WorkspaceContent({ covered, children }: { covered: boolean; children: ReactNode }) {
+    return <div className="contents" inert={covered}>{children}</div>;
+}
 
 /**
  * The menu sheet the ☰ button opens. Rendered by App (which owns the action
@@ -157,24 +169,9 @@ export const MobileMenu = memo(function MobileMenu({ open, items, onClose }: { o
     // With a keyboard or TalkBack, focus stayed behind the sheet. A11Y-06.
     const onMenuKeyDown = useDropdownKeyboard(open, ref, onClose);
 
-    // Keep the app bar (including the dismiss trigger) reachable. TalkBack
-    // must not explore the covered tabs/editor while this sheet is open.
-    useLayoutEffect(() => {
-        if (!open) return;
-        const trigger = document.getElementById("mobile-menu-trigger");
-        const shell = trigger?.closest(".app-shell");
-        if (!shell || !trigger) return;
-        const covered = Array.from(shell.children).filter((node) =>
-            !node.contains(trigger) && !node.hasAttribute("inert") &&
-            !node.matches('[aria-modal="true"], [role="status"], [role="alert"]') &&
-            !node.querySelector('[aria-modal="true"]'));
-        for (const node of covered) node.setAttribute("inert", "");
-        return () => { for (const node of covered) node.removeAttribute("inert"); };
-    }, [open]);
-
     if (!open) return null;
     return createPortal(
-        <div className="mobile-menu fixed inset-x-0 bottom-0 top-[var(--mobile-topbar-h)] z-[70] bg-black/40" onClick={onClose}>
+        <nav aria-label={t("mobileBar.appMenu")} className="mobile-menu fixed inset-x-0 bottom-0 top-[var(--mobile-topbar-h)] z-[70] bg-black/40" onClick={onClose}>
             <div
                 ref={ref}
                 id="mobile-app-menu"
@@ -203,7 +200,7 @@ export const MobileMenu = memo(function MobileMenu({ open, items, onClose }: { o
                     </div>
                 ))}
             </div>
-        </div>,
+        </nav>,
         document.body,
     );
 });

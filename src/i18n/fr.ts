@@ -417,6 +417,7 @@ const fr: Dict = {
     },
 
     tabBar: {
+        keyboardHelp: "Utilisez les flèches gauche et droite pour changer de fichier. Appuyez sur Suppr pour fermer le fichier sélectionné.",
         openFiles: "Fichiers ouverts",
         unsavedName: "{name} (modifications non enregistrées)",
         closeNamed: "Fermer {name}",

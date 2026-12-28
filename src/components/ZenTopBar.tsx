@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useState } from "react";
 import type { MouseEvent } from "react";
+import { WindowSizeIcon } from "./WindowSizeIcon";
 import { Window } from "@tauri-apps/api/window";
 // Touch devices have no hover, and phones have no window manager to talk to:
 // there the bar renders IN FLOW (always visible, exit chip only, padded below
@@ -195,7 +196,7 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                             title={isFullscreen ? (formatShortcut("fullscreen") ? t("titleBar.exitFullscreenTitle", { shortcut: formatShortcut("fullscreen") }) : t("titleBar.exitFullscreen")) : sizeAction}
                             className="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
                         >
-                            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">{isFullscreen ? "fullscreen_exit" : maximized ? "filter_none" : "crop_square"}</span>
+                            <WindowSizeIcon fullscreen={!!isFullscreen} maximized={maximized} />
                         </button>
                         <button
                             onClick={handleClose}

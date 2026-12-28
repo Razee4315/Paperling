@@ -7,6 +7,7 @@ import { t } from "../i18n";
 import type { ToastType } from "./useToast";
 
 interface Request {
+  id: number;
   defaultName: string | null;
   resolve: (path: string | null) => void;
 }
@@ -18,6 +19,8 @@ export function useMobileNotes(enabled: boolean, notify: (message: string, type:
   const [notesDir, setNotesDir] = useState<string | null>(null);
   const [saveAsRequest, setRequest] = useState<Request | null>(null);
   const current = useRef<Request | null>(null);
+  const nextRequest = useRef(0);
+  const attempt = useRef(0);
   const lookup = useRef<Promise<string | null> | null>(null);
   const resolveNotes = useCallback(() => {
     if (!enabled || notesDir) return Promise.resolve(notesDir);
@@ -46,19 +49,28 @@ export function useMobileNotes(enabled: boolean, notify: (message: string, type:
   const mobilePromptSavePath = useCallback((defaultName: string | null) =>
     new Promise<string | null>(resolve => {
       current.current?.resolve(null);
-      current.current = { defaultName, resolve };
+      current.current = { id: ++nextRequest.current, defaultName, resolve };
       setRequest(current.current);
     }), []);
 
+  // A second submission or even a correction that has not been submitted
+  // yet invalidates the name captured by a pending directory lookup.
+  const invalidateName = useCallback(() => { ++attempt.current; }, []);
+  const cancelMobileSave = useCallback(() => {
+    current.current?.resolve(null);
+    current.current = null;
+    setRequest(null);
+  }, []);
   const handleSaveAsConfirm = useCallback(async (choice: SaveAsChoice | null) => {
     const req = saveAsRequest;
     if (!req || current.current !== req) return;
+    const version = ++attempt.current;
     let result: string | null = null;
     if (choice?.destination === "downloads") {
       result = makeDownloadsSentinel(choice.name);
     } else if (choice) {
       const root = await resolveNotes();
-      if (current.current !== req) return;
+      if (current.current !== req || version !== attempt.current) return;
       if (!root) {
         if (!enabled) notify(t("toast.couldNotOpenNotesFolder"), "error");
         return; // leave the name available for Retry, Downloads, or Cancel
@@ -72,5 +84,5 @@ export function useMobileNotes(enabled: boolean, notify: (message: string, type:
     req.resolve(result);
   }, [saveAsRequest, enabled, notify, resolveNotes]);
 
-  return { notesDir, resolveNotes, saveAsRequest, mobilePromptSavePath, handleSaveAsConfirm };
+  return { notesDir, resolveNotes, saveAsRequest, mobilePromptSavePath, handleSaveAsConfirm, invalidateName, cancelMobileSave };
 }

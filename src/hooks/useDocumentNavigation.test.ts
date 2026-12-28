@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ViewMode } from "../components/ModeToggle";
@@ -41,6 +42,48 @@ describe("file navigation (NAV-16)", () => {
     expect(seen).toHaveLength(4);
     expect(seen[2]).toMatchObject({ pane: "editor", focus: true, line: 9 });
     expect(seen[3]).toMatchObject({ pane: "preview", line: 9 });
+  });
+
+  it("focuses the requested pane after the new tab and its mode commit, never the previous editor", () => {
+    const { result } = renderHook(() => {
+      const [tab, setTab] = useState("a");
+      const navigation = useDocumentNavigation(tab, tab === "a" ? "code" : "preview", true, 1);
+      return { ...navigation, setTab };
+    });
+    const pane = document.createElement("section");
+    pane.tabIndex = -1;
+    pane.dataset.previewPane = "";
+    document.body.append(pane);
+    try {
+      act(() => {
+        result.current.setTab("b");
+        result.current.bumpDocSwap();
+        result.current.requestDocumentFocus();
+      });
+      ready("editor", 0);
+      ready("preview", 1, "a");
+      expect(pane).not.toHaveFocus();
+      ready("preview", 1, "b");
+      expect(pane).toHaveFocus();
+    } finally { pane.remove(); }
+  });
+
+  it("does not steal focus from a control used before the editor mounts", () => {
+    const { result } = mount("code");
+    const field = document.createElement("input");
+    document.body.append(field);
+    window.addEventListener("paperling:focus-document", record);
+    try {
+      result.current.requestDocumentFocus();
+      field.focus();
+      ready("editor", 0);
+      expect(seen).toEqual([]);
+      result.current.requestDocumentFocus();
+      expect(seen).toEqual([{ type: "paperling:focus-document", docKey: "a", docSwapId: 0 }]);
+    } finally {
+      window.removeEventListener("paperling:focus-document", record);
+      field.remove();
+    }
   });
 
   it("preserves a pending restore through stale cursor renders and a mode change", () => {

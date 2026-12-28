@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { IS_MOBILE, IS_TOUCH } from "../utils/platform";
 import { useShortcutLabel } from "../hooks/useGlobalShortcuts";
 import { useI18n } from "../i18n";
@@ -20,6 +20,7 @@ interface TabBarProps {
     /** Tab owning the open context menu, if any. */
     menuId?: string;
     onSelect: (id: string) => void;
+    onPointerFocus?: () => void;
     onClose: (id: string) => void;
     onNewTab: () => void;
     /** Drag-reorder: move the tab at fromIndex to toIndex. TABS-10. */
@@ -74,9 +75,11 @@ function dragSlot(rects: ReadonlyArray<{ left: number; right: number }>, from: n
     return Math.max(from, x >= mid ? slot : slot - 1);
 }
 
-function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onClose, onNewTab, onReorder, onContextMenu }: TabBarProps) {
+function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onPointerFocus, onClose, onNewTab, onReorder, onContextMenu }: TabBarProps) {
     const { t } = useI18n();
     const touchTabs = IS_MOBILE || IS_TOUCH;
+    const keyHint = useId();
+    const previousActive = useRef(activeId);
     const newTabShortcut = useShortcutLabel("newFile");
     const listRef = useRef<HTMLDivElement>(null);
     const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -102,7 +105,7 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onClose, onNe
     const [settling, setSettling] = useState(false);
     const longPressRef = useRef<{ id: string; timer: number; x: number; y: number; fired: boolean } | null>(null);
     const focusedTab = useRef<string | null>(null);
-    const returnFocus = useRef<{ id: string; trigger: HTMLElement } | null>(null);
+    const returnFocus = useRef<{ id: string; active: string | null; trigger: HTMLElement } | null>(null);
     // A webview may send click after a hold, or omit it altogether. Suppress
     // only this release, never the next deliberate tap or an unrelated tab.
     const suppressClickRef = useRef<string | null>(null);
@@ -176,24 +179,38 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onClose, onNe
         // trigger, but cannot choose its successor after Close removes it.
         // Carry the same origin across menu → prompt. A Ctrl+W from the
         // editor or a mobile top-bar action must never focus the strip.
+        const selectionChanged = previousActive.current !== activeId;
+        previousActive.current = activeId;
         const owner = closingId ?? menuId;
         if (owner) {
             if (returnFocus.current?.id !== owner) {
                 const trigger = document.activeElement;
                 returnFocus.current = trigger instanceof HTMLElement && tabRefs.current.get(owner)?.contains(trigger)
-                    ? { id: owner, trigger } : null;
+                    ? { id: owner, active: activeId, trigger } : null;
             }
             return;
+        }
+        // Ctrl+Tab can switch files while the old Close button still
+        // has focus. Enter must not close the now-inactive document.
+        if (selectionChanged && activeId && focusedTab.current !== activeId &&
+            listRef.current?.contains(document.activeElement)) {
+            tabRefs.current.get(activeId)?.querySelector<HTMLElement>("[data-tab-select]")?.focus();
         }
         const origin = returnFocus.current;
         returnFocus.current = null;
         const removed = focusedTab.current && !tabRefs.current.has(focusedTab.current);
         if (removed) focusedTab.current = null;
-        if ((!origin && !removed) || document.activeElement !== document.body || document.querySelector('[aria-modal="true"]')) return;
+        const stale = !!origin && origin.active !== activeId && origin.id !== activeId;
+        if (document.querySelector('[aria-modal="true"]')) return;
+        if (stale && activeId && document.activeElement === origin.trigger) {
+            tabRefs.current.get(activeId)?.querySelector<HTMLElement>("[data-tab-select]")?.focus();
+            return;
+        }
+        if ((!origin && !removed) || document.activeElement !== document.body) return;
         // Cancel returns to Close (or the tab itself). After confirmation
         // that control is gone, so focus the newly selected tab instead.
-        if (origin?.trigger.isConnected) origin.trigger.focus();
-        else if (activeId) tabRefs.current.get(activeId)?.querySelector<HTMLElement>('[role="tab"]')?.focus();
+        if (!stale && origin?.trigger.isConnected) origin.trigger.focus();
+        else if (activeId) tabRefs.current.get(activeId)?.querySelector<HTMLElement>("[data-tab-select]")?.focus();
     }, [tabs, activeId, closingId, menuId, cancelDrag, suppressRelease]);
 
     // Keep the active tab scrolled into view when it changes (e.g. Ctrl+Tab to a
@@ -273,7 +290,7 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onClose, onNe
             if (!drag.started) {
                 if (Math.abs(e.clientX - drag.x) < DRAG_START_PX) return;
                 drag.started = true;
-                drag.el = tabRefs.current.get(drag.id) ?? (e.currentTarget as HTMLDivElement);
+                drag.el = tabRefs.current.get(drag.id) ?? e.currentTarget.closest<HTMLDivElement>("[data-tab-id]");
                 drag.rects = tabs.map((t) => {
                     const r = tabRefs.current.get(t.id)?.getBoundingClientRect();
                     return { left: r?.left ?? 0, right: r?.right ?? 0 };
@@ -332,9 +349,15 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onClose, onNe
         settlingFrame.current = window.requestAnimationFrame(() => setSettling(false));
     };
 
-    // Roving-tabindex keyboard navigation across the tablist. TABS-14.
+    // Roving keyboard focus across the open documents. TABS-14.
     const onKeyDown = (e: React.KeyboardEvent, index: number) => {
-        if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229 || e.ctrlKey || e.altKey || e.metaKey) return;
+        if (e.defaultPrevented) return;
+        const activate = e.key === "Enter" || e.key === " ";
+        if (e.nativeEvent.isComposing || e.keyCode === 229) {
+            if (activate) e.preventDefault();
+            return;
+        }
+        if (e.ctrlKey || e.altKey || e.metaKey || (e.shiftKey && e.key !== "F10")) return;
         if (onContextMenu && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
             e.preventDefault();
             e.stopPropagation();
@@ -342,12 +365,11 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onClose, onNe
             onContextMenu(tabs[index].id, rect.left, rect.bottom);
             return;
         }
-        if (e.shiftKey) return;
         const focusAndSelect = (i: number) => {
             const t = tabs[i];
             if (!t) return;
             onSelect(t.id);
-            tabRefs.current.get(t.id)?.querySelector<HTMLElement>('[role="tab"]')?.focus();
+            tabRefs.current.get(t.id)?.querySelector<HTMLElement>("[data-tab-select]")?.focus();
         };
         if (e.key === "ArrowRight") {
             e.preventDefault();
@@ -361,7 +383,7 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onClose, onNe
         } else if (e.key === "End") {
             e.preventDefault();
             focusAndSelect(tabs.length - 1);
-        } else if (e.key === "Enter" || e.key === " ") {
+        } else if (activate) {
             e.preventDefault();
             onSelect(tabs[index].id);
         } else if (e.key === "Delete" || e.key === "Backspace") {
@@ -372,9 +394,11 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onClose, onNe
 
     return (
         <div className="flex min-w-0 items-stretch bg-[var(--bg-titlebar)] border-b border-[var(--border)] no-select">
+            <span className="sr-only" id={keyHint}>{t("tabBar.keyboardHelp")}</span>
             <div
                 ref={listRef}
-                role="tablist"
+                role="group"
+                aria-describedby={keyHint}
                 aria-label={t("tabBar.openFiles")}
                 onWheel={onWheel}
                 // Double-click the empty strip for a new tab, as in browsers and
@@ -420,9 +444,10 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onClose, onNe
                         >
                             {/* Active-tab top accent */}
                             {isActive && <span className="absolute left-0 top-0 h-[2px] w-full bg-[var(--accent)]" aria-hidden="true" />}
-                            <div
-                                role="tab"
-                                aria-selected={isActive}
+                            <button
+                                type="button"
+                                data-tab-select=""
+                                aria-current={isActive ? "page" : undefined}
                                 tabIndex={isActive || (!activeId && index === 0) ? 0 : -1}
                                 title={tab.label}
                                 aria-label={tab.dirty ? t("tabBar.unsavedName", { name: tab.label }) : tab.label}
@@ -440,9 +465,11 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onClose, onNe
                                 }}
                                 onLostPointerCapture={(e) => { endMouseDrag(e, false); clearLongPress(); }}
                                 onPointerCancel={(e) => { endMouseDrag(e, false); clearLongPress(); }}
-                                onClick={() => {
+                                onClick={(e) => {
+                                    // Leave modified activation to global shortcuts.
+                                    if (!e.detail && (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey)) return;
                                     // Swallow the tap that follows a fired long-press.
-                                    if (suppressClickRef.current === tab.id) {
+                                    if (e.detail > 0 && suppressClickRef.current === tab.id) {
                                         suppressClickRef.current = null;
                                         return;
                                     }
@@ -453,7 +480,7 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onClose, onNe
                                     // nothing and Backspace/Delete (the tab strip's
                                     // keyboard close keys) CLOSED the tab. Keyboard
                                     // navigation of the strip keeps focus. FOCUS-01.
-                                    window.dispatchEvent(new CustomEvent("paperling:focus-document"));
+                                    if (e.detail > 0) onPointerFocus?.();
                                 }}
                                 onMouseDown={(e) => {
                                     // Middle-click closes, like a browser.
@@ -485,10 +512,10 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onClose, onNe
                                     back on save). TABS-23. */}
                                 <span className={`-mr-1 w-1.5 shrink-0 text-xs leading-none ${tab.dirty ? "" : "invisible"}`} aria-hidden="true">•</span>
                                 <span className="truncate text-xs">{tab.label}</span>
-                            </div>
-                            {/* A button inside role=tab disappears from some accessibility
-                                trees. Keep it a sibling, tabbable for the active note. */}
+                            </button>
+                            {/* Keep Close independently named and keyboard reachable. */}
                             <button
+                                type="button"
                                 data-tab-close=""
                                 onClick={() => onClose(tab.id)}
                                 tabIndex={isActive ? 0 : -1}
@@ -521,6 +548,7 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onClose, onNe
             {/* New-tab button — always visible so it's clear more files can be
                 opened in tabs. */}
             <button
+                type="button"
                 onClick={onNewTab}
                 aria-label={t("tabBar.newTab")}
                 title={newTabShortcut ? t("tabBar.newTabTitle", { shortcut: newTabShortcut }) : t("tabBar.newTab")}

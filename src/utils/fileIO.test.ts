@@ -634,6 +634,16 @@ describe("our own writes and the pre-write check (EXT-17)", () => {
     expect(await statBeforeWrite("C:/own/a.md")).toEqual({ modified: 300, ours: false });
   });
 
+  it("forgets a previous session's write stamp when a document is reopened (EXT-25)", async () => {
+    const path = "C:/own/reopened.md";
+    (invoke as Mock).mockReset().mockImplementation(async (cmd: string) =>
+      cmd === "get_file_info" ? { modified: 200 } : { modified: 200, revision: "saved" });
+    await saveTextFile(path, "saved", { openDocument: true });
+    expect((await statBeforeWrite(path)).ours).toBe(true);
+    adoptOpenedVersion(path, { revision: "reopened" });
+    expect(await statBeforeWrite(path)).toEqual({ modified: 200, ours: false });
+  });
+
   it("rechecks when an entire save happened while the first stat was pending", async () => {
     const path = "C:/own/late.md";
     let finish!: (result: { modified: number }) => void;

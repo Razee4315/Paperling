@@ -60,6 +60,9 @@ export interface OpenedVersion {
 
 export function adoptOpenedVersion(path: string, version: OpenedVersion, keepEncoding = false): void {
     const key = pathKey(path);
+    // A new baseline invalidates stamps from a previous copy of this
+    // document. A later restore can reuse exactly that old mtime. EXT-25.
+    ownMtimes.delete(key);
     providerReceipts.delete(key);
     if (version.revision) openedRevisions.set(key, version.revision);
     else openedRevisions.delete(key);
@@ -384,8 +387,8 @@ async function performWrite(
     if (providerWritten) providerReceipts.delete(key);
     const mtime = typeof result === "number" ? result : result.modified;
     if (openDocument) {
-        rememberOwnMtime(key, mtime);
         if (typeof result !== "number") adoptOpenedVersion(args.path, result);
+        rememberOwnMtime(key, mtime);
     } else ownMtimes.delete(key);
     if (typeof result !== "number" && result.revision) onSavedRevision?.(result.revision);
     return mtime;
