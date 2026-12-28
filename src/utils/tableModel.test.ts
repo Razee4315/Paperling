@@ -1,10 +1,16 @@
 import { describe, it, expect } from "vitest";
+import { unified } from "unified";
+import remarkParse from "remark-parse";
+import remarkGfm from "remark-gfm";
 import {
     parseTable,
     serializeTable,
     findTableAt,
     locateCell,
+    tableCells,
+    tableAlignment,
     applyTableOp,
+    insertTableBlock,
     insertColumn,
     deleteColumn,
     insertRow,
@@ -231,4 +237,93 @@ it("keeps the indent of a table inside a list item (TABLE-07)", () => {
     const r = applyTableOp({ text, selStart: at, selEnd: at }, { kind: "row-below" })!;
     expect(r.text).toBe("- item\n\n  | a   | b   |\n  | --- | --- |\n  | 1   | 2   |\n  |     |     |\n\n- next");
     expect(r.text.slice(0, r.selStart).split("\n").at(-1)).toBe("  | ");
+});
+
+describe("column identity (TABLE-08)", () => {
+    it("deletes or aligns the intended column without a leading pipe", () => {
+        const text = "Name | Age | City\n:- | -: | :-:\nDoe | 27 | Rome";
+        const pos = text.indexOf("27");
+        const region = findTableAt(text, pos)!;
+        const { colIndex } = locateCell(region, pos);
+        expect(colIndex).toBe(1);
+        expect(tableAlignment(text.split("\n")[1], colIndex)).toBe("right");
+        const edit = applyTableOp({ text, selStart: pos, selEnd: pos }, { kind: "col-delete" })!;
+        const { model } = findTableAt(edit.text, edit.selStart)!;
+        expect(model.headers).toEqual(["Name", "City"]);
+        expect(model.rows).toEqual([["Doe", "Rome"]]);
+    });
+
+    it("preserves a trailing escaped pipe and recognizes a delimiter after a literal backslash", () => {
+        const row = "x \\\\| y \\|";
+        const text = "a | b\n- | -\n" + row;
+        const region = findTableAt(text, text.indexOf("y"))!;
+        expect(region.model.rows[0]).toEqual(["x \\\\", "y \\|"]);
+        expect(locateCell(region, text.indexOf("y")).colIndex).toBe(1);
+    });
+});
+
+describe("table editing limits", () => {
+    it("leaves a lone pipe alone", () => {
+        expect(tableCells(" | ")).toEqual([]);
+        expect(tableCells("||")).toEqual([{ from: 1, to: 1 }]);
+    });
+
+    it("keeps oversized ragged or heavily padded tables in source form", () => {
+        const table = "|Name|\n|---|\n" + "|x|\n".repeat(1000);
+        for (const tail of ["|a".repeat(600) + "|", "|" + "x".repeat(18_000) + "|"]) {
+            expect(applyTableOp({ text: table + tail, selStart: 1, selEnd: 1 }, { kind: "format" })).toBeNull();
+        }
+    });
+});
+
+describe("block boundaries (TABLE-09)", () => {
+    it.each([
+        "# 次章 | 消さない", "  ### heading | keep", "> quote | keep", "- list | keep",
+        "1. ordered | keep", "~~~txt | keep", "```js | keep", "<div>text | keep</div>",
+        "[reference]: path | title", "<!-- comment | keep -->",
+    ])("keeps %s and following lines outside a destructive column change", (block) => {
+        const after = "\n" + block + "\nmore | text\nunchanged";
+        const text = SIMPLE + after;
+        const pos = text.indexOf("Age");
+        expect(findTableAt(text, pos)?.text).toBe(SIMPLE);
+        expect(findTableAt(text, text.indexOf(block))).toBeNull();
+        expect(findTableAt(text, text.indexOf("more"))).toBeNull();
+        const result = applyTableOp({ text, selStart: pos, selEnd: pos }, { kind: "col-delete" });
+        expect(result?.text.endsWith(after)).toBe(true);
+        expect(result?.text).not.toContain("Age");
+    });
+
+    it("keeps a separator without outer pipes and explicit heading-like cells", () => {
+        const text = "a | b\n- | -\n| # heading | - list |";
+        expect(findTableAt(text, text.indexOf("heading"))?.model.rows).toEqual([["# heading", "- list"]]);
+    });
+
+    it("offsets the slash-command caret past leading paragraph spacing", () => {
+        const source = "before /table\nafter";
+        const result = insertTableBlock({ text: source, selStart: 7, selEnd: 13 }, SIMPLE, 2);
+        expect(result.text).toBe("before \n\n" + SIMPLE + "\n\nafter");
+        expect(result.text.slice(result.selStart, result.selEnd + 4)).toBe("Name");
+    });
+});
+
+describe("editing follows the preview's GFM table grammar (TABLE-10)", () => {
+    const parser = unified().use(remarkParse).use(remarkGfm);
+
+    it.each(["| --- |", "| --- | --- | --- |", "|"])("rejects the delimiter %s under two headers", (separator) => {
+        const text = ["| A | B |", separator, "| keep | this |"].join("\n");
+        expect(parser.parse(text).children.map((node) => node.type)).not.toContain("table");
+        const pos = text.indexOf("this");
+        expect(findTableAt(text, pos)).toBeNull();
+        expect(applyTableOp({ text, selStart: pos, selEnd: pos }, { kind: "col-delete" })).toBeNull();
+    });
+
+    it("treats a pipe line directly after the table as a body row until a blank line", () => {
+        const text = SIMPLE + "\n備考 | 保留\n\noutside | prose";
+        const blocks = parser.parse(text).children;
+        expect(blocks[0]).toMatchObject({ type: "table", position: { end: { line: 5 } } });
+        expect(blocks[1]).toMatchObject({ type: "paragraph" });
+        const region = findTableAt(text, text.indexOf("保留"));
+        expect(region?.model.rows.at(-1)).toEqual(["備考", "保留"]);
+        expect(findTableAt(text, text.indexOf("outside"))).toBeNull();
+    });
 });

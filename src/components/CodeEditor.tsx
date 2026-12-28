@@ -49,13 +49,14 @@ import {
     handleEnter,
     toggleLinePrefix,
     wrapSelection,
+    inlineCodeDelimiters,
     insertLink,
     toggleTask,
     type EditorResult,
     type EditorState,
 } from "../utils/editorActions";
 import { FindBar, findSeedFromSelection, type FindController, type FindOpts } from "./FindBar";
-import { replaceOne, replaceAllMatches, isValidPattern } from "../utils/findReplace";
+import { MAX_FIND_MATCHES, replaceOne, replaceAllMatches, isValidPattern } from "../utils/findReplace";
 import { findHighlightField, hasFindHighlights, setActiveFindMatch, setFindMatches } from "../utils/editorFindHighlight";
 import {
     collectUnifiedMatches,
@@ -74,7 +75,7 @@ import { FormatToolbar } from "./FormatToolbar";
 import { SlashMenu, type SlashCommand } from "./SlashMenu";
 import { AIBubble } from "./AIBubble";
 import { TableToolbar } from "./TableToolbar";
-import { pasteUrlOnSelection, pasteUrlAutolink, pasteTsvAsTable, htmlToMarkdown } from "../utils/smartPaste";
+import { PASTE_URL_RE, pasteUrlOnSelection, pasteUrlAutolink, pasteTsvAsTable, htmlToMarkdown } from "../utils/smartPaste";
 import { livePreview as livePreviewExtension } from "../utils/livePreview";
 import { getAIEnabled, setTextDirection } from "../utils/persistence";
 import { t as tr, useI18n } from "../i18n";
@@ -82,8 +83,11 @@ import { createDirectionChord, type TextDirection } from "../utils/textDirection
 import { textDirectionExtension } from "../utils/editorDirection";
 import { IS_MOBILE } from "../utils/platform";
 import { invoke } from "@tauri-apps/api/core";
-import { matchWikilinkPrefix, rankFileNames, toWikiName } from "../utils/wikilinkComplete";
-import { applyTableOp, type Align, type TableOp } from "../utils/tableModel";
+import { completeWikilink, matchWikilinkPrefix, rankFileNames, wikiCompletionEntries } from "../utils/wikilinkComplete";
+import { parseFrontmatter } from "../utils/frontmatter";
+import { applyTableOp, insertTableBlock, isPipeRow, tableHeaderWidth, tableAlignment, tableCells, tableColumn, type Align, type TableOp } from "../utils/tableModel";
+import { parentDirectory } from "../utils/documentPaths";
+import { samePath } from "../utils/tabsModel";
 import { toCmKey, isMac } from "../config/keybindings";
 import { linkAt, type EditorLink } from "../utils/editorLinks";
 import { locateText } from "../utils/revealText";
@@ -128,8 +132,8 @@ interface CodeEditorProps {
     /** When non-null, show this proposed document as an inline diff (CodeMirror
      *  merge view) for the user to accept/reject. Null = no review in progress. */
     reviewDoc?: string | null;
-    /** Called when the user finishes a review: the final document (accept) or
-     *  null (rejected everything — keep the original). */
+    /** Supplies the resolved text (including individually accepted chunks).
+     *  Null means the proposal was superseded or could not load. */
     onReviewResolve?: (finalDoc: string | null) => void;
     /** Bumped by App on every genuine document SWAP (tab switch, file open, new
      *  file) — as opposed to an in-document edit. On each bump the editor clears
@@ -140,6 +144,9 @@ interface CodeEditorProps {
      *  its own editor state (caret, selection, scroll and undo history) so
      *  switching tabs and back is lossless. TABS-20. */
     docKey?: string | null;
+    /** The editor remains mounted while Reader is visible. */
+    visible?: boolean;
+    isHtmlDoc?: boolean;
     /** Ctrl/Cmd+click on a link in the source follows it. NAV-11. */
     onOpenLink?: (link: EditorLink) => void;
 }
@@ -180,7 +187,8 @@ const closeBracketsExt = (enabled: boolean): Extension =>
 async function emojiCompletionSource(context: CompletionContext): Promise<CompletionResult | null> {
     const line = context.state.doc.lineAt(context.pos);
     const match = matchEmojiPrefix(line.text.slice(0, context.pos - line.from));
-    if (!match) return null;
+    if (!match || context.state.readOnly || isInSyntaxNode(context, context.pos, CODE_OR_INLINE_NODES) ||
+        isInFrontmatterRange(context.state.doc, context.pos)) return null;
     const ranked = rankEmoji(await loadEmojiNames(), match.query);
     if (ranked.length === 0) return null;
     return {
@@ -267,13 +275,18 @@ const editorTheme = EditorView.theme({
 function wrapEachRange(view: EditorView, mark: string): boolean {
     if (view.state.selection.ranges.length < 2) return false;
     view.dispatch(
-        view.state.changeByRange((r) => ({
-            changes: [
-                { from: r.from, insert: mark },
-                { from: r.to, insert: mark },
-            ],
-            range: EditorSelection.range(r.from + mark.length, r.to + mark.length),
-        })),
+        view.state.changeByRange((r) => {
+            const { left, right } = mark === "`"
+                ? inlineCodeDelimiters(view.state.doc.sliceString(r.from, r.to))
+                : { left: mark, right: mark };
+            return {
+                changes: [
+                    { from: r.from, insert: left },
+                    { from: r.to, insert: right },
+                ],
+                range: EditorSelection.range(r.from + left.length, r.to + left.length),
+            };
+        }),
     );
     return true;
 }
@@ -290,7 +303,7 @@ function wrapEachRange(view: EditorView, mark: string): boolean {
  */
 const WRAP_ON_TYPE = new Set(["*", "_", "~", "="]);
 const wrapSelectionOnType = EditorView.inputHandler.of((view, from, to, text) => {
-    if (view.composing || !WRAP_ON_TYPE.has(text) || from === to) return false;
+    if (view.state.readOnly || view.composing || !WRAP_ON_TYPE.has(text) || from === to) return false;
     const { ranges } = view.state.selection;
     if (ranges.some((r) => r.empty)) return false;
     view.dispatch(
@@ -306,7 +319,7 @@ const wrapSelectionOnType = EditorView.inputHandler.of((view, from, to, text) =>
     return true;
 });
 
-function isInSyntaxNode(view: EditorView, pos: number, names: Set<string>): boolean {
+function isInSyntaxNode(view: { state: CMEditorState }, pos: number, names: Set<string>): boolean {
     let cur: ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]> | null = syntaxTree(view.state).resolveInner(pos, -1);
     while (cur) {
         if (names.has(cur.name)) return true;
@@ -318,9 +331,25 @@ const CODE_BLOCK_NODES = new Set(["FencedCode", "CodeBlock"]);
 const CODE_OR_INLINE_NODES = new Set(["FencedCode", "CodeBlock", "InlineCode"]);
 // Matches lines where `handleEnter` can act (blockquotes, bullet/numbered/task lists).
 // Plain prose, headings, fences, and blank lines fail this in O(line) and skip `doc.toString()`.
-const ENTER_SPECIAL_LINE_RE = /^\s*(?:>\s+|(?:[-*+]|\d+\.)\s+)/;
-const PASTE_URL_RE = /^https?:\/\/\S+$/;
-const TABLE_SEPARATOR_RE = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+const ENTER_SPECIAL_LINE_RE = /^\s*(?:>\s+|(?:[-*+]|\d{1,9}\.)\s+)/;
+
+interface TableUI {
+    x: number;
+    y: number;
+    align: Align;
+    canDeleteRow: boolean;
+    canDeleteColumn: boolean;
+}
+
+// Merge commands update the original/proposed documents directly. Keep
+// selection and copy available while blocking manual edit transactions.
+const reviewLock: Extension = [
+    CMEditorState.readOnly.of(true),
+    EditorView.editable.of(false),
+    EditorView.contentAttributes.of({ tabindex: "0", "aria-readonly": "true" }),
+    CMEditorState.changeFilter.of((transaction) => !transaction.docChanged ||
+        !["input", "delete", "move", "undo", "redo"].some((kind) => transaction.isUserEvent(kind))),
+];
 
 interface AppliedCompSettings {
     wordWrap: boolean;
@@ -341,14 +370,34 @@ interface CachedEditorState {
     settings: AppliedCompSettings;
 }
 
+// TABLE-10. Cache only the contiguous rows already checked in this
+// immutable document. Carry the unchanged prefix forward on typing so a
+// keystroke on row 5,000 doesn't scan the previous 4,999 again.
+const tableRuns = new WeakMap<CMEditorState["doc"], { first: number; last: number }>();
+function retainTablePrefix(update: ViewUpdate) {
+    const before = update.startState.doc;
+    const run = tableRuns.get(before);
+    if (!run) return;
+    let earliest = before.length;
+    update.changes.iterChangedRanges((from) => { earliest = Math.min(earliest, from); });
+    const last = Math.min(run.last, before.lineAt(earliest).number - 1);
+    if (last >= run.first) tableRuns.set(update.state.doc, { first: run.first, last });
+}
+
+const metadataEnd = new WeakMap<CMEditorState["doc"], number>();
 function isInFrontmatterRange(doc: CMEditorState["doc"], pos: number): boolean {
-    if (doc.lines < 2 || doc.line(1).text.trimEnd() !== "---") return false;
-    for (let ln = 2; ln <= Math.min(doc.lines, 200); ln++) {
-        const line = doc.line(ln);
-        const t = line.text.trimEnd();
-        if (t === "---" || t === "...") return pos <= line.to;
+    if (pos > 65_536 || doc.lines < 2 || doc.line(1).text !== "---") return false;
+    let end = metadataEnd.get(doc);
+    if (end === undefined) {
+        // Include one extra unit so a boundary in a longer note is never
+        // mistaken for the end of a closing marker at the scan limit.
+        const prefix = doc.sliceString(0, Math.min(65_537, doc.length));
+        const { body, hasFrontmatter } = parseFrontmatter(prefix);
+        end = hasFrontmatter ? prefix.length - body.length : -1;
+        if (hasFrontmatter && prefix[end - 1] === "\n") end--;
+        metadataEnd.set(doc, end);
     }
-    return false;
+    return pos <= end;
 }
 
 /** Build the EditorState shape the (tested) editorActions helpers expect. */
@@ -368,6 +417,40 @@ function applyResultToView(view: EditorView, r: EditorResult) {
     });
 }
 
+// PASTE-07. The clipboard, a dropped snippet or an AI provider can use
+// CRLF. CodeMirror counts each line break as one position, so derive the
+// caret from the same normalized text that goes into the transaction.
+function insertRange(
+    view: EditorView, from: number, to: number, text: string,
+    { follow = true, reveal = false }: { follow?: boolean; reveal?: boolean } = {},
+) {
+    const insert = text.replace(/\r\n?/g, "\n");
+    view.dispatch({
+        changes: { from, to, insert },
+        ...(follow ? { selection: { anchor: from + insert.length } } : {}),
+        scrollIntoView: reveal,
+    });
+}
+
+// TABLE-09. Read both sides of the replaced range without flattening a
+// large document. The caret can use an existing newline after the range.
+function insertTableRange(
+    view: EditorView, from: number, to: number,
+    makeTable: (state: EditorState) => EditorResult | null,
+): boolean {
+    const doc = view.state.doc;
+    const left = doc.sliceString(Math.max(0, from - 2), from);
+    const right = doc.sliceString(to, Math.min(doc.length, to + 2));
+    const edit = makeTable({ text: left + right, selStart: left.length, selEnd: left.length });
+    if (!edit) return false;
+    view.dispatch({
+        changes: { from, to, insert: edit.text.slice(left.length, edit.text.length - right.length) },
+        selection: { anchor: from + edit.selStart - left.length },
+        scrollIntoView: true,
+    });
+    return true;
+}
+
 function CodeEditorImpl({
     content,
     onChange,
@@ -385,7 +468,7 @@ function CodeEditorImpl({
     folding = true,
     spellCheck = false,
     autoCloseBrackets = true,
-    livePreview = false,
+    livePreview: requestedLivePreview = false,
     vimMode = false,
     readableLineLength = false,
     textDirection = "auto",
@@ -395,8 +478,15 @@ function CodeEditorImpl({
     onReviewResolve,
     docSwapId,
     docKey = null,
+    visible = true,
+    isHtmlDoc = false,
     onOpenLink,
 }: CodeEditorProps) {
+    const livePreview = requestedLivePreview && !isHtmlDoc;
+    const visibleRef = useRef(visible);
+    visibleRef.current = visible;
+    const htmlRef = useRef(isHtmlDoc);
+    htmlRef.current = isHtmlDoc;
     // Re-renders on a language switch; strings come from the module-level `tr`.
     const { locale } = useI18n();
     const containerRef = useRef<HTMLDivElement>(null);
@@ -411,7 +501,7 @@ function CodeEditorImpl({
         const v = viewRef.current;
         const sel = v?.state.selection.main;
         const text = v && sel && !sel.empty ? v.state.sliceDoc(sel.from, sel.to) : undefined;
-        setFindMode(mode);
+        setFindMode(reviewingRef.current ? "find" : mode);
         setFindOpen(true);
         setFindRequest((r) => ({ nonce: r.nonce + 1, text: findSeedFromSelection(text) }));
     }, []);
@@ -423,8 +513,10 @@ function CodeEditorImpl({
     const [aiBubble, setAIBubble] = useState<{ x: number; y: number; selStart: number; selEnd: number; text: string } | null>(null);
     const aiBubbleAnchor = useMemo(() => (aiBubble ? { x: aiBubble.x, y: aiBubble.y } : null), [aiBubble?.x, aiBubble?.y]);
     const [reviewActive, setReviewActive] = useState(false);
+    const [reviewRevision, setReviewRevision] = useState(0);
+    const revision = useMemo(() => ({ content, docSwapId, docKey, reviewRevision }), [content, docSwapId, docKey, reviewRevision]);
     // Floating table toolbar: set when the caret is inside a markdown table.
-    const [tableUI, setTableUI] = useState<{ x: number; y: number; align: Align } | null>(null);
+    const [tableUI, setTableUI] = useState<TableUI | null>(null);
     const tableUIRef = useRef(tableUI);
     tableUIRef.current = tableUI;
     const tableUIAnchor = useMemo(() => (tableUI ? { x: tableUI.x, y: tableUI.y } : null), [tableUI?.x, tableUI?.y]);
@@ -468,7 +560,7 @@ function CodeEditorImpl({
     // (the prop change is just our own keystroke echoing back through App state).
     const lastEmittedRef = useRef(content);
     // Live mirror of the `content` prop, read by the doc-swap effect without
-    // making `content` one of its deps (it must fire ONLY on docSwapId).
+    // making `content` one of its deps (it must fire only on a changed document identity).
     const contentPropRef = useRef(content);
     contentPropRef.current = content;
 
@@ -484,6 +576,27 @@ function CodeEditorImpl({
     docKeyRef.current = docKey;
     const shownKeyRef = useRef(docKey);
     const appliedSwapRef = useRef(docSwapId);
+    // NAV-14. Consume stale requests so the shell cannot replay them on
+    // another tab. Hidden editors wait for the next ready event instead.
+    const acceptsCommand = useCallback((event: Event, allowHidden = false) => {
+        const detail = (event as CustomEvent<{ docKey?: string | null; docSwapId?: number; handled?: boolean }>).detail;
+        if ((detail?.docKey !== undefined && detail.docKey !== shownKeyRef.current) ||
+            (detail?.docSwapId !== undefined && detail.docSwapId !== appliedSwapRef.current)) {
+            if ("handled" in detail) detail.handled = true;
+            event.preventDefault();
+            return false;
+        }
+        if (!viewRef.current || (!allowHidden && !visibleRef.current)) return false;
+        event.preventDefault();
+        return true;
+    }, []);
+
+    const singleSelection = useCallback((view: EditorView) => {
+        if (view.state.selection.ranges.length === 1) return true;
+        onNoticeRef.current?.(tr("editor.singleSelection"));
+        return false;
+    }, []);
+
     // Set when a swap restored a cached state; the tab-restore goto-line /
     // scroll-top that useFileSession fires for the same switch is then
     // skipped, or it would throw away the exact position just restored.
@@ -515,6 +628,7 @@ function CodeEditorImpl({
     const spellCompRef = useRef(new Compartment());
     const closeBracketsCompRef = useRef(new Compartment());
     const livePreviewCompRef = useRef(new Compartment());
+    const markdownCompRef = useRef(new Compartment());
     // Vim modal editing (issue #119) — toggled live from Settings.
     const vimCompRef = useRef(new Compartment());
     // Text direction (auto per line / forced RTL / forced LTR). BIDI-01.
@@ -527,8 +641,13 @@ function CodeEditorImpl({
     // AI review (merge view) state.
     const mergeCompRef = useRef(new Compartment());
     const reviewingRef = useRef(false);
-    const reviewOriginalRef = useRef("");
-    const lastReviewRef = useRef<string | null>(null);
+    const reviewBaseRef = useRef<{
+        state: CMEditorState;
+        scroll: StateEffect<unknown>;
+        settingsVersion: number;
+        original?: CMEditorState["doc"];
+    } | null>(null);
+    const reviewReadyRef = useRef(false);
     // Whether the current review has ever reported at least one chunk. Guards
     // against a false "all resolved" completion: right after entering review the
     // merge field can momentarily report 0 chunks before it computes them.
@@ -538,67 +657,67 @@ function CodeEditorImpl({
     // the folder's other markdown files. Reads wikiNamesRef (refreshed below) so
     // the once-created editor always sees the current list. NAV-06.
     const wikiCompletionSource = useCallback((context: CompletionContext): CompletionResult | null => {
+        if (htmlRef.current || reviewingRef.current) return null;
         const line = context.state.doc.lineAt(context.pos);
         const textBefore = line.text.slice(0, context.pos - line.from);
         const m = matchWikilinkPrefix(textBefore);
-        if (!m) return null;
+        if (!m || context.state.readOnly || isInSyntaxNode(context, context.pos, CODE_OR_INLINE_NODES) ||
+            isInFrontmatterRange(context.state.doc, context.pos)) return null;
         const fp = filePathRef.current;
         const candidates = fp
-            ? wikiEntriesRef.current.filter((e) => e.path !== fp).map((e) => e.name)
+            ? wikiEntriesRef.current.filter((e) => !samePath(e.path, fp)).map((e) => e.name)
             : wikiEntriesRef.current.map((e) => e.name);
-        const names = rankFileNames(candidates, m.query);
+        const names = rankFileNames([...new Set(candidates)], m.query);
         if (names.length === 0) return null;
         const from = line.from + m.from;
-        // closeBrackets usually inserts `]]` already; only add it if it's missing.
-        const hasClose = context.state.doc.sliceString(context.pos, context.pos + 2) === "]]";
+        const origin = shownKeyRef.current;
+        const swap = appliedSwapRef.current;
         const options: Completion[] = names.map((name) => ({
             label: name,
             type: "text",
             apply: (view: EditorView, _c: Completion, fromPos: number, toPos: number) => {
-                const insert = hasClose ? name : `${name}]]`;
+                if (view.state.readOnly || htmlRef.current || !visibleRef.current ||
+                    shownKeyRef.current !== origin || appliedSwapRef.current !== swap) return;
+                const { insert, caret } = completeWikilink(name, view.state.doc.sliceString(toPos, toPos + 2));
                 view.dispatch({
                     changes: { from: fromPos, to: toPos, insert },
-                    // Land the caret just past the closing `]]`.
-                    selection: { anchor: fromPos + name.length + 2 },
+                    selection: { anchor: fromPos + caret },
                 });
             },
         }));
-        return { from, options, validFor: /^[^\]\n|]*$/ };
+        // Re-rank on each keystroke. The original 50 rows may not include
+        // the name that is now a prefix match in a larger directory.
+        return { from, options };
     }, []);
 
     // Derive the containing folder so switching tabs within the same folder
     // does not re-fetch `list_directory_files`.
-    const wikiDir = useMemo(() => {
-        if (!filePath) return null;
-        const norm = filePath.replace(/\\/g, "/");
-        const lastSlash = norm.lastIndexOf("/");
-        return lastSlash > 0 ? filePath.slice(0, lastSlash) : null;
-    }, [filePath]);
+    const wikiDir = isHtmlDoc ? null : parentDirectory(filePath ?? null);
 
     // Refresh the sibling-file list for `[[` autocomplete when the folder
     // changes, and when the window regains focus (files may have been
     // added/removed elsewhere). The open file itself is filtered at lookup time.
     useEffect(() => {
-        let cancelled = false;
-        if (!wikiDir) { wikiEntriesRef.current = []; return; }
+        let latest = 0;
+        wikiEntriesRef.current = [];
+        if (!wikiDir) return;
         const load = () => {
-            invoke<{ name: string; path: string }[]>("list_directory_files", { directory: wikiDir })
+            const request = ++latest;
+            invoke<{ name: string; path: string; is_dir?: boolean }[]>("list_directory_files", { directory: wikiDir })
                 .then((entries) => {
-                    if (cancelled) return;
-                    wikiEntriesRef.current = entries
-                        .map((e) => ({ path: e.path, name: toWikiName(e.name) }))
-                        .filter((e) => Boolean(e.name));
+                    if (request !== latest) return;
+                    wikiEntriesRef.current = wikiCompletionEntries(entries);
                 })
-                .catch(() => { if (!cancelled) wikiEntriesRef.current = []; });
+                .catch(() => { if (request === latest) wikiEntriesRef.current = []; });
         };
         load();
         window.addEventListener("focus", load);
-        return () => { cancelled = true; window.removeEventListener("focus", load); };
+        return () => { latest++; window.removeEventListener("focus", load); };
     }, [wikiDir]);
 
     const openAIBubble = useCallback(() => {
         const view = viewRef.current;
-        if (!view) return;
+        if (!view || !visibleRef.current || !getAIEnabled() || view.state.readOnly || !singleSelection(view)) return;
         if (!aiConfigRef.current?.endpoint) {
             onNoticeRef.current?.(tr("editor.aiNotSetUp"));
             return;
@@ -618,8 +737,18 @@ function CodeEditorImpl({
         setAIBubble({ x, y, selStart: sel.from, selEnd: sel.to, text: view.state.doc.sliceString(sel.from, sel.to) });
     }, []);
 
-    // === One-time CodeMirror setup ===
-    useEffect(() => {
+    // HTML source is plain text. The Markdown parser, snippet completion
+    // and emphasis wrapping travel together when a cached tab changes type.
+    const markdownExtensions = useMemo<Extension>(() => [
+        wrapSelectionOnType,
+        autocompletion({ override: [wikiCompletionSource, emojiCompletionSource], icons: false, aboveCursor: false }),
+        markdown(),
+        syntaxHighlighting(markdownHighlight),
+    ], [wikiCompletionSource]);
+
+    // Install before the review and document layout effects, including
+    // a first mount triggered by a proposal in Reader.
+    useLayoutEffect(() => {
         if (!containerRef.current) return;
 
         const wrapComp = wrapCompRef.current;
@@ -646,7 +775,7 @@ function CodeEditorImpl({
                 {
                     key: "Enter",
                     run: (v) => {
-                        if (v.state.selection.ranges.length > 1) return false;
+                        if (v.state.readOnly || htmlRef.current || v.state.selection.ranges.length > 1) return false;
                         const sel = v.state.selection.main;
                         if (!sel.empty) return false;
                         const line = v.state.doc.lineAt(sel.from);
@@ -655,17 +784,17 @@ function CodeEditorImpl({
                         return runAction(v, (st) => handleEnter(st, { inCodeBlock: isInSyntaxNode(v, sel.head, CODE_BLOCK_NODES) }));
                     },
                 },
-                { key: toCmKey("bold"), run: (v) => wrapEachRange(v, "**") || (applyResultToView(v, wrapSelection(toEdState(v), "**", "**", "bold")), true) },
-                { key: toCmKey("italic"), run: (v) => wrapEachRange(v, "*") || (applyResultToView(v, wrapSelection(toEdState(v), "*", "*", "italic")), true) },
-                { key: toCmKey("strikethrough"), run: (v) => wrapEachRange(v, "~~") || (applyResultToView(v, wrapSelection(toEdState(v), "~~", "~~", "text")), true) },
-                { key: toCmKey("inlineCode"), run: (v) => wrapEachRange(v, "`") || (applyResultToView(v, wrapSelection(toEdState(v), "`", "`", "code")), true) },
+                { key: toCmKey("bold"), run: (v) => !v.state.readOnly && !htmlRef.current && (wrapEachRange(v, "**") || (applyResultToView(v, wrapSelection(toEdState(v), "**", "**", "bold")), true)) },
+                { key: toCmKey("italic"), run: (v) => !v.state.readOnly && !htmlRef.current && (wrapEachRange(v, "*") || (applyResultToView(v, wrapSelection(toEdState(v), "*", "*", "italic")), true)) },
+                { key: toCmKey("strikethrough"), run: (v) => !v.state.readOnly && !htmlRef.current && (wrapEachRange(v, "~~") || (applyResultToView(v, wrapSelection(toEdState(v), "~~", "~~", "text")), true)) },
+                { key: toCmKey("inlineCode"), run: (v) => !v.state.readOnly && !htmlRef.current && (wrapEachRange(v, "`") || (applyResultToView(v, wrapSelection(toEdState(v), "`", "`", "code")), true)) },
                 // Ctrl+D: add the next occurrence of the selection/word as another
                 // cursor (VS Code). @codemirror/search was bundled but unused.
                 { key: toCmKey("selectNextOccurrence"), run: selectNextOccurrence, preventDefault: true },
-                { key: toCmKey("link"), run: (v) => { applyResultToView(v, insertLink(toEdState(v))); return true; } },
+                { key: toCmKey("link"), run: (v) => !singleSelection(v) || runAction(v, insertLink) },
                 // Ctrl/Cmd+Enter ticks the task on the caret line(s). TASK-01.
-                { key: toCmKey("toggleTask"), run: (v) => runAction(v, toggleTask) },
-                { key: toCmKey("blockquote"), run: (v) => runAction(v, (st) => toggleLinePrefix(st, "> ")) },
+                { key: toCmKey("toggleTask"), run: (v) => !singleSelection(v) || runAction(v, toggleTask) },
+                { key: toCmKey("blockquote"), run: (v) => !singleSelection(v) || runAction(v, (st) => toggleLinePrefix(st, "> ")) },
                 { key: toCmKey("find"), run: () => { requestFindRef.current("find"); return true; } },
                 { key: toCmKey("replace"), run: () => { requestFindRef.current("replace"); return true; } },
                 // NB: the AI shortcut (Alt+J / ⌘J) is handled at the App window level
@@ -679,20 +808,23 @@ function CodeEditorImpl({
 
         const updateListener = EditorView.updateListener.of((update: ViewUpdate) => {
             if (update.docChanged) {
+                retainTablePrefix(update);
                 for (const paste of pendingPastesRef.current) {
-                    // Typing in another tab says nothing about this one's text.
                     if (paste.docKey !== shownKeyRef.current) continue;
                     const from = update.changes.mapPos(paste.from, 1);
                     const to = update.changes.mapPos(paste.to, -1);
-                    // Typed over the text the paste was to replace: it is gone, and the
-                    // new words stay. The paste goes after them.
-                    let typedOver = false;
-                    update.changes.iterChanges((a, b) => { typedOver ||= paste.to > paste.from && a <= paste.from && b >= paste.to; });
-                    if (typedOver) paste.from = paste.to = update.changes.mapPos(paste.to, 1);
+                    // A partial edit inside the original selection must not
+                    // be deleted by a late conversion. Insert after it.
+                    let touched = false;
+                    update.changes.iterChangedRanges((a, b) => {
+                        if (paste.to > paste.from && a < paste.to && b > paste.from) touched = true;
+                    });
+                    if (touched) paste.from = paste.to = update.changes.mapPos(paste.to, 1);
                     else { paste.from = from; paste.to = Math.max(from, to); }
                 }
             }
-            if (reviewingRef.current) {
+            if (reviewingRef.current && reviewReadyRef.current) {
+                if (update.docChanged) setReviewRevision((n) => n + 1);
                 // During an AI review the editor shows the full PROPOSED text, but
                 // the preview should show "original + the changes accepted so far".
                 // @codemirror/merge's acceptChunk folds an accepted change into its
@@ -700,8 +832,18 @@ function CodeEditorImpl({
                 // getOriginalDoc() IS exactly that running result — sync it to the
                 // preview so accepting/rejecting a single change updates it live.
                 let accepted: string | null = null;
-                try { accepted = mergeModCache ? mergeModCache.getOriginalDoc(update.state).toString() : null; } catch { /* merge field not ready */ }
+                try {
+                    // Caret moves only change the selection. Avoid flattening
+                    // the whole original on every movement or highlight update.
+                    const session = reviewBaseRef.current;
+                    const original = mergeModCache?.getOriginalDoc(update.state);
+                    if (session && original && session.original !== original) {
+                        session.original = original;
+                        accepted = original.toString();
+                    }
+                } catch { /* merge field not ready */ }
                 if (accepted !== null && accepted !== lastEmittedRef.current) {
+                    setReviewRevision((n) => n + 1);
                     lastEmittedRef.current = accepted;
                     onChangeRef.current?.(accepted);
                 }
@@ -709,15 +851,16 @@ function CodeEditorImpl({
                 try { chunkCount = mergeModCache ? (mergeModCache.getChunks(update.state)?.chunks.length ?? -1) : -1; } catch { /* merge field not ready */ }
                 if (chunkCount > 0) reviewHadChunksRef.current = true;
                 if (reviewHadChunksRef.current && chunkCount === 0) {
+                    const session = reviewBaseRef.current;
                     requestAnimationFrame(() => {
                         const v = viewRef.current;
-                        if (!v || !reviewingRef.current || !mergeModCache) return;
+                        if (!v || !reviewingRef.current || reviewBaseRef.current !== session || !mergeModCache) return;
                         let stillZero = false;
                         try { stillZero = (mergeModCache.getChunks(v.state)?.chunks.length ?? -1) === 0; } catch { /* ignore */ }
                         if (stillZero) finishReview(v.state.doc.toString());
                     });
                 }
-            } else if (update.docChanged) {
+            } else if (!reviewingRef.current && update.docChanged) {
                 const range = aiRangeRef.current;
                 if (range) {
                     aiRangeRef.current = {
@@ -744,11 +887,12 @@ function CodeEditorImpl({
                 // Typewriter mode: recenter only while TYPING (docChanged), not on
                 // mouse clicks / arrow navigation — clicking shouldn't yank the
                 // viewport around.
-                if (typewriterRef.current && update.docChanged) {
+                if (typewriterRef.current && update.docChanged && !reviewingRef.current && update.transactions.some((tr) => tr.isUserEvent("input.type"))) {
                     const pos = head;
+                    const changedDoc = update.state.doc;
                     requestAnimationFrame(() => {
                         const v = viewRef.current;
-                        if (v) v.dispatch({ effects: EditorView.scrollIntoView(Math.min(pos, v.state.doc.length), { y: "center" }) });
+                        if (v && v.state.doc === changedDoc) v.dispatch({ effects: EditorView.scrollIntoView(Math.min(pos, v.state.doc.length), { y: "center" }) });
                     });
                 }
             }
@@ -757,6 +901,7 @@ function CodeEditorImpl({
         // the modifier is held, links show a pointer cursor as the hint.
         const modHeld = (e: MouseEvent) => (isMac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey;
         const linkUnder = (view: EditorView, e: MouseEvent) => {
+            if (htmlRef.current || reviewingRef.current) return null;
             const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
             if (pos == null) return null;
             const line = view.state.doc.lineAt(pos);
@@ -784,12 +929,14 @@ function CodeEditorImpl({
                 return false;
             },
             keyup: (event) => {
+                if (event.code === "KeyV" || event.key.toLowerCase() === "v") forcePlainTextRef.current = false;
                 if (isMac || IS_MOBILE || !directionChordEnabledRef.current) return false;
                 const next = dirChord.keyup(event);
                 if (next) onDirectionChord(next);
                 return false;
             },
             blur: () => {
+                forcePlainTextRef.current = false;
                 dirChord.reset();
                 return false;
             },
@@ -832,9 +979,7 @@ function CodeEditorImpl({
         const onPasteShortcutKeydown = (e: KeyboardEvent) => {
             const mod = isMac ? e.metaKey : e.ctrlKey;
             const modOk = mod && e.shiftKey && (isMac ? !e.ctrlKey : !e.altKey);
-            if (modOk && (e.key === "v" || e.key === "V")) {
-                forcePlainTextRef.current = true;
-            }
+            forcePlainTextRef.current = modOk && (e.key.toLowerCase() === "v" || e.code === "KeyV");
         };
         editorHost.addEventListener("keydown", onPasteShortcutKeydown, true);
 
@@ -846,13 +991,10 @@ function CodeEditorImpl({
             highlightCaretLine,
             drawSelection(),
             dropCursor(),
-            wrapSelectionOnType,
             // Multiple cursors (Ctrl+D, Ctrl/Cmd+click). Without this
             // facet CodeMirror silently keeps only the main range.
             CMEditorState.allowMultipleSelections.of(true),
-            autocompletion({ override: [wikiCompletionSource, emojiCompletionSource], icons: false, aboveCursor: false }),
-            markdown(),
-            syntaxHighlighting(markdownHighlight),
+            // Parser and Markdown-only editing aids live in markdownComp.
             findHighlightField,
             // Other occurrences of the selected word get a subtle
             // highlight, as in every code editor.
@@ -863,7 +1005,7 @@ function CodeEditorImpl({
             updateListener,
             pasteHandler,
             // A function, so the name follows the interface language. A11Y-04.
-            EditorView.contentAttributes.of(() => ({ "aria-label": tr("editor.ariaLabel") })),
+            EditorView.contentAttributes.of(() => ({ "aria-label": htmlRef.current ? "HTML" : tr("editor.ariaLabel") })),
             EditorView.theme({ "&": { outline: "none" } }),
         ];
 
@@ -873,6 +1015,7 @@ function CodeEditorImpl({
                 doc,
                 extensions: [
                     ...baseExtensions,
+                    markdownCompRef.current.of(htmlRef.current ? [] : markdownExtensions),
                     historyComp.of(history()),
                     closeBracketsComp.of(closeBracketsExt(live.autoCloseBrackets)),
                     wrapComp.of(live.wordWrap ? EditorView.lineWrapping : []),
@@ -904,7 +1047,7 @@ function CodeEditorImpl({
             keymapVersion: keymapVersionRef.current,
         };
         lastEmittedRef.current = content;
-        view.focus();
+        if (visibleRef.current) view.focus();
 
         const onBindingsChanged = () => {
             keymapVersionRef.current += 1;
@@ -927,6 +1070,10 @@ function CodeEditorImpl({
 
         return () => {
             if (mouseMoveRaf) cancelAnimationFrame(mouseMoveRaf);
+            pendingPastesRef.current.clear();
+            reviewBaseRef.current = null;
+            reviewingRef.current = false;
+            reviewReadyRef.current = false;
             if (tableScrollRaf) cancelAnimationFrame(tableScrollRaf);
             editorHost.removeEventListener("keydown", onPasteShortcutKeydown, true);
             window.removeEventListener("paperling:keybindings-changed", onBindingsChanged);
@@ -949,6 +1096,7 @@ function CodeEditorImpl({
     // Helper used by the editing keymap: run a (tested) editorActions function and
     // apply its result, or fall through to CodeMirror's default if it returns null.
     function runAction(view: EditorView, fn: (st: EditorState) => EditorResult | null): boolean {
+        if (view.state.readOnly || htmlRef.current || !visibleRef.current) return false;
         // The (single-range) helpers would collapse a multi-cursor selection
         // to its main range; with several cursors, let CodeMirror's own
         // Enter / indent commands handle every range instead.
@@ -962,11 +1110,16 @@ function CodeEditorImpl({
     // Slash-command lifecycle, mirroring the previous textarea behaviour but
     // reading only the current line (no full-doc scans).
     function detectSlash(view: EditorView, typed: boolean) {
+        if (view.state.readOnly || htmlRef.current || !visibleRef.current || view.state.selection.ranges.length !== 1 ||
+            !view.state.selection.main.empty || isInFrontmatterRange(view.state.doc, view.state.selection.main.head)) {
+            if (slashStateRef.current) setSlashState(null);
+            return;
+        }
         const head = view.state.selection.main.head;
         const doc = view.state.doc;
         const cur = slashStateRef.current;
         if (cur) {
-            if (head < cur.from + 1 || isInSyntaxNode(view, head, CODE_OR_INLINE_NODES)) {
+            if (head < cur.from + 1 || doc.sliceString(cur.from, cur.from + 1) !== "/" || isInSyntaxNode(view, head, CODE_OR_INLINE_NODES)) {
                 setSlashState(null);
                 setSlashQuery("");
                 return;
@@ -1032,64 +1185,60 @@ function CodeEditorImpl({
         }
     }
 
-    function updateTableUI(next: { x: number; y: number; align: Align } | null) {
+    function updateTableUI(next: TableUI | null) {
         setTableUI((prev) => {
             if (prev === next) return prev;
-            if (prev && next && prev.x === next.x && prev.y === next.y && prev.align === next.align) return prev;
+            if (prev && next && prev.x === next.x && prev.y === next.y && prev.align === next.align &&
+                prev.canDeleteRow === next.canDeleteRow && prev.canDeleteColumn === next.canDeleteColumn) return prev;
             return next;
         });
     }
 
     function detectTable(view: EditorView) {
-        if (reviewingRef.current) { updateTableUI(null); return; }
+        if (view.state.readOnly || !visibleRef.current || htmlRef.current || view.state.selection.ranges.length !== 1 ||
+            !view.state.selection.main.empty) { updateTableUI(null); return; }
         const head = view.state.selection.main.head;
         if (isInSyntaxNode(view, head, CODE_BLOCK_NODES)) { updateTableUI(null); return; }
         const doc = view.state.doc;
         const curLine = doc.lineAt(head);
-        if (!curLine.text.includes("|")) { updateTableUI(null); return; }
+        const cells = tableCells(curLine.text);
+        if (!cells.length || isInFrontmatterRange(doc, head)) { updateTableUI(null); return; }
 
-        // Fast-path table detection: walk up to the first contiguous pipe line
-        // (capped at 500 rows), validate the separator row, and parse ONLY the
-        // separator row for column alignment (O(columns) instead of parsing
-        // every row via findTableAt).
-        const CAP = 500;
+        const run = tableRuns.get(doc);
         let first = curLine.number;
-        while (first > 1 && curLine.number - first < CAP && doc.line(first - 1).text.includes("|")) first--;
-        if (first === curLine.number && (first >= doc.lines || !doc.line(first + 1).text.includes("|"))) {
-            updateTableUI(null);
-            return;
+        while (first > 1) {
+            if (run && first >= run.first && first <= run.last + 1) {
+                first = run.first;
+                break;
+            }
+            if (!isPipeRow(doc.line(first - 1).text)) break;
+            first--;
         }
+        const last = run?.first === first ? Math.max(curLine.number, run.last) : curLine.number;
+        tableRuns.set(doc, { first, last });
+        if (first >= doc.lines) { updateTableUI(null); return; }
         const sepText = doc.line(first + 1).text;
-        if (!TABLE_SEPARATOR_RE.test(sepText) || !sepText.includes("-")) {
+        const width = tableHeaderWidth(doc.line(first).text, sepText);
+        if (!width) {
             updateTableUI(null);
             return;
         }
 
-        const coords = view.coordsAtPos(doc.line(first).from);
-        const scrollRect = view.scrollDOM.getBoundingClientRect();
-        if (!coords || coords.bottom < scrollRect.top || coords.top > scrollRect.bottom) {
+        const rect = view.scrollDOM.getBoundingClientRect();
+        const header = view.coordsAtPos(doc.line(first).from);
+        const coords = header && header.bottom >= rect.top ? header : view.coordsAtPos(head);
+        if (!coords || coords.bottom < rect.top || coords.top > rect.bottom) {
             updateTableUI(null);
             return;
         }
-
-        // Column index = number of unescaped pipes before the caret, minus leading pipe.
-        const curText = curLine.text;
-        const localPos = head - curLine.from;
-        let pipes = 0;
-        for (let i = 0; i < curText.length && i < localPos; i++) {
-            if (curText[i] === "|" && curText[i - 1] !== "\\") pipes++;
-        }
-        let sep = sepText.trim();
-        if (sep.startsWith("|")) sep = sep.slice(1);
-        if (sep.endsWith("|")) sep = sep.slice(0, -1);
-        const sepCells = sep.split(/(?<!\\)\|/);
-        const colIdx = Math.max(0, pipes - 1);
-        const sepCell = colIdx < sepCells.length ? sepCells[colIdx].trim() : "";
-        const left = sepCell.startsWith(":");
-        const right = sepCell.endsWith(":");
-        const align: Align = left && right ? "center" : right ? "right" : left ? "left" : "none";
-
-        updateTableUI({ x: coords.left, y: coords.top, align });
+        const col = tableColumn(cells, head - curLine.from);
+        updateTableUI({
+            x: coords.left,
+            y: coords.top,
+            align: tableAlignment(sepText, col),
+            canDeleteRow: curLine.number > first + 1,
+            canDeleteColumn: Math.max(cells.length, width) > 1,
+        });
     }
 
     /** Claims the selection for a paste whose text comes later. */
@@ -1099,13 +1248,12 @@ function CodeEditorImpl({
         pendingPastesRef.current.add(range);
         return {
             insert(text: string) {
+                if (!text || !pendingPastesRef.current.has(range) || view.state.readOnly || htmlRef.current) return false;
                 const now = view.state.selection.main;
                 // The caret follows the paste only if it is still waiting there.
                 const waiting = now.from === range.from && now.to === range.to;
-                view.dispatch({
-                    changes: { from: range.from, to: range.to, insert: text },
-                    ...(waiting ? { selection: { anchor: range.from + text.length } } : {}),
-                });
+                insertRange(view, range.from, range.to, text, { follow: waiting });
+                return true;
             },
             end: () => { pendingPastesRef.current.delete(range); },
         };
@@ -1114,6 +1262,10 @@ function CodeEditorImpl({
     function handlePaste(event: ClipboardEvent, view: EditorView): boolean {
         const forcePlain = forcePlainTextRef.current;
         forcePlainTextRef.current = false;
+        if (view.state.readOnly) { event.preventDefault(); return true; }
+        const pos = view.state.selection.main.from;
+        if (forcePlain || htmlRef.current || !visibleRef.current || view.state.selection.ranges.length !== 1 ||
+            isInSyntaxNode(view, pos, CODE_OR_INLINE_NODES) || isInFrontmatterRange(view.state.doc, pos)) return false;
 
         const imageFile = getImageFromClipboard(event);
         if (imageFile) {
@@ -1126,8 +1278,7 @@ function CodeEditorImpl({
                 try {
                     const imagePath = await saveImageToFile(imageFile, targetPath);
                     if (viewRef.current !== view || docKeyRef.current !== originDocKey) return;
-                    paste.insert(createMarkdownImage(imagePath, `image-${Date.now()}`));
-                    onImagePasteRef.current?.();
+                    if (paste.insert(createMarkdownImage(imagePath, `image-${Date.now()}`))) onImagePasteRef.current?.();
                 } catch (error) {
                     const msg = typeof error === "string" ? error : (error as { message?: string })?.message;
                     onErrorRef.current?.(msg || tr("editor.imageSaveFailed"));
@@ -1137,57 +1288,41 @@ function CodeEditorImpl({
             })();
             return true;
         }
-        if (forcePlain) return false;
         const cd = event.clipboardData;
         if (!cd) return false;
         const html = cd.getData("text/html");
         const text = cd.getData("text/plain");
         const sel = view.state.selection.main;
-        const pos = sel.from;
-        const skipSmart = isInSyntaxNode(view, pos, CODE_OR_INLINE_NODES) || isInFrontmatterRange(view.state.doc, pos);
-
-        if (!skipSmart) {
-            const trimmed = text.trim();
-            if (PASTE_URL_RE.test(trimmed)) {
-                const selected = sel.empty ? "" : view.state.sliceDoc(sel.from, sel.to);
-                const mini: EditorState = { text: selected, selStart: 0, selEnd: selected.length };
-                const res = sel.empty ? pasteUrlAutolink(mini, text) : pasteUrlOnSelection(mini, text);
-                if (res) {
-                    event.preventDefault();
-                    view.dispatch({
-                        changes: { from: sel.from, to: sel.to, insert: res.text },
-                        selection: { anchor: sel.from + res.selStart, head: sel.from + res.selEnd },
-                        scrollIntoView: true,
-                    });
-                    return true;
-                }
-            }
-            // TSV→table runs BEFORE HTML for Excel/Sheets clipboards. PASTE-02.
-            if (text.includes("\t")) {
-                const prevChar = sel.from > 0 ? view.state.doc.sliceString(sel.from - 1, sel.from) : "";
-                const mini: EditorState = { text: prevChar, selStart: prevChar.length, selEnd: prevChar.length };
-                const tsv = pasteTsvAsTable(mini, text);
-                if (tsv) {
-                    const inserted = tsv.text.slice(prevChar.length);
-                    event.preventDefault();
-                    view.dispatch({
-                        changes: { from: sel.from, to: sel.to, insert: inserted },
-                        selection: { anchor: sel.from + inserted.length },
-                        scrollIntoView: true,
-                    });
-                    return true;
-                }
+        const trimmed = text.trim();
+        if (PASTE_URL_RE.test(trimmed)) {
+            const selected = sel.empty ? "" : view.state.sliceDoc(sel.from, sel.to);
+            const mini: EditorState = { text: selected, selStart: 0, selEnd: selected.length };
+            const res = sel.empty ? pasteUrlAutolink(mini, text) : pasteUrlOnSelection(mini, text);
+            if (res) {
+                event.preventDefault();
+                insertRange(view, sel.from, sel.to, res.text, { reveal: true });
+                return true;
             }
         }
-        if (!skipSmart && html && /<\w+/.test(html)) {
+        // TSV→table runs BEFORE HTML for Excel/Sheets clipboards. PASTE-02.
+        if (text.includes("\t") && insertTableRange(view, sel.from, sel.to, (state) => pasteTsvAsTable(state, text))) {
+            event.preventDefault();
+            return true;
+        }
+        if (html && !text.includes("\t") && /<\w+/.test(html)) {
             event.preventDefault();
             const originDocKey = docKeyRef.current;
             const paste = beginPaste(view);
             (async () => {
-                let insert = text;
-                try { const md = (await htmlToMarkdown(html)).trim(); if (md) insert = md; } catch {/* fall back to plain text */ }
-                if (viewRef.current === view && docKeyRef.current === originDocKey) paste.insert(insert);
-                paste.end();
+                try {
+                    let insert = text;
+                    try { insert = (await htmlToMarkdown(html)).trim() || text; } catch { /* use the plain clipboard data */ }
+                    if (viewRef.current === view && docKeyRef.current === originDocKey) paste.insert(insert);
+                } catch (err) {
+                    onErrorRef.current?.(err instanceof Error ? err.message : String(err));
+                } finally {
+                    paste.end();
+                }
             })();
             return true;
         }
@@ -1211,7 +1346,14 @@ function CodeEditorImpl({
         // effect below owns it. Diffing the new file into the OLD state here
         // would record the swap in the outgoing tab's history and poison its
         // cached state. TABS-20.
-        if (docSwapId !== appliedSwapRef.current) return;
+        if (docSwapId !== appliedSwapRef.current || docKey !== shownKeyRef.current) return;
+        if (reviewingRef.current) {
+            // The source changed externally while a proposal was pending.
+            // Keep that edit and end the obsolete review.
+            finishReview(content, false);
+            onReviewResolveRef.current?.(null);
+            return;
+        }
         const view = viewRef.current;
         if (!view) return;
         const old = view.state.doc.toString();
@@ -1235,12 +1377,24 @@ function CodeEditorImpl({
     useLayoutEffect(() => {
         const view = viewRef.current;
         if (!view) return;
-        if (appliedSwapRef.current === docSwapId) return;
+        if (appliedSwapRef.current === docSwapId && shownKeyRef.current === docKey) return;
         appliedSwapRef.current = docSwapId;
         const doc = contentPropRef.current;
         const cache = stateCacheRef.current;
         const outgoingKey = shownKeyRef.current;
         const incomingKey = docKeyRef.current;
+        // No completion from the previous file may target the new state,
+        // even when a tab is left and reopened before a promise resolves.
+        pendingPastesRef.current.clear();
+        forcePlainTextRef.current = false;
+        dismissedSlashFromRef.current = null;
+        findDocRef.current = null;
+        if (reviewingRef.current) {
+            reviewBaseRef.current = null;
+            reviewReadyRef.current = false;
+            reviewHadChunksRef.current = false;
+            setReviewActive(false);
+        }
         shownKeyRef.current = incomingKey;
         restoredFromCacheRef.current = false;
 
@@ -1321,15 +1475,6 @@ function CodeEditorImpl({
                     textDirection: live.textDirection,
                     keymapVersion: curKeymapVersion,
                 };
-                if (live.vimMode && !vimModCache) {
-                    void loadVimMod().then((m) => {
-                        if (viewRef.current === view && liveSettingsRef.current.vimMode) {
-                            appliedCompsRef.current.vimMode = true;
-                            settingsVersionRef.current += 1;
-                            view.dispatch({ effects: vimCompRef.current.reconfigure(vimExtension(m)) });
-                        }
-                    });
-                }
                 restoredFromCacheRef.current = true;
                 const sel = view.state.selection.main;
                 const line = view.state.doc.lineAt(sel.head);
@@ -1352,21 +1497,13 @@ function CodeEditorImpl({
                     textDirection: live.textDirection,
                     keymapVersion: curKeymapVersion,
                 };
-                if (live.vimMode && !vimModCache) {
-                    void loadVimMod().then((m) => {
-                        if (viewRef.current === view && liveSettingsRef.current.vimMode) {
-                            appliedCompsRef.current.vimMode = true;
-                            settingsVersionRef.current += 1;
-                            view.dispatch({ effects: vimCompRef.current.reconfigure(vimExtension(m)) });
-                        }
-                    });
-                }
                 onCursorChangeRef.current?.(1, 1);
                 onSelectionChangeRef.current?.(0, 0);
                 updateTableUI(null);
             }
             lastEmittedRef.current = doc;
         }
+        reviewingRef.current = false;
         // Anything anchored to the previous document is now meaningless: an
         // open AI bubble would write its result into THIS file at the old
         // file's offsets (AI-06), and a slash menu would replace text here.
@@ -1375,7 +1512,15 @@ function CodeEditorImpl({
         setSlashState(null);
         setSlashQuery("");
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [docSwapId]);
+    }, [docSwapId, docKey]);
+
+    useLayoutEffect(() => {
+        const view = viewRef.current;
+        if (!view) return;
+        const comp = markdownCompRef.current;
+        if ((comp.get(view.state) === markdownExtensions) === !isHtmlDoc) return;
+        view.dispatch({ effects: comp.reconfigure(isHtmlDoc ? [] : markdownExtensions) });
+    }, [isHtmlDoc, docSwapId, docKey, markdownExtensions]);
 
     // Reconfigure compartments only when a setting actually changed since mount/restore.
     useEffect(() => {
@@ -1394,11 +1539,12 @@ function CodeEditorImpl({
         const onCommand = (event: Event) => {
             const view = viewRef.current;
             const id = (event as CustomEvent<{ id: TextCommandId | FoldCommandId }>).detail?.id;
-            if (!view || !id) return;
-            event.preventDefault();
+            if (!view || !id || !acceptsCommand(event)) return;
             if (id === "foldAll") { foldAll(view); view.focus(); return; }
             if (id === "unfoldAll") { unfoldAll(view); view.focus(); return; }
-            if (reviewingRef.current) return;
+            if (view.state.readOnly) { onNoticeRef.current?.(tr("toast.reviewAiFirst")); return; }
+            if (id === "toc" && htmlRef.current) return;
+            if ((id === "toc" || id.startsWith("sort")) && !singleSelection(view)) return;
             const spec = textCommandSpec(view.state, id, new Date());
             if (spec) view.dispatch(spec);
             else onNoticeRef.current?.(textCommandHint(id));
@@ -1428,7 +1574,7 @@ function CodeEditorImpl({
     useEffect(() => {
         const view = viewRef.current;
         if (!view) return;
-        if (!vimMode) {
+        if (!vimMode || reviewingRef.current) {
             if (!appliedCompsRef.current.vimMode) return;
             appliedCompsRef.current.vimMode = false;
             settingsVersionRef.current += 1;
@@ -1444,13 +1590,13 @@ function CodeEditorImpl({
         }
         let cancelled = false;
         void loadVimMod().then((mod) => {
-            if (cancelled || viewRef.current !== view) return;
+            if (cancelled || reviewingRef.current || viewRef.current !== view) return;
             appliedCompsRef.current.vimMode = true;
             settingsVersionRef.current += 1;
             view.dispatch({ effects: vimCompRef.current.reconfigure(vimExtension(mod)) });
         });
         return () => { cancelled = true; };
-    }, [vimMode]);
+    }, [vimMode, docKey, docSwapId, reviewDoc]);
     useEffect(() => {
         if (appliedCompsRef.current.textDirection === textDirection) return;
         appliedCompsRef.current.textDirection = textDirection;
@@ -1461,105 +1607,110 @@ function CodeEditorImpl({
         if (!directionChordEnabled) dirChordRef.current.reset();
     }, [directionChordEnabled]);
 
-    // Enter / refresh / exit the AI review (CodeMirror unified merge view), loading
-    // @codemirror/merge on demand.
-    useEffect(() => {
+    // AI-18. Restore the pre-review state and commit only the final edit
+    // into its history. Undo must never resurrect a rejected proposal.
+    const finishReview = useCallback((final: string, resolve = true) => {
         const view = viewRef.current;
-        if (!view) return;
-        if (reviewDoc != null) {
-            if (reviewingRef.current && reviewDoc === lastReviewRef.current) return;
-            const applyReview = (mod: MergeMod) => {
-                if (viewRef.current !== view) return;
-                if (!reviewingRef.current) {
-                    reviewOriginalRef.current = view.state.doc.toString();
-                    reviewHadChunksRef.current = false;
-                }
-                reviewingRef.current = true;
-                lastReviewRef.current = reviewDoc;
-                setReviewActive(true);
-                view.dispatch({
-                    changes: { from: 0, to: view.state.doc.length, insert: reviewDoc },
-                    effects: mergeCompRef.current.reconfigure(mod.unifiedMergeView({ original: reviewOriginalRef.current })),
-                });
-                requestAnimationFrame(() => {
-                    const v = viewRef.current;
-                    if (!v || !reviewingRef.current) return;
-                    const chunks = mod.getChunks(v.state)?.chunks;
-                    if (chunks && chunks.length) {
-                        v.dispatch({ effects: EditorView.scrollIntoView(chunks[0].fromB, { y: "center" }) });
-                    }
-                });
-            };
-            if (mergeModCache) {
-                applyReview(mergeModCache);
-                return;
-            }
-            let cancelled = false;
-            void loadMergeMod().then((mod) => {
-                if (!cancelled) applyReview(mod);
-            });
-            return () => { cancelled = true; };
-        } else if (reviewingRef.current) {
-            reviewingRef.current = false;
-            lastReviewRef.current = null;
-            reviewHadChunksRef.current = false;
-            setReviewActive(false);
-            clearRemovedHighlight();
-            // Dropped without an answer (a new message, another chat). Only the
-            // marks used to go: the proposed text stayed in the editor, and the
-            // next keystroke made it the document. Put back what the app holds,
-            // the original plus the changes accepted so far. AI-16.
-            const kept = contentPropRef.current;
-            view.dispatch({
-                changes: minimalDiff(view.state.doc.toString(), kept),
-                effects: mergeCompRef.current.reconfigure([]),
-            });
-            lastEmittedRef.current = kept;
-        }
-    }, [reviewDoc]);
-
-    // Tear down the merge view and resolve with `final` (the current editor doc,
-    // which — once every chunk is accepted/rejected — already equals the final
-    // result). Shared by acceptAllChanges and the individual-resolve completion
-    // path in the updateListener. Stable identity (reads only refs) so the
-    // one-time updateListener can call it without going stale.
-    const finishReview = useCallback((final: string) => {
+        const base = reviewBaseRef.current;
+        if (!base || !view) return;
+        reviewBaseRef.current = null;
         reviewingRef.current = false;
-        lastReviewRef.current = null;
+        reviewReadyRef.current = false;
         reviewHadChunksRef.current = false;
         setReviewActive(false);
-        // The removed lines are gone, so drop any find highlight pinned to them
-        // rather than leave a stale registration behind (#111).
+        setReviewRevision((n) => n + 1);
         clearRemovedHighlight();
-        viewRef.current?.dispatch({ effects: mergeCompRef.current.reconfigure([]) });
-        lastEmittedRef.current = final; // keep the App content-sync from re-dispatching
-        onReviewResolveRef.current?.(final);
+        view.setState(base.state);
+        const effects: StateEffect<unknown>[] = [base.scroll, setFindMatches.of({ ranges: [], activeIndex: -1 })];
+        if (base.settingsVersion !== settingsVersionRef.current) {
+            const live = liveSettingsRef.current;
+            effects.push(
+                wrapCompRef.current.reconfigure(live.wordWrap ? EditorView.lineWrapping : []),
+                foldCompRef.current.reconfigure(foldUI(live.folding)),
+                spellCompRef.current.reconfigure(EditorView.contentAttributes.of(spellAttrs(live.spellCheck))),
+                closeBracketsCompRef.current.reconfigure(closeBracketsExt(live.autoCloseBrackets)),
+                livePreviewCompRef.current.reconfigure(livePreviewExtension(live.livePreview)),
+                dirCompRef.current.reconfigure(textDirectionExtension(live.textDirection)),
+                keymapCompRef.current.reconfigure(buildEditingKeymapRef.current()),
+            );
+        }
+        const liveVim = liveSettingsRef.current.vimMode && vimModCache;
+        appliedCompsRef.current.vimMode = !!liveVim;
+        effects.push(vimCompRef.current.reconfigure(liveVim ? vimExtension(liveVim) : []));
+        const original = base.state.doc.toString();
+        lastEmittedRef.current = final;
+        view.dispatch({ effects, ...(original !== final ? { changes: minimalDiff(original, final) } : {}) });
+        if (resolve) onReviewResolveRef.current?.(final);
     }, []);
+
+    useLayoutEffect(() => {
+        const view = viewRef.current;
+        if (!view) return;
+        if (reviewBaseRef.current) {
+            // Cancelling a review keeps every already accepted chunk.
+            finishReview(lastEmittedRef.current, false);
+        }
+        if (reviewDoc == null) return;
+        const base = {
+            state: view.state,
+            scroll: view.scrollSnapshot(),
+            settingsVersion: settingsVersionRef.current,
+        };
+        reviewBaseRef.current = base;
+        reviewingRef.current = true;
+        reviewReadyRef.current = false;
+        reviewHadChunksRef.current = false;
+        pendingPastesRef.current.clear();
+        aiRangeRef.current = null;
+        setAIBubble(null);
+        setSlashState(null);
+        updateTableUI(null);
+        setFindMode("find");
+        // Lock synchronously, including while the merge chunk downloads.
+        view.dispatch({
+            effects: [
+                mergeCompRef.current.reconfigure(reviewLock),
+                vimCompRef.current.reconfigure([]),
+                historyCompRef.current.reconfigure([]),
+                closeBracketsCompRef.current.reconfigure([]),
+            ],
+        });
+        const current = () => viewRef.current === view && reviewBaseRef.current === base;
+        const applyReview = (mod: MergeMod) => {
+            if (!current()) return;
+            reviewReadyRef.current = true;
+            view.dispatch({
+                changes: { from: 0, to: view.state.doc.length, insert: reviewDoc },
+                effects: mergeCompRef.current.reconfigure([
+                    reviewLock,
+                    mod.unifiedMergeView({ original: base.state.doc.toString() }),
+                ]),
+            });
+            setReviewActive(true);
+            requestAnimationFrame(() => {
+                if (!current()) return;
+                const chunks = mod.getChunks(view.state)?.chunks;
+                if (chunks?.length) {
+                    view.dispatch({ effects: EditorView.scrollIntoView(chunks[0].fromB, { y: "center" }) });
+                }
+            });
+        };
+        void loadMergeMod().then(applyReview).catch(() => {
+            if (!current()) return;
+            finishReview(base.state.doc.toString(), false);
+            onErrorRef.current?.(tr("editor.reviewFailed"));
+            onReviewResolveRef.current?.(null);
+        });
+    }, [reviewDoc, finishReview]);
 
     const acceptAllChanges = useCallback(() => {
         const view = viewRef.current;
-        if (!view) return;
-        finishReview(view.state.doc.toString());
+        if (view && reviewReadyRef.current) finishReview(view.state.doc.toString());
     }, [finishReview]);
 
     const rejectAllChanges = useCallback(() => {
-        const view = viewRef.current;
-        if (!view) return;
-        const orig = reviewOriginalRef.current;
-        reviewingRef.current = false;
-        lastReviewRef.current = null;
-        setReviewActive(false);
-        clearRemovedHighlight();
-        view.dispatch({
-            changes: { from: 0, to: view.state.doc.length, insert: orig },
-            effects: mergeCompRef.current.reconfigure([]),
-        });
-        lastEmittedRef.current = orig;
-        // Pass the original explicitly (not null): the preview was live-tracking the
-        // accepted-so-far document during review, so we must reset it all the way
-        // back, not leave it on a partially-accepted state.
-        onReviewResolve?.(orig);
-    }, [onReviewResolve]);
+        if (reviewReadyRef.current) finishReview(lastEmittedRef.current);
+    }, [finishReview]);
 
     // Scroll-fraction sync (rAF-throttled — PREVIEW-04) + imperative scroller.
     const scrollRafRef = useRef(0);
@@ -1641,14 +1792,17 @@ function CodeEditorImpl({
         return () => registerScroller(null);
     }, [registerScroller]);
 
-    // Jump-to-line requests from the TOC / command palette (NAV-01). The editor
-    // moves its caret and scrolls the line to the top; in preview-only mode this
-    // pane is display:none so the scroll is a harmless no-op.
+    // Jump-to-line requests from the TOC / command palette (NAV-01).
+    // A restore sent to the preview when it becomes ready must not move
+    // the editor's caret or consume the request on the preview's behalf.
     useEffect(() => {
         const handler = (e: Event) => {
+            const detail = (e as CustomEvent).detail;
+            if (detail?.pane === "preview") return;
+            if (!acceptsCommand(e, true)) return;
             // The tab switch already restored the exact caret and viewport.
-            if ((e as CustomEvent).detail?.source === "tab-restore" && restoredFromCacheRef.current) return;
-            const line = Number((e as CustomEvent).detail?.line);
+            if (detail?.source === "tab-restore" && restoredFromCacheRef.current) return;
+            const line = Number(detail?.line);
             const v = viewRef.current;
             if (!v || !Number.isFinite(line) || line < 1) return;
             const docLine = v.state.doc.line(Math.min(Math.floor(line), v.state.doc.lines));
@@ -1657,7 +1811,7 @@ function CodeEditorImpl({
                 effects: EditorView.scrollIntoView(docLine.from, { y: "start", yMargin: 8 }),
             });
             // Outline clicks ask the visible editor to take focus. PANEL-01.
-            if ((e as CustomEvent).detail?.focus && v.scrollDOM.clientHeight > 0) v.focus();
+            if (detail?.focus && v.scrollDOM.clientHeight > 0) v.focus();
         };
         window.addEventListener("paperling:goto-line", handler);
         return () => window.removeEventListener("paperling:goto-line", handler);
@@ -1669,8 +1823,8 @@ function CodeEditorImpl({
     // outside→editor idiom as paperling:goto-line above. The matching
     // paperling:close-find is the Android back handler's way in (see App.tsx).
     useEffect(() => {
-        const openFind = (e: Event) => { e.preventDefault(); requestFindRef.current("find"); };
-        const openReplace = (e: Event) => { e.preventDefault(); requestFindRef.current("replace"); };
+        const openFind = (e: Event) => { if (acceptsCommand(e)) requestFindRef.current("find"); };
+        const openReplace = (e: Event) => { if (acceptsCommand(e)) requestFindRef.current("replace"); };
         const closeFind = () => setFindOpen(false);
         window.addEventListener("paperling:open-find", openFind);
         window.addEventListener("paperling:open-replace", openReplace);
@@ -1716,15 +1870,18 @@ function CodeEditorImpl({
     // closes the bar — highlights are dropped by FindBar's own unmount effect).
     useEffect(() => {
         const w = window as unknown as { __paperlingEditorFindOpen?: boolean };
-        w.__paperlingEditorFindOpen = findOpen;
+        w.__paperlingEditorFindOpen = visible && findOpen;
         return () => { w.__paperlingEditorFindOpen = false; };
-    }, [findOpen]);
+    }, [findOpen, visible]);
 
     // Snap the caret and viewport to the start when a different file opens, so
     // you don't begin a new file at the previous file's cursor/scroll. NAV-04.
     useEffect(() => {
         const toTop = (e: Event) => {
-            if ((e as CustomEvent).detail?.source === "tab-restore" && restoredFromCacheRef.current) return;
+            const detail = (e as CustomEvent).detail;
+            if (detail?.pane === "preview") return;
+            if (!acceptsCommand(e, true)) return;
+            if (detail?.source === "tab-restore" && restoredFromCacheRef.current) return;
             const v = viewRef.current;
             if (!v) return;
             v.dispatch({
@@ -1735,7 +1892,8 @@ function CodeEditorImpl({
         };
         window.addEventListener("paperling:scroll-top", toTop);
         // "Focus the document" (FOCUS-01): the visible editor takes focus.
-        const focusDoc = () => {
+        const focusDoc = (e: Event) => {
+            if (!acceptsCommand(e)) return;
             const v = viewRef.current;
             if (v && v.scrollDOM.clientHeight > 0) v.focus();
         };
@@ -1743,9 +1901,10 @@ function CodeEditorImpl({
         // Reader -> Edit with a selection: select that text in the source.
         // MODE-03.
         const reveal = (e: Event) => {
+            if (!acceptsCommand(e)) return;
             const v = viewRef.current;
             const detail = (e as CustomEvent).detail as { line?: number; text?: string } | undefined;
-            if (!v || !detail?.text || v.scrollDOM.clientHeight === 0) return;
+            if (!v || !detail?.text) return;
             const hit = locateText(v.state.doc.toString(), Math.max(1, detail.line ?? 1), detail.text);
             if (!hit) return;
             v.dispatch({
@@ -1759,14 +1918,12 @@ function CodeEditorImpl({
         const insertText = (e: Event) => {
             const v = viewRef.current;
             const detail = (e as CustomEvent<{ text?: string; handled?: boolean }>).detail;
-            if (!v || !detail?.text || v.scrollDOM.clientHeight === 0) return;
-            const sel = v.state.selection.main;
-            v.dispatch({
-                changes: { from: sel.from, to: sel.to, insert: detail.text },
-                selection: { anchor: sel.from + detail.text.length },
-                scrollIntoView: true,
-            });
+            if (!v || !detail?.text || !acceptsCommand(e)) return;
             detail.handled = true;
+            if (v.state.readOnly) { onNoticeRef.current?.(tr("toast.reviewAiFirst")); return; }
+            if (htmlRef.current || !singleSelection(v)) return;
+            const sel = v.state.selection.main;
+            insertRange(v, sel.from, sel.to, detail.text, { reveal: true });
             v.focus();
         };
         window.addEventListener("paperling:insert-text", insertText);
@@ -1783,12 +1940,13 @@ function CodeEditorImpl({
     // with no selection it opens the docked AI side panel (chat about the doc).
     // App owns the panel's open state, so we ask it to toggle via an event.
     useEffect(() => {
-        const handler = () => {
+        const handler = (event: Event) => {
+            if (!acceptsCommand(event)) return;
             // AI can be switched off entirely in Settings — Alt+J and the
             // command palette dispatch this event regardless, so gate here.
             if (!getAIEnabled()) return;
             const view = viewRef.current;
-            if (!view) return;
+            if (!view || view.state.readOnly) return;
             const sel = view.state.selection.main;
             if (sel.from !== sel.to) {
                 view.focus();
@@ -1806,7 +1964,14 @@ function CodeEditorImpl({
     // updates an already-mounted editor.
     const [aiEnabled, setAiEnabled] = useState(getAIEnabled);
     useEffect(() => {
-        const h = (e: Event) => setAiEnabled(!!(e as CustomEvent).detail?.enabled);
+        const h = (e: Event) => {
+            const enabled = !!(e as CustomEvent).detail?.enabled;
+            if (!enabled) {
+                aiRangeRef.current = null;
+                setAIBubble(null);
+            }
+            setAiEnabled(enabled);
+        };
         window.addEventListener("paperling:ai-enabled-toggle", h);
         return () => window.removeEventListener("paperling:ai-enabled-toggle", h);
     }, []);
@@ -1814,17 +1979,17 @@ function CodeEditorImpl({
     // === Imperative helpers for child UI (toolbar, find/replace, slash, AI) ===
     const getState = useCallback((): EditorState | null => {
         const v = viewRef.current;
-        return v ? toEdState(v) : null;
+        return v && !v.state.readOnly && !htmlRef.current && singleSelection(v) ? toEdState(v) : null;
     }, []);
     const applyResult = useCallback((r: EditorResult) => {
         const v = viewRef.current;
-        if (v) { applyResultToView(v, r); v.focus(); }
+        if (v && !v.state.readOnly && !htmlRef.current) { applyResultToView(v, r); v.focus(); }
     }, []);
     const insertAtCaret = useCallback((text: string) => {
         const v = viewRef.current;
-        if (!v) return;
+        if (!v || v.state.readOnly || htmlRef.current || !singleSelection(v)) return;
         const sel = v.state.selection.main;
-        v.dispatch({ changes: { from: sel.from, to: sel.to, insert: text }, selection: { anchor: sel.from + text.length } });
+        insertRange(v, sel.from, sel.to, text);
         v.focus();
     }, []);
 
@@ -1843,14 +2008,16 @@ function CodeEditorImpl({
     // an AI review swaps the text without the find bar hearing of it, and Replace
     // then wrote into the middle of unrelated words. FIND-11.
     const findDocRef = useRef<unknown>(null);
+    const reviewRequested = reviewDoc != null;
     const editorFindController = useMemo<FindController>(() => {
+        let checkedPattern: { doc: unknown; original: string; query: string; caseSensitive: boolean } | null = null;
         // During an AI review the document holds only the proposed text; the
         // removed original lines are merge widgets, absent from the document.
         // Feed them to the search as extra regions so a match the user can
         // plainly see is actually found. Outside review this is empty and the
         // search collapses to a plain document search. Issue #111.
         const removedRegions = (v: EditorView): { regions: DeletedRegion[]; original: string } => {
-            if (!reviewingRef.current || !mergeModCache) return { regions: [], original: "" };
+            if (!reviewReadyRef.current || !mergeModCache) return { regions: [], original: "" };
             const chunks = mergeModCache.getChunks(v.state)?.chunks;
             if (!chunks?.length) return { regions: [], original: "" };
             return {
@@ -1869,7 +2036,13 @@ function CodeEditorImpl({
                 return { count: 0, activeIndex: -1 };
             }
             const { regions, original } = removedRegions(v);
-            const matches = collectUnifiedMatches(v.state.doc.toString(), original, regions, query, opts);
+            if (opts.regex && (!checkedPattern || checkedPattern.doc !== v.state.doc || checkedPattern.original !== original ||
+                checkedPattern.query !== query || checkedPattern.caseSensitive !== opts.caseSensitive)) {
+                return { count: 0, activeIndex: -1 };
+            }
+            const matches = collectUnifiedMatches(v.state.doc.toString(), original, regions, query, opts, MAX_FIND_MATCHES + 1);
+            const capped = matches.length > MAX_FIND_MATCHES;
+            if (capped) matches.pop();
             findMatchesRef.current = matches;
             findDocRef.current = v.state.doc;
             findQueryRef.current = { query, caseSensitive: opts.caseSensitive, regex: opts.regex };
@@ -1888,23 +2061,49 @@ function CodeEditorImpl({
             const ranges = docRanges(matches);
             const docIdx = activeIndex >= 0 ? activeDocIndex(matches, activeIndex) : -1;
             v.dispatch({ effects: setFindMatches.of({ ranges, activeIndex: docIdx }) });
-            return { count: matches.length, activeIndex };
+            return { count: matches.length, activeIndex, capped };
+        };
+        // FIND-19. A literal replacement already recomputed the complete
+        // match list. Its controlled prop echo can reuse that result, but
+        // an intervening edit, reload or tab switch must invalidate it.
+        const afterLiteralReplace = (v: EditorView, query: string, opts: FindOpts) => {
+            const doc = v.state.doc;
+            const key = shownKeyRef.current;
+            const swap = appliedSwapRef.current;
+            const text = lastEmittedRef.current;
+            return {
+                ...doSearch(query, opts),
+                matchesRevision: (value: unknown) => {
+                    const next = value as typeof revision | undefined;
+                    return !!next && next.docKey === key && next.docSwapId === swap && next.content === text
+                        && viewRef.current === v && v.state.doc === doc && findDocRef.current === doc;
+                },
+            };
         };
         return {
-            supportsReplace: true,
+            supportsReplace: !reviewRequested,
             supportsRegex: true,
             isValidPattern: (query, opts) => isValidPattern(query, opts.regex),
-            isTooSlow: (query, opts) => {
+            isTooSlow: async (query, opts) => {
                 const v = viewRef.current;
-                if (!v || !opts.regex) return Promise.resolve(false);
-                return isRegexTooSlow([v.state.doc.toString(), removedRegions(v).original], query, opts.caseSensitive);
+                checkedPattern = null;
+                if (!v || !opts.regex) return false;
+                const doc = v.state.doc;
+                const { original, regions } = removedRegions(v);
+                // Probe exactly the strings that will be searched. A regex
+                // can be fast on a full file but slow on one removed block.
+                const texts = [doc.toString(), ...regions.map((r) => original.slice(r.fromA, r.toA))];
+                const slow = await isRegexTooSlow(texts, query, opts.caseSensitive);
+                if (slow || viewRef.current !== v || v.state.doc !== doc || removedRegions(v).original !== original) return true;
+                checkedPattern = { doc, original, query, caseSensitive: opts.caseSensitive };
+                return false;
             },
             search: doSearch,
             setActive: (index, reveal = true) => {
                 const v = viewRef.current;
                 const matches = findMatchesRef.current;
                 const m = matches[index];
-                if (!v || !m) return;
+                if (!v || !m || findDocRef.current !== v.state.doc) return;
                 const alreadyActive = activeFindIndexRef.current === index;
                 activeFindIndexRef.current = index;
                 const effects: StateEffect<unknown>[] = [];
@@ -1927,15 +2126,24 @@ function CodeEditorImpl({
                 }
                 const paint = () => {
                     const view = viewRef.current;
-                    if (!view) return;
-                    const { query, caseSensitive, regex } = findQueryRef.current;
-                    highlightRemovedMatch(deletedChunkElementAt(view, m.anchor), query, caseSensitive, m.ordinalInRegion, regex);
+                    if (!view || findDocRef.current !== view.state.doc || findMatchesRef.current !== matches ||
+                        activeFindIndexRef.current !== index) return;
+                    const { query, caseSensitive } = findQueryRef.current;
+                    const { original, regions } = removedRegions(view);
+                    const region = regions.find((r) => r.fromA <= m.from && r.toA >= m.to && r.anchor === m.anchor);
+                    if (!region) return;
+                    highlightRemovedMatch(deletedChunkElementAt(view, m.anchor), query, caseSensitive, m.ordinalInRegion, {
+                        text: original.slice(region.fromA, region.toA),
+                        from: m.from - region.fromA,
+                        to: m.to - region.fromA,
+                    });
                 };
                 if (reveal) requestAnimationFrame(paint);
                 else paint();
             },
             clear: () => {
                 const hadMatches = findMatchesRef.current.length > 0;
+                findDocRef.current = null;
                 findMatchesRef.current = [];
                 activeFindIndexRef.current = -1;
                 clearRemovedHighlight();
@@ -1946,38 +2154,56 @@ function CodeEditorImpl({
             },
             replaceActive: (index, replacement, query, opts) => {
                 const v = viewRef.current;
-                // Show the matches as they are now; the next press replaces.
-                if (v && findDocRef.current !== v.state.doc) return doSearch(query, opts);
                 const m = findMatchesRef.current[index];
-                if (!v || !m || m.side !== "doc") return;
-                const res = replaceOne(v.state.doc.toString(), m.from, query, replacement, opts.caseSensitive, opts.regex);
-                if (!res) return;
-                applyResultToView(v, { text: res.content, selStart: res.cursor, selEnd: res.cursor });
-                return doSearch(query, opts);
+                if (!v || v.state.readOnly || !m || m.side !== "doc" || findDocRef.current !== v.state.doc) return;
+                try {
+                    const res = replaceOne(v.state.doc.toString(), m.from, query, replacement, opts.caseSensitive, opts.regex);
+                    if (!res) return;
+                    applyResultToView(v, { text: res.content, selStart: res.cursor, selEnd: res.cursor });
+                } catch (err) {
+                    if (!(err instanceof RangeError)) throw err;
+                    onErrorRef.current?.(tr("search.limit"));
+                    return;
+                }
+                // A replacement can make a previously safe expression slow.
+                // Wait for the next worker check on the edited document.
+                if (opts.regex) { setReviewRevision((n) => n + 1); return; }
+                return afterLiteralReplace(v, query, opts);
             },
             replaceAll: (replacement, query, opts) => {
                 const v = viewRef.current;
-                if (!v) return;
-                if (findDocRef.current !== v.state.doc) doSearch(query, opts);
+                if (!v || v.state.readOnly || findDocRef.current !== v.state.doc) return;
                 const starts = replaceableOffsets(findMatchesRef.current);
-                const res = replaceAllMatches(v.state.doc.toString(), starts, query, replacement, opts.caseSensitive, opts.regex);
-                if (!res) return;
-                applyResultToView(v, { text: res.content, selStart: res.cursor, selEnd: res.cursor });
-                return doSearch(query, opts);
+                try {
+                    const res = replaceAllMatches(v.state.doc.toString(), starts, query, replacement, opts.caseSensitive, opts.regex);
+                    if (!res) return;
+                    applyResultToView(v, { text: res.content, selStart: res.cursor, selEnd: res.cursor });
+                } catch (err) {
+                    if (!(err instanceof RangeError)) throw err;
+                    onErrorRef.current?.(tr("search.limit"));
+                    return;
+                }
+                if (opts.regex) { setReviewRevision((n) => n + 1); return; }
+                return afterLiteralReplace(v, query, opts);
             },
         };
-    }, []);
+    }, [reviewRequested]);
 
     const handleSlashSelect = useCallback((cmd: SlashCommand) => {
         const v = viewRef.current;
         const cur = slashStateRef.current;
-        if (!v || !cur) return;
+        if (!v || !cur || v.state.readOnly || htmlRef.current || !visibleRef.current || !singleSelection(v)) return;
         const head = v.state.selection.main.head;
-        const caretAt = cur.from + (cmd.caretOffset ?? cmd.snippet.length);
-        // A command item has an empty snippet: this removes the "/query", and
-        // the command then acts at the caret.
-        v.dispatch({ changes: { from: cur.from, to: head, insert: cmd.snippet }, selection: { anchor: caretAt } });
-        if (cmd.command) window.dispatchEvent(new CustomEvent(EDITOR_COMMAND_EVENT, { detail: { id: cmd.command } }));
+        if (head < cur.from + 1 || !v.state.selection.main.empty || !/^\/[^\s/]*$/.test(v.state.sliceDoc(cur.from, head))) return;
+        if (cmd.id === "table") {
+            insertTableRange(v, cur.from, head, (state) => insertTableBlock(state, cmd.snippet.trimEnd(), cmd.caretOffset));
+        } else {
+            const caretAt = cur.from + (cmd.caretOffset ?? cmd.snippet.length);
+            // A command item has an empty snippet: this removes the "/query", and
+            // the command then acts at the caret.
+            v.dispatch({ changes: { from: cur.from, to: head, insert: cmd.snippet }, selection: { anchor: caretAt } });
+            if (cmd.command) window.dispatchEvent(new CustomEvent(EDITOR_COMMAND_EVENT, { detail: { id: cmd.command } }));
+        }
         setSlashState(null);
         setSlashQuery("");
         v.focus();
@@ -1996,26 +2222,66 @@ function CodeEditorImpl({
 
     const handleTableOp = useCallback((op: TableOp) => {
         const v = viewRef.current;
-        if (!v) return;
+        if (!v || v.state.readOnly || htmlRef.current || !visibleRef.current || !v.state.selection.main.empty || !singleSelection(v)) return;
         const r = applyTableOp(toEdState(v), op);
         if (r) applyResultToView(v, r);
+        else onNoticeRef.current?.(tr("editor.hintNothing"));
         v.focus();
     }, []);
 
+    useLayoutEffect(() => {
+        if (visible && !isHtmlDoc) return;
+        setSlashState(null);
+        setTableUI(null);
+        aiRangeRef.current = null;
+        setAIBubble(null);
+        if (!visible) setFindOpen(false);
+    }, [visible, isHtmlDoc]);
+
+    // Registered last so commands replay only after their listeners exist.
+    useEffect(() => {
+        if (!visible || !viewRef.current) return;
+        window.dispatchEvent(new CustomEvent("paperling:editor-ready", { detail: { docKey, docSwapId } }));
+    }, [docKey, docSwapId, visible]);
+
+    const currentAISelection = () => {
+        const view = viewRef.current;
+        const range = aiRangeRef.current;
+        if (!view || view.state.readOnly || !getAIEnabled() || !range || range.text !== aiBubble?.text ||
+            view.state.doc.sliceString(range.from, range.to) !== range.text) return null;
+        return { view, range };
+    };
+
+    const applyAIResult = (out: string, replace: boolean) => {
+        const selection = currentAISelection();
+        if (!selection) {
+            // The answer is still useful for Copy. Leave it available if
+            // the original passage has been edited since the request.
+            onNoticeRef.current?.(tr("editor.aiTextChanged"));
+            return;
+        }
+        const { view, range } = selection;
+        insertRange(view, replace ? range.from : range.to, range.to, replace ? out : "\n\n" + out);
+        aiRangeRef.current = null;
+        setAIBubble(null);
+        view.focus();
+    };
+
     return (
         <main className="flex-1 flex flex-col overflow-hidden relative">
+            {reviewRequested && !reviewActive && <div role="status" className="p-2 text-sm">{tr("common.loading")}</div>}
             {reviewActive && (
-                <div className="flex items-center gap-2 px-3 h-9 shrink-0 bg-[var(--bg-secondary)] border-b border-[var(--accent)] text-xs no-select">
+                <div className="flex flex-wrap items-center gap-2 px-3 py-1 min-h-9 shrink-0 bg-[var(--bg-secondary)] border-b border-[var(--accent)] text-xs no-select">
                     <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse"></span>
                     <span className="shrink-0 whitespace-nowrap text-[var(--text-primary)] font-medium">{tr("editor.reviewTitle")}</span>
                     <span className="min-w-0 truncate text-[var(--text-muted)] hidden sm:inline">{tr("editor.reviewHint")}</span>
                     <div className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-                        <button onClick={rejectAllChanges} className="px-2.5 py-1 rounded-[var(--radius-sm)] font-medium text-[var(--danger)] hover:bg-[var(--danger)]/10 transition-colors">{tr("editor.rejectAll")}</button>
-                        <button onClick={acceptAllChanges} className="px-2.5 py-1 rounded-[var(--radius-sm)] font-medium bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 transition-colors">{tr("editor.acceptAll")}</button>
+                        <button type="button" onClick={rejectAllChanges} className="min-h-8 sm:min-h-7 px-2.5 py-1 rounded-[var(--radius-sm)] font-medium text-[var(--danger)] hover:bg-[var(--danger)]/10 transition-colors">{tr("editor.rejectAll")}</button>
+                        <button type="button" onClick={acceptAllChanges} className="min-h-8 sm:min-h-7 px-2.5 py-1 rounded-[var(--radius-sm)] font-medium bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 transition-colors">{tr("editor.acceptAll")}</button>
                     </div>
                 </div>
             )}
-            {showToolbar && (
+            {showToolbar && !reviewRequested && !isHtmlDoc && (
                 <FormatToolbar getState={getState} apply={applyResult} insert={insertAtCaret} onAIAssist={aiEnabled ? openAIBubble : undefined} />
             )}
             <div className="flex-1 overflow-hidden relative">
@@ -2025,62 +2291,47 @@ function CodeEditorImpl({
                 />
 
                 <FindBar
-                    isOpen={findOpen}
+                    isOpen={visible && findOpen}
                     initialMode={findMode}
                     controller={editorFindController}
                     openRequest={findRequest}
-                    revision={content}
+                    revision={revision}
                     onClose={handleFindClose}
                 />
 
                 <SlashMenu
-                    isOpen={!!slashState}
+                    ownerRef={containerRef}
+                    isOpen={visible && !isHtmlDoc && !reviewRequested && !!slashState}
                     position={slashState?.pos ?? null}
                     query={slashQuery}
                     onSelect={handleSlashSelect}
                     onClose={handleSlashClose}
                 />
 
-                {aiConfig && aiBubble && (
+                {visible && aiEnabled && aiConfig && aiBubble && !reviewRequested && (
                     <AIBubble
                         key={`${aiBubble.selStart}:${aiBubble.selEnd}:${aiBubble.text}`}
                         anchor={aiBubbleAnchor}
                         selectedText={aiBubble.text}
                         config={aiConfig}
-                        onReplace={(out) => {
-                            const v = viewRef.current;
-                            const range = aiRangeRef.current;
-                            // Only replace while the mapped range still holds
-                            // exactly the text the model was given; if the user
-                            // edited inside it, replacing would destroy that edit.
-                            if (v && range && v.state.doc.sliceString(range.from, range.to) === range.text) {
-                                v.dispatch({ changes: { from: range.from, to: range.to, insert: out }, selection: { anchor: range.from + out.length } });
-                            } else {
-                                onNoticeRef.current?.(tr("editor.aiTextChanged"));
-                            }
-                            aiRangeRef.current = null;
-                            setAIBubble(null);
-                            v?.focus();
+                        getSelectionContext={() => {
+                            const selection = currentAISelection();
+                            return selection
+                                ? { note: selection.view.state.doc.toString(), start: selection.range.from }
+                                : null;
                         }}
-                        onInsert={(out) => {
-                            const v = viewRef.current;
-                            const range = aiRangeRef.current;
-                            const ins = "\n\n" + out;
-                            if (v && range) {
-                                v.dispatch({ changes: { from: range.to, to: range.to, insert: ins }, selection: { anchor: range.to + ins.length } });
-                            }
-                            aiRangeRef.current = null;
-                            setAIBubble(null);
-                            v?.focus();
-                        }}
+                        onReplace={(out) => applyAIResult(out, true)}
+                        onInsert={(out) => applyAIResult(out, false)}
                         onClose={() => { aiRangeRef.current = null; setAIBubble(null); viewRef.current?.focus(); }}
                     />
                 )}
 
-                {tableUI && (
+                {visible && !isHtmlDoc && !reviewRequested && tableUI && (
                     <TableToolbar
                         anchor={tableUIAnchor}
                         activeAlign={tableUI.align}
+                        canDeleteRow={tableUI.canDeleteRow}
+                        canDeleteColumn={tableUI.canDeleteColumn}
                         onOp={handleTableOp}
                     />
                 )}

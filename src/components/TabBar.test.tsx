@@ -1,13 +1,23 @@
+import { useState } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { TabBar, tabIndexAtX, tabShiftFor } from "./TabBar";
+import { Modal } from "./Modal";
+import { TabContextMenu } from "./TabContextMenu";
+
+const platform = vi.hoisted(() => ({ IS_TOUCH: false, IS_MOBILE: false }));
+vi.mock("../utils/platform", () => platform);
 
 // jsdom doesn't implement scrollIntoView; TabBar's active-tab effect calls it.
 beforeAll(() => {
     Element.prototype.scrollIntoView = vi.fn();
 });
 // Vitest globals are off, so testing-library doesn't auto-unmount between tests.
-afterEach(cleanup);
+afterEach(() => {
+    cleanup();
+    platform.IS_MOBILE = false;
+    platform.IS_TOUCH = false;
+});
 
 function renderTabs(dirtyStates: { name: string; dirty: boolean }[]) {
     return render(
@@ -78,22 +88,16 @@ describe("TabBar mouse drag reorder", () => {
     function renderDraggable() {
         const onReorder = vi.fn();
         const onSelect = vi.fn();
-        render(
-            <TabBar
-                tabs={["a.md", "b.md", "c.md"].map((name, i) => ({ id: `t${i}`, name, label: name, dirty: false }))}
-                activeId="t0"
-                onSelect={onSelect}
-                onClose={vi.fn()}
-                onNewTab={vi.fn()}
-                onReorder={onReorder}
-            />,
-        );
+        const items = ["a.md", "b.md", "c.md"].map((name, i) => ({ id: `t${i}`, name, label: name, dirty: false }));
+        const props = { activeId: "t0", onSelect, onClose: vi.fn(), onNewTab: vi.fn(), onReorder };
+        const { rerender } = render(<TabBar tabs={items} {...props} />);
+        const reorderExternally = () => rerender(<TabBar tabs={[items[0], items[2], items[1]]} {...props} />);
         const tabs = screen.getAllByRole("tab");
         tabs.forEach((el, i) => {
-            el.getBoundingClientRect = () => ({ left: i * 100, right: (i + 1) * 100, top: 0, bottom: 36, width: 100, height: 36, x: i * 100, y: 0, toJSON: () => ({}) });
+            el.parentElement!.getBoundingClientRect = () => ({ left: i * 100, right: (i + 1) * 100, top: 0, bottom: 36, width: 100, height: 36, x: i * 100, y: 0, toJSON: () => ({}) });
             el.setPointerCapture = vi.fn();
         });
-        return { tabs, onReorder, onSelect };
+        return { tabs, onReorder, onSelect, reorderExternally };
     }
     const ptr = (clientX: number) => ({ pointerId: 1, pointerType: "mouse", button: 0, clientX });
 
@@ -103,13 +107,37 @@ describe("TabBar mouse drag reorder", () => {
         fireEvent.pointerMove(tabs[0], ptr(120));
         fireEvent.pointerMove(tabs[0], ptr(250));
         // The tab follows the pointer while the one it passed slides aside.
-        expect(tabs[0].style.transform).toBe("translateX(200px)");
-        expect(tabs[1].style.transform).toBe("translateX(-100px)");
+        expect(tabs[0].parentElement!.style.transform).toBe("translateX(200px)");
+        expect(tabs[1].parentElement!.style.transform).toBe("translateX(-100px)");
         fireEvent.pointerUp(tabs[0], ptr(250));
         fireEvent.click(tabs[0]);
-        expect(tabs[0].style.transform).toBe("");
+        expect(tabs[0].parentElement!.style.transform).toBe("");
         expect(onReorder).toHaveBeenCalledWith(0, 2);
         // The release isn't also a click on the tab.
+        expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    it.each([[0, 0], [2, 440]])("can move a wide tab all the way to slot %i past narrow tabs", (slot, x) => {
+        const { tabs, onReorder } = renderDraggable();
+        const edges = [0, 110, 330, 440];
+        tabs.forEach((el, i) => {
+            el.parentElement!.getBoundingClientRect = () => ({ left: edges[i], right: edges[i + 1] }) as DOMRect;
+        });
+        fireEvent.pointerDown(tabs[1], ptr(220));
+        fireEvent.pointerMove(tabs[1], ptr(x));
+        fireEvent.pointerUp(tabs[1], ptr(x));
+        expect(onReorder).toHaveBeenCalledExactlyOnceWith(1, slot);
+    });
+
+    it("cancels an in-flight drop when the destination alone has changed", () => {
+        const { tabs, onReorder, onSelect, reorderExternally } = renderDraggable();
+        fireEvent.pointerDown(tabs[0], ptr(50));
+        fireEvent.pointerMove(tabs[0], ptr(250));
+        reorderExternally();
+        for (const tab of tabs) expect(tab.parentElement!.style.transform).toBe("");
+        fireEvent.pointerUp(tabs[0], ptr(250));
+        fireEvent.click(tabs[0]);
+        expect(onReorder).not.toHaveBeenCalled();
         expect(onSelect).not.toHaveBeenCalled();
     });
 
@@ -129,5 +157,174 @@ describe("TabBar mouse drag reorder", () => {
         fireEvent.pointerMove(tabs[0], ptr(250));
         fireEvent.pointerCancel(tabs[0], ptr(250));
         expect(onReorder).not.toHaveBeenCalled();
+    });
+});
+
+describe("tab strip accessibility", () => {
+    const tabs = ["A", "B"].map((id) => ({ id, name: "notes.md", label: "notes.md · " + id, dirty: false }));
+    function setup() {
+        const props = { tabs, activeId: "A", onSelect: vi.fn(), onClose: vi.fn(), onNewTab: vi.fn(), onContextMenu: vi.fn() };
+        return { ...render(<TabBar {...props} />), props, first: screen.getAllByRole("tab")[0] };
+    }
+    it("distinguishes duplicate names, keeps Close independent and New outside the scroller", () => {
+        const { first, props } = setup();
+        expect(first).toHaveAccessibleName("notes.md · A");
+        expect(first).toHaveAttribute("title", "notes.md · A");
+        const close = screen.getByRole("button", { name: "Close notes.md · A" });
+        expect(close.tabIndex).toBe(0);
+        expect(close.closest('[role="tab"]')).toBeNull();
+        expect(screen.getByRole("button", { name: "New tab" }).closest('[role="tablist"]')).toBeNull();
+        fireEvent.click(close);
+        expect(props.onClose).toHaveBeenCalledWith("A");
+        expect(props.onSelect).not.toHaveBeenCalled();
+    });
+    it("reveals the whole selected tab when a docked panel changes the strip width", () => {
+        let resize!: () => void;
+        const disconnect = vi.fn();
+        const observe = vi.fn();
+        vi.stubGlobal("ResizeObserver", class {
+            constructor(callback: () => void) { resize = callback; }
+            observe = observe;
+            disconnect = disconnect;
+        });
+        try {
+            const { first, unmount } = setup();
+            const item = first.parentElement!;
+            item.scrollIntoView = vi.fn();
+            expect(observe).toHaveBeenCalledWith(screen.getByRole("tablist"));
+            resize();
+            expect(item.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+            expect(item).toHaveClass("max-w-[min(220px,100%)]");
+            unmount();
+            expect(disconnect).toHaveBeenCalled();
+        } finally { vi.unstubAllGlobals(); }
+    });
+    it("focuses the successor after closing the focused tab and supports keyboard menus", () => {
+        const { first, props, rerender } = setup();
+        first.focus();
+        fireEvent.keyDown(first, { key: "F10", shiftKey: true });
+        expect(props.onContextMenu).toHaveBeenCalledWith("A", 0, 0);
+        fireEvent.keyDown(first, { key: "Delete", repeat: true });
+        expect(props.onClose).not.toHaveBeenCalled();
+        fireEvent.keyDown(first, { key: "Delete" });
+        expect(props.onClose).toHaveBeenCalledWith("A");
+        rerender(<TabBar {...props} activeId="B" tabs={tabs.slice(1)} />);
+        expect(screen.getByRole("tab")).toHaveFocus();
+    });
+    it.each(["Enter", " "])("activates with %j without leaving the strip or stealing a modified key", (key) => {
+        const { props } = setup();
+        const second = screen.getAllByRole("tab")[1];
+        second.focus();
+        fireEvent.keyDown(second, { key, ctrlKey: true });
+        fireEvent.keyDown(second, { key, isComposing: true, keyCode: 229 });
+        expect(props.onSelect).not.toHaveBeenCalled();
+        expect(fireEvent.keyDown(second, { key })).toBe(false);
+        expect(props.onSelect).toHaveBeenCalledExactlyOnceWith("B");
+        expect(second).toHaveFocus();
+    });
+
+    it.each([false, true])("restores a menu trigger or its successor on Close (dirty=%s, TABS-27)", (dirty) => {
+        function Shell() {
+            const [menuId, setMenuId] = useState<string>();
+            const [asking, setAsking] = useState(false);
+            const [closed, setClosed] = useState(false);
+            return <>
+                <TabBar activeId={closed ? "B" : "A"} menuId={menuId} closingId={asking ? "A" : undefined}
+                    tabs={closed ? [tabs[1]] : [{ ...tabs[0], dirty }, tabs[1]]}
+                    onSelect={vi.fn()} onClose={vi.fn()} onNewTab={vi.fn()} onContextMenu={(id) => setMenuId(id)} />
+                {menuId && <TabContextMenu x={10} y={10} onClose={() => setMenuId(undefined)}
+                    actions={[{ label: "Close", icon: "close", onClick: () => dirty ? setAsking(true) : setClosed(true) }]} />}
+                <Modal isOpen={asking} onClose={() => setAsking(false)} ariaLabel="Close tab">
+                    <button onClick={() => { setClosed(true); setAsking(false); }}>Discard</button>
+                </Modal>
+            </>;
+        }
+        render(<Shell />);
+        const tab = screen.getAllByRole("tab")[0];
+        tab.focus();
+        fireEvent.keyDown(tab, { key: "F10", shiftKey: true });
+        expect(tab).toHaveAttribute("aria-expanded", "true");
+        const close = screen.getByRole("menuitem");
+        expect(close).toHaveFocus();
+        fireEvent.keyDown(close, { key: "Escape" });
+        expect(tab).toHaveFocus();
+        expect(tab).toHaveAttribute("aria-expanded", "false");
+        fireEvent.keyDown(tab, { key: "ContextMenu" });
+        fireEvent.click(screen.getByRole("menuitem"));
+        if (dirty) {
+            expect(screen.getByText("Discard")).toHaveFocus();
+            fireEvent.click(screen.getByText("Discard"));
+        }
+        expect(screen.getByRole("tab")).toHaveFocus();
+    });
+
+    function dirtyPrompt() {
+        const props = { onSelect: vi.fn(), onClose: vi.fn(), onNewTab: vi.fn() };
+        const dirty = [{ ...tabs[0], dirty: true }, tabs[1]];
+        const shell = (phase: "before" | "prompt" | "closed") => <>
+            <TabBar {...props} activeId={phase === "closed" ? "B" : "A"}
+                tabs={phase === "closed" ? tabs.slice(1) : dirty}
+                closingId={phase === "prompt" ? "A" : undefined} />
+            <input aria-label="Editor" />
+            <Modal isOpen={phase === "prompt"} onClose={vi.fn()} ariaLabel="Close tab">
+                <button>Discard</button>
+            </Modal>
+        </>;
+        const { rerender } = render(shell("before"));
+        return { props, show: (phase: Parameters<typeof shell>[0]) => rerender(shell(phase)) };
+    }
+    it("returns to the precise control on Cancel, then focuses the successor on Discard", () => {
+        const { props, show } = dirtyPrompt();
+        const close = screen.getByRole("button", { name: "Close notes.md · A" });
+        close.focus();
+        fireEvent.click(close);
+        expect(props.onClose).toHaveBeenCalledWith("A");
+        show("prompt");
+        expect(screen.getByText("Discard")).toHaveFocus();
+        show("before");
+        expect(close).toHaveFocus();
+
+        const tab = screen.getAllByRole("tab")[0];
+        tab.focus();
+        fireEvent.keyDown(tab, { key: "Delete" });
+        show("prompt");
+        expect(screen.getByText("Discard")).toHaveFocus();
+        show("closed");
+        expect(screen.getByRole("tab")).toHaveFocus();
+    });
+    it("leaves focus in the editor after closing a tab from outside the strip", () => {
+        const { show } = dirtyPrompt();
+        const editor = screen.getByRole("textbox");
+        editor.focus();
+        show("prompt");
+        expect(screen.getByText("Discard")).toHaveFocus();
+        show("closed");
+        expect(editor).toHaveFocus();
+    });
+    it.each(["IS_MOBILE", "IS_TOUCH"] as const)("fits 44px close buttons without clipping on %s", (mode) => {
+        platform[mode] = true;
+        setup();
+        expect(screen.getByRole("tablist")).toHaveClass("h-11");
+        expect(screen.getByRole("button", { name: "Close notes.md · B" })).toHaveClass("w-11", "h-11");
+        expect(screen.getByRole("button", { name: "New tab" })).toHaveClass("w-11");
+    });
+    it("cancels abandoned holds and suppresses only the original touch release", () => {
+        vi.useFakeTimers();
+        try {
+            const { first, props, unmount } = setup();
+            const pointer = { pointerId: 1, pointerType: "touch", clientX: 5, clientY: 1 };
+            fireEvent.pointerDown(first, pointer);
+            vi.advanceTimersByTime(550);
+            fireEvent.pointerUp(first, pointer);
+            expect(props.onContextMenu).toHaveBeenCalledTimes(1);
+            fireEvent.click(screen.getAllByRole("tab")[1]);
+            expect(props.onSelect).toHaveBeenCalledWith("B");
+            fireEvent.pointerDown(first, pointer);
+            unmount();
+            vi.advanceTimersByTime(550);
+            expect(props.onContextMenu).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

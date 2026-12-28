@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useDropdownKeyboard } from "../hooks/useDropdownKeyboard";
 
@@ -31,7 +31,7 @@ export function TabContextMenu({ x, y, actions, onClose }: TabContextMenuProps) 
             if (ref.current && !ref.current.contains(e.target as Node)) onClose();
         };
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
+            if (!e.defaultPrevented && !e.isComposing && e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();
                 onClose();
@@ -49,10 +49,17 @@ export function TabContextMenu({ x, y, actions, onClose }: TabContextMenuProps) 
         };
     }, [onClose]);
 
-    // Keep the menu on-screen: nudge left/up if it would overflow the viewport.
-    const width = 220;
+    // Measure the actual size, including translated text, touch targets and
+    // separators. A guessed row count clipped the final commands in landscape.
+    const width = Math.max(0, Math.min(220, window.innerWidth - 16));
     const left = Math.max(8, Math.min(x, window.innerWidth - width - 8));
-    const top = Math.max(8, Math.min(y, window.innerHeight - actions.length * 34 - 8));
+    useLayoutEffect(() => {
+        const menu = ref.current;
+        if (!menu) return;
+        const available = window.visualViewport?.height ?? window.innerHeight;
+        menu.style.maxHeight = Math.max(0, available - 16) + "px";
+        menu.style.top = Math.max(8, Math.min(y, available - menu.offsetHeight - 8)) + "px";
+    }, [y, actions]);
 
     // Portal into document.body so CSS `transform` + `overflow-hidden` on panels
     // like FileExplorer cannot create a clipping containing block for `fixed`.
@@ -61,7 +68,7 @@ export function TabContextMenu({ x, y, actions, onClose }: TabContextMenuProps) 
             ref={ref}
             role="menu"
             onKeyDown={onMenuKeyDown}
-            style={{ left, top, width }}
+            style={{ left, top: 8, width, overflowY: "auto", overscrollBehavior: "contain" }}
             className="fixed z-[120] py-1 rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] shadow-2xl text-sm no-select"
         >
             {actions.map((a, i) => (
@@ -71,10 +78,10 @@ export function TabContextMenu({ x, y, actions, onClose }: TabContextMenuProps) 
                         role="menuitem"
                         disabled={a.disabled}
                         onClick={() => { a.onClick(); onClose(); }}
-                        className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-40 disabled:cursor-default transition-colors"
+                        className="w-full flex items-center min-h-8 [@media(pointer:coarse)]:min-h-11 gap-2.5 px-3 py-1.5 text-left text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-40 disabled:cursor-default transition-colors"
                     >
                         <span aria-hidden="true" className="material-symbols-outlined text-[16px] shrink-0">{a.icon}</span>
-                        <span className="truncate">{a.label}</span>
+                        <span className="break-words min-w-0">{a.label}</span>
                     </button>
                 </div>
             ))}

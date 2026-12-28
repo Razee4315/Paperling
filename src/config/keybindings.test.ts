@@ -169,14 +169,15 @@ describe("user binding overrides (SHC-10)", () => {
         const kb = await import("./keybindings");
         const ctrl = kb.isMac ? { metaKey: true } : { ctrlKey: true };
         kb.resetAllBindings();
-        kb.setBindingOverride("palette", { key: "k", mod: true, shift: true });
-        expect(kb.matchesBinding(press("K", { ...ctrl, shiftKey: true }), "palette")).toBe(true);
+        kb.setBindingOverride("palette", { key: "m", mod: true, shift: true });
+        expect(kb.matchesBinding(press("M", { ...ctrl, shiftKey: true }), "palette")).toBe(true);
         expect(kb.matchesBinding(press("p", ctrl), "palette")).toBe(false);
         expect(kb.matchesBinding(press("F1"), "palette")).toBe(false); // alias off once rebound
-        expect(kb.findConflict("save", { key: "k", mod: true, shift: true })).toBe("palette");
+        expect(kb.findConflict("save", { key: "m", mod: true, shift: true })).toBe("palette");
         // Survives a reload of the persisted map.
         kb.__reloadBindingOverrides();
         expect(kb.isOverridden("palette")).toBe(true);
+        expect(kb.matchesBinding(press("M", { ...ctrl, shiftKey: true }), "palette")).toBe(true);
         kb.setBindingOverride("palette", null);
         expect(kb.matchesBinding(press("p", ctrl), "palette")).toBe(true);
         expect(kb.matchesBinding(press("F1"), "palette")).toBe(true);
@@ -256,5 +257,161 @@ describe("user binding overrides (SHC-10)", () => {
         const macAltKb = await loadFresh();
         expect(macAltKb.matchesBinding(new KeyboardEvent("keydown", { key: "Ω", code: "KeyZ", altKey: true }), "toggleWordWrap")).toBe(true);
         expect(macAltKb.matchesBinding(new KeyboardEvent("keydown", { key: "Ω", code: "KeyZ" }), "toggleWordWrap")).toBe(false);
+    });
+});
+
+describe("shortcut assignment parity (SHC-14/15)", () => {
+    it("resolves literal Ctrl collisions and restore-time aliases", async () => {
+        setPlatform("Win32");
+        const kb = await loadFresh();
+        kb.resetAllBindings();
+        expect(kb.findConflict("save", { key: "Tab", mod: true })).toBe("nextTab");
+        expect(kb.findConflict("save", { key: "PageUp", mod: true })).toBe("prevTabPage");
+        kb.disableBinding("palette");
+        kb.setBindingOverride("newFile", { key: "F1" });
+        expect(kb.defaultConflict("palette")?.conflict).toBe("newFile");
+        kb.resetAllBindings();
+    });
+
+    it("reserves app-owned chords and matches a logical keyboard while recording", async () => {
+        setPlatform("Win32");
+        const kb = await loadFresh();
+        expect(kb.isReservedCombo({ key: "9", mod: true })).toBe(true);
+        expect(kb.isReservedCombo({ key: "J", alt: true })).toBe(true);
+        expect(kb.isReservedCombo({ key: "v", mod: true })).toBe(true);
+        expect(kb.bindingFromEvent(kev({ key: "o", code: "KeyS", ctrlKey: true }))).toEqual({ key: "o", mod: true });
+        expect(kb.bindingFromEvent(kev({ key: "ы", code: "KeyS", ctrlKey: true }))).toEqual({ key: "s", mod: true });
+        expect(kb.bindingFromEvent(kev({ key: "s", metaKey: true, ctrlKey: true }))).toBeNull();
+        expect(kb.bindingFromEvent(kev({ key: "s", isComposing: true, ctrlKey: true }))).toBeNull();
+    });
+
+    it("distinguishes Cmd and Ctrl and ignores inactive alternate tab keys on macOS", async () => {
+        setPlatform("MacIntel");
+        const kb = await loadFresh();
+        expect(kb.findConflict("save", { key: "Tab", mod: true })).toBeNull();
+        expect(kb.findConflict("save", { key: "Tab", ctrl: true })).toBe("nextTab");
+        expect(kb.findConflict("save", { key: "ArrowLeft", alt: true })).toBeNull();
+    });
+});
+
+it("records Space as one key in both the UI and CodeMirror map", async () => {
+    setPlatform("Win32");
+    const kb = await loadFresh();
+    const key = kb.bindingFromEvent(kev({ key: " ", code: "Space", ctrlKey: true, shiftKey: true }));
+    expect(key).toEqual({ key: " ", mod: true, shift: true });
+    kb.setBindingOverride("bold", key);
+    expect(kb.formatShortcut("bold")).toBe("Ctrl+Shift+Space");
+    expect(kb.toCmKey("bold")).toBe("Mod-Shift-Space");
+    kb.resetAllBindings();
+});
+
+it("ignores corrupted stored key names that could make CodeMirror parse an invalid modifier", async () => {
+    setPlatform("Win32");
+    localStorage.setItem("paperling:keybindings", JSON.stringify({ bold: { key: "bad-key-name", mod: true } }));
+    const kb = await loadFresh();
+    expect(kb.toCmKey("bold")).toBe("Mod-b");
+    kb.resetAllBindings();
+});
+
+describe("shortcut ownership on different layouts (SHC-17/18)", () => {
+    beforeEach(() => {
+        setPlatform("Win32");
+        localStorage.clear();
+    });
+
+    it("uses logical punctuation on Dvorak and the German number row in the recorder and matcher", async () => {
+        const kb = await loadFresh();
+        const comma = kev({ key: ",", code: "KeyW", ctrlKey: true });
+        expect(kb.matchesBinding(comma, "settings")).toBe(true);
+        expect(kb.matchesBinding(comma, "closeTab")).toBe(false);
+        expect(kb.bindingFromEvent(comma)).toEqual({ key: ",", mod: true });
+
+        const equals = kev({ key: "=", code: "Digit0", ctrlKey: true, shiftKey: true });
+        const recorded = kb.bindingFromEvent(equals);
+        expect(recorded).toEqual({ key: "=", mod: true });
+        expect(kb.findConflict("save", recorded!)).toBe("zoomIn");
+        kb.setBindingOverride("save", { key: "0", mod: true, shift: true });
+        expect(kb.matchesBinding(equals, "save")).toBe(false);
+        expect(kb.matchesBinding(equals, "zoomIn")).toBe(true);
+        kb.resetAllBindings();
+    });
+
+    it("keeps Option text on editable surfaces and the existing shortcuts elsewhere", async () => {
+        setPlatform("MacIntel");
+        const kb = await loadFresh();
+        for (const element of ["input", "textarea", "div", "article"]) {
+            const target = document.createElement(element);
+            if (element === "div") target.className = "cm-content";
+            if (element === "article") target.setAttribute("contenteditable", "plaintext-only");
+            const z = kev({ key: "Ω", code: "KeyZ", altKey: true });
+            const j = kev({ key: "∆", code: "KeyJ", altKey: true });
+            target.dispatchEvent(z);
+            target.dispatchEvent(j);
+            expect(kb.matchesBinding(z, "toggleWordWrap")).toBe(false);
+            expect(kb.shortcutKey(j)).toBeNull();
+            expect(kb.bindingFromEvent(z)).toBeNull();
+        }
+        expect(kb.shortcutKey(kev({ key: "∆", code: "KeyJ", altKey: true }))).toBe("j");
+    });
+
+    it("does not fall back to a destructive shortcut on dead keys or ambiguous IME events", async () => {
+        const kb = await loadFresh();
+        for (const key of ["Dead", "Process", "Unidentified", ""]) {
+            const event = kev({ key, code: "KeyW", ctrlKey: true });
+            expect(kb.bindingFromEvent(event)).toBeNull();
+            expect(kb.matchesBinding(event, "closeTab")).toBe(false);
+        }
+    });
+
+    it("rejects persisted reserved bindings at startup without losing other overrides", async () => {
+        localStorage.setItem("paperling:keybindings", JSON.stringify({
+            closeTab: { key: "1", mod: true },
+            palette: { key: "k", mod: true, shift: true },
+            zoomOut: false,
+            openFile: { key: "F8" },
+        }));
+        const kb = await loadFresh();
+        expect(kb.matchesBinding(kev({ key: "1", ctrlKey: true }), "closeTab")).toBe(false);
+        expect(kb.isOverridden("closeTab")).toBe(false);
+        expect(kb.formatShortcut("closeTab")).toBe("Ctrl+W");
+        expect(kb.formatShortcut("palette")).toBe("Ctrl+P");
+        expect(kb.isDisabled("zoomOut")).toBe(true);
+        expect(kb.formatShortcut("openFile")).toBe("F8");
+        kb.setBindingOverride("palette", { key: "k", mod: true, shift: true });
+        expect(kb.isOverridden("palette")).toBe(false);
+        kb.resetAllBindings();
+    });
+
+    it("frees the secondary tab shortcuts when the user disables or rebinds their command", async () => {
+        const kb = await loadFresh();
+        kb.disableBinding("nextTab");
+        kb.setBindingOverride("prevTab", { key: "F8" });
+        kb.__reloadBindingOverrides();
+        for (const id of ["nextTabPage", "nextTabAlt", "prevTabPage", "prevTabAlt"] as const) {
+            expect(kb.formatShortcut(id)).toBe("");
+            expect(kb.findConflict("openFile", kb.BINDINGS[id])).toBeNull();
+        }
+        const down = { key: "PageDown", mod: true };
+        kb.setBindingOverride("openFile", down);
+        expect(kb.defaultConflict("nextTab")?.conflict).toBe("openFile");
+        expect(kb.defaultConflict("prevTab")).toBeNull();
+        kb.resetAllBindings();
+    });
+
+    it("lets a mobile user assign the unused Split shortcut", async () => {
+        vi.doMock("../utils/platform", () => ({ IS_MOBILE: true }));
+        try {
+            const kb = await loadFresh();
+            const combo = kb.BINDINGS.toggleSplit;
+            expect(kb.findConflict("newFile", combo)).toBeNull();
+            kb.setBindingOverride("newFile", combo);
+            const press = kev({ key: "\\", ctrlKey: true });
+            expect(kb.matchesBinding(press, "toggleSplit")).toBe(false);
+            expect(kb.matchesBinding(press, "newFile")).toBe(true);
+            kb.resetAllBindings();
+        } finally {
+            vi.doUnmock("../utils/platform");
+            vi.resetModules();
+        }
     });
 });

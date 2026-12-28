@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { writeRichClipboard } from "./richClipboard";
+import { renderedPlainText, writeRichClipboard } from "./richClipboard";
 
 afterEach(() => {
     vi.unstubAllGlobals();
@@ -46,5 +46,23 @@ describe("writeRichClipboard (COPY-02)", () => {
     it("reports failure instead of pretending it copied", async () => {
         stubCopyEvent(false);
         await expect(writeRichClipboard("<b>hi</b>", "**hi**")).rejects.toThrow();
+    });
+
+    it("rejects successful commands that never provided a writable copy event", async () => {
+        Object.defineProperty(document, "execCommand", { value: () => true, configurable: true });
+        await expect(writeRichClipboard("<p>safe</p>", "safe")).rejects.toThrow();
+    });
+});
+
+describe("renderedPlainText (COPY-03)", () => {
+    it("copies only the visible fragment and respects line, cell and code boundaries", () => {
+        const html = '<style>.hidden{}</style><h2>Title<button>link</button></h2><!-- private -->' +
+            '<p>Hello <em>world</em><br>next<img alt="!"></p><span hidden>private</span>' +
+            '<table><tr><td>A</td><td>B</td></tr></table><pre><code>  alpha\n\n  beta</code></pre>';
+        expect(renderedPlainText(html)).toBe("Title\nHello world\nnext!\nA\tB\n  alpha\n\n  beta");
+    });
+    it("copies task states and one readable copy of a formula", () => {
+        expect(renderedPlainText('<li><input type="checkbox" checked>done</li><li><input type="checkbox">open</li>')).toBe("[x] done\n[ ] open");
+        expect(renderedPlainText('<span class="katex"><span>x<annotation encoding="application/x-tex">x^2</annotation></span><span aria-hidden="true">x2</span></span>')).toBe("x^2");
     });
 });

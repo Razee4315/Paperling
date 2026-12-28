@@ -67,8 +67,8 @@ describe("review find against a real unifiedMergeView", () => {
     // The exact scenario from #111: a word appears twice in the removed text and
     // twice in the proposed text. Find used to report only the proposed two.
     it("counts matches on both sides of the diff", () => {
-        const original = "buy milk\nbuy milk\n";
-        const proposed = "buy milk\nbuy milk\nbuy eggs\n";
+        const original = "buy milk\nbuy bread\n";
+        const proposed = "buy apples\nbuy eggs\n";
         const state = reviewState(original, proposed);
         const { regions, original: orig } = regionsOf(state);
 
@@ -81,10 +81,10 @@ describe("review find against a real unifiedMergeView", () => {
             regex: false,
         });
 
-        // The whole point: the unified search sees at least as much as the
-        // document-only search, and strictly more when text was removed.
-        expect(unified.length).toBeGreaterThanOrEqual(docOnly.length);
-        expect(unified.filter((m) => m.side === "doc").length).toBe(docOnly.length);
+        expect(docOnly).toHaveLength(2);
+        expect(unified).toHaveLength(4);
+        expect(unified.filter((m) => m.side === "deleted")).toHaveLength(2);
+        expect(unified.filter((m) => m.side === "doc")).toHaveLength(2);
     });
 
     it("finds text that exists ONLY in the removed lines", () => {

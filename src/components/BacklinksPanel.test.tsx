@@ -78,4 +78,21 @@ describe("BacklinksPanel", () => {
             nowSpy.mockRestore();
         }
     });
+
+    it("removes results from the previous folder and ignores late replies", async () => {
+        let resolveOld!: (value: unknown) => void;
+        const old = new Promise((resolve) => { resolveOld = resolve; });
+        vi.mocked(invoke).mockReturnValueOnce(old).mockResolvedValueOnce([
+            { path: "/two/b.md", name: "b.md", matches: [{ line: 7, text: "Current" }] },
+        ]);
+        const props = { isOpen: true, currentFilePath: "/target.md", onFileSelect: vi.fn(), onClose: vi.fn() };
+        const { rerender } = render(<BacklinksPanel {...props} directory="/one" />);
+        rerender(<BacklinksPanel {...props} directory="/two" />);
+        const current = await screen.findByRole("button", { name: "Open b.md at line 7" });
+        expect(current.getAttribute("aria-description")).toBe("Current");
+        resolveOld([{ path: "/one/a.md", name: "a.md", matches: [{ line: 2, text: "Stale" }] }]);
+        await old;
+        expect(screen.queryByText("Stale")).toBeNull();
+        expect(screen.getByText("Current")).toBeTruthy();
+    });
 });

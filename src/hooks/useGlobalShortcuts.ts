@@ -1,5 +1,21 @@
-import { useEffect, useRef } from "react";
-import { matchesBinding, isPlainModCombo, isMac, isWindows } from "../config/keybindings";
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import {
+    formatShortcut, matchesBinding, isPlainModCombo, isTextTarget,
+    shortcutKey, isMac, isWindows, type BindingId,
+} from "../config/keybindings";
+import { IS_MOBILE } from "../utils/platform";
+
+function subscribeBindings(refresh: () => void): () => void {
+    window.addEventListener("paperling:keybindings-changed", refresh);
+    return () => window.removeEventListener("paperling:keybindings-changed", refresh);
+}
+
+/** SHC-20. Memoized window chrome can keep the same props through a
+ * rebind. Refresh a hint when its own effective shortcut changes. */
+export function useShortcutLabel(id: BindingId): string {
+    const snapshot = () => formatShortcut(id);
+    return useSyncExternalStore(subscribeBindings, snapshot, snapshot);
+}
 
 /** Everything the global keyboard handler needs. Kept in a ref so the window
  *  listener is attached once and never re-bound on a handler/state change. */
@@ -28,6 +44,9 @@ export interface ShortcutHandlers {
     /** Open the palette in ":" go-to-line mode (mod+G). NAV-10. */
     openGotoLine?: () => void;
     openSettings: () => void;
+    /** Route delayed editor commands through the shell, including cold loads. */
+    openFind?: () => void;
+    openAiAssist?: () => void;
     /** Open the reader-mode find bar. Only invoked when mode === "preview". */
     openPreviewFind?: () => void;
     /** Open find-and-replace from outside the editor (Reader / chrome). SHC-13. */
@@ -51,6 +70,21 @@ export interface ShortcutHandlers {
     /** Current view mode — the find shortcut routes to the preview find bar in
      *  reader mode (the CodeMirror keymap owns find when the editor has focus). */
     mode?: "preview" | "code" | "split";
+}
+
+// SHC-19. Quick Settings, the selection assistant and menu portals
+// trap focus without aria-modal. A disabled control can move focus back
+// to <body>, so checking just the event target misses the active layer.
+// The inline Find bar stays usable alongside normal document commands.
+function overlayOwnsKeys(event: KeyboardEvent): boolean {
+    if (typeof document === "undefined") return false;
+    if (document.querySelector('[aria-modal="true"], [role="menu"]:not([hidden]), [role="dialog"]:not(.find-bar):not([hidden])')) return true;
+    // A mobile panel fills the screen. Desktop panels are docked, so keep
+    // normal shortcuts elsewhere (including the shortcut to toggle Files)
+    // but do not close or change notes while typing a name or AI draft.
+    if (IS_MOBILE) return !!document.querySelector("aside[data-panel]");
+    const target = event.target instanceof Element ? event.target : document.activeElement;
+    return !!target?.closest("aside[data-panel]") && isTextTarget(target);
 }
 
 /**
@@ -85,16 +119,13 @@ export function useGlobalShortcuts(handlers: ShortcutHandlers) {
             if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key !== "?" && !/^F([1-9]|1[0-2])$/.test(e.key)) {
                 return;
             }
-            // A modal dialog owns the keyboard. App shortcuts used to fire
-            // BEHIND it: Alt+Arrows / Ctrl+Tab behind the disk-conflict dialog
-            // switched tabs and silently resolved it, Ctrl+W behind a
-            // save prompt opened a second prompt, and so on. Only F11 (a
-            // window-level toggle) stays live. EXT-04.
-            if (
-                typeof document !== "undefined" &&
-                document.querySelector('[aria-modal="true"]') &&
-                !matchesBinding(e, "fullscreen")
-            ) {
+            const key = shortcutKey(e);
+            if (!key) return;
+            // The fullscreen toggle remains available even in a dialog.
+            // Consume native browser file/window accelerators there too,
+            // without swallowing field editing (Select all, Paste, Undo).
+            if (overlayOwnsKeys(e) && !matchesBinding(e, "fullscreen")) {
+                if (isPlainModCombo(e) && /^[wnosp]$/.test(key)) e.preventDefault();
                 return;
             }
             // F11 - Toggle fullscreen. The universal fullscreen key on Windows
@@ -134,7 +165,7 @@ export function useGlobalShortcuts(handlers: ShortcutHandlers) {
             // mod+Shift+E - Toggle file explorer
             if (matchesBinding(e, "toggleFileExplorer")) {
                 e.preventDefault();
-                if (s.hasFile) s.handleToggleFileExplorer();
+                s.handleToggleFileExplorer();
                 return;
             }
             // mod+Shift+O - Toggle TOC
@@ -202,11 +233,13 @@ export function useGlobalShortcuts(handlers: ShortcutHandlers) {
                 if (s.hasFile) s.openSearch?.();
                 return;
             }
-            // Find in reader mode - find in preview. In code/split mode the
-            // focused editor's own keymap handles Mod-f, so we do nothing here
-            // (no preventDefault) and let the editor keymap take it.
+            // The editor calls preventDefault on shortcuts it owns. Route
+            // remaining Find requests through the shell for lazy editors.
             if (matchesBinding(e, "find")) {
-                if (s.hasFile && s.mode === "preview" && s.openPreviewFind) {
+                if (s.hasFile && s.openFind) {
+                    e.preventDefault();
+                    s.openFind();
+                } else if (s.hasFile && s.mode === "preview" && s.openPreviewFind) {
                     e.preventDefault();
                     s.openPreviewFind();
                 } else if (s.hasFile) {
@@ -283,24 +316,14 @@ export function useGlobalShortcuts(handlers: ShortcutHandlers) {
                 return;
             }
             // mod+1..9 - jump to tab N (9 = last tab, like browsers). TABS-16.
-            const digitFallback = !/^[0-9]$/.test(e.key) ? /^Digit([1-9])$/.exec(e.code)?.[1] : undefined;
-            const tabDigit = e.key >= "1" && e.key <= "9" ? e.key : digitFallback;
-            if (isPlainModCombo(e) && tabDigit) {
+            if (isPlainModCombo(e) && /^[1-9]$/.test(key)) {
                 e.preventDefault();
-                if (s.hasFile) s.gotoTab?.(tabDigit === "9" ? -1 : Number(tabDigit) - 1);
+                if (s.hasFile) s.gotoTab?.(key === "9" ? -1 : Number(key) - 1);
                 return;
             }
             // ? - Show cheatsheet (only when no text input or editor is focused)
             if (matchesBinding(e, "cheatsheet")) {
-                const target = e.target as HTMLElement | null;
-                const isTyping = target && (
-                    target.tagName === "INPUT" ||
-                    target.tagName === "TEXTAREA" ||
-                    target.tagName === "SELECT" ||
-                    target.isContentEditable ||
-                    !!target.closest(".cm-editor, [contenteditable='true']")
-                );
-                if (!isTyping) {
+                if (!isTextTarget(e.target)) {
                     e.preventDefault();
                     s.openCheatsheet();
                 }
@@ -329,7 +352,7 @@ export function useGlobalShortcuts(handlers: ShortcutHandlers) {
             // webview doesn't reserve it — it was previously advertised and
             // dead). Windows stays Alt+J only: WebView2 consumes Ctrl+J for
             // Downloads and the page never sees it. SHC-03.
-            const isJ = e.key === "j" || e.key === "J" || e.code === "KeyJ";
+            const isJ = key === "j";
             const isAltJ = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && isJ;
             const isModJ =
                 (isMac
@@ -338,7 +361,8 @@ export function useGlobalShortcuts(handlers: ShortcutHandlers) {
                 !e.altKey && !e.shiftKey && isJ;
             if (isAltJ || isModJ) {
                 e.preventDefault();
-                window.dispatchEvent(new CustomEvent("paperling:ai-assist"));
+                if (s.openAiAssist) s.openAiAssist();
+                else window.dispatchEvent(new CustomEvent("paperling:ai-assist"));
             }
         };
 
@@ -353,8 +377,8 @@ export function useGlobalShortcuts(handlers: ShortcutHandlers) {
         // here would preventDefault the AI handler out of the water now that
         // the main handler honors defaultPrevented. SHC-03.
         const blockCtrlJ = (e: KeyboardEvent) => {
-            if (!isWindows) return;
-            if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === "j" || e.key === "J")) {
+            if (!isWindows || !isPlainModCombo(e)) return;
+            if (shortcutKey(e) === "j") {
                 e.preventDefault();
             }
         };

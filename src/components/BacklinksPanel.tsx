@@ -44,13 +44,16 @@ function BacklinksPanelImpl({
     // flashing "Loading". FILES-02.
     const FOCUS_COOLDOWN_MS = 3000;
     const requestRef = useRef(0);
+    const target = `${directory}\u0000${currentFilePath}`;
     const shownForRef = useRef<string | null>(null);
     const lastLoadedAtRef = useRef(0);
     const loadBacklinks = useCallback(async () => {
         const id = ++requestRef.current;
         lastLoadedAtRef.current = Date.now();
-        const sameNote = shownForRef.current === currentFilePath;
-        if (!sameNote) setIsLoading(true);
+        if (shownForRef.current !== target) {
+            setResults([]);
+            setIsLoading(true);
+        }
         setError(null);
         try {
             const next = await invoke<BacklinkResult[]>("find_backlinks", {
@@ -58,20 +61,21 @@ function BacklinksPanelImpl({
                 targetFile: currentFilePath,
             });
             if (id !== requestRef.current) return;
-            shownForRef.current = currentFilePath;
+            shownForRef.current = target;
             setResults(next);
-        } catch (err) {
+        } catch {
             if (id !== requestRef.current) return;
             setResults([]);
-            console.error("Failed to find backlinks:", err);
+            shownForRef.current = null;
             setError(t("explorer.loadFailed"));
         } finally {
             if (id === requestRef.current) setIsLoading(false);
         }
-    }, [currentFilePath, directory]);
+    }, [currentFilePath, directory, target, t]);
 
     useEffect(() => {
         if (isOpen) void loadBacklinks();
+        return () => { requestRef.current++; };
     }, [isOpen, loadBacklinks]);
 
     useEffect(() => {
@@ -102,9 +106,12 @@ function BacklinksPanelImpl({
             role="navigation"
             aria-label={t("backlinks.title")}
             tabIndex={-1}
+            inert={!isOpen}
+            aria-hidden={!isOpen}
+            aria-busy={isLoading}
             data-panel={IS_MOBILE ? "left" : "right"}
             style={IS_MOBILE ? undefined : { width: "var(--sidebar-width)" }}
-            className={`fixed ${IS_MOBILE ? "left-0 border-r" : "right-0 border-l"} top-12 bottom-7 w-72 bg-[var(--bg-secondary)] border-[var(--border)] z-50 shadow-2xl flex flex-col overflow-hidden transition-transform duration-200 ease-out ${isOpen ? "translate-x-0" : "translate-x-full"}`}
+            className={`fixed ${IS_MOBILE ? "left-0 border-r" : "right-0 border-l"} top-12 bottom-7 w-72 bg-[var(--bg-secondary)] border-[var(--border)] z-50 shadow-2xl flex flex-col overflow-hidden transition-transform duration-200 ease-out ${isOpen ? "translate-x-0" : IS_MOBILE ? "-translate-x-full" : "translate-x-full"}`}
         >
             <div className="h-10 shrink-0 px-4 flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-titlebar)]">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)] no-select">
@@ -134,7 +141,7 @@ function BacklinksPanelImpl({
 
             <div className="flex-1 min-h-0 overflow-y-auto">
                 {isLoading ? (
-                    <div className="py-8 text-center text-sm text-[var(--text-secondary)]">{t("common.loading")}</div>
+                    <div role="status" className="py-8 text-center text-sm text-[var(--text-secondary)]">{t("common.loading")}</div>
                 ) : error ? (
                     <div className="flex flex-col items-center justify-center gap-3 py-8 px-4 text-center text-sm" role="alert">
                         <img src={mascotMagnify} alt="" aria-hidden="true" draggable={false} className="w-20 h-20 object-contain select-none opacity-90" />
@@ -154,7 +161,7 @@ function BacklinksPanelImpl({
                             <li key={result.path} className="border-b border-[var(--border-subtle)] last:border-b-0">
                                 <div className="px-4 pt-2 pb-1 flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
                                     <span className="material-symbols-outlined text-[14px]" aria-hidden="true">description</span>
-                                    <span className="truncate">{result.name}</span>
+                                    <span dir="auto" title={result.path} className="truncate">{result.name}</span>
                                 </div>
                                 <ul className="pb-2">
                                     {result.matches.map((match) => (
@@ -162,10 +169,12 @@ function BacklinksPanelImpl({
                                             <button
                                                 onClick={() => handleResultClick(result.path, match.line)}
                                                 className="btn-press w-full px-4 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+                                                title={match.text}
                                                 aria-label={t("backlinks.openAtLine", { name: result.name, line: match.line })}
+                                                aria-description={match.text}
                                             >
                                                 <span className="mr-2 text-[10px] text-[var(--text-muted)]">{match.line}</span>
-                                                <span className="line-clamp-2">{match.text}</span>
+                                                <span dir="auto" className="line-clamp-2 [overflow-wrap:anywhere]">{match.text}</span>
                                             </button>
                                         </li>
                                     ))}

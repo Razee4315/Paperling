@@ -1,7 +1,8 @@
-import { memo } from "react";
+import { memo, useEffect, useState } from "react";
 import type { EditorResult, EditorState } from "../utils/editorActions";
 import { formatShortcut, aiShortcutLabel } from "../config/keybindings";
-import { wrapSelection, insertLink, toggleLinePrefix } from "../utils/editorActions";
+import { backtickFence, wrapSelection, insertLink, toggleLinePrefix } from "../utils/editorActions";
+import { insertTableBlock } from "../utils/tableModel";
 import { useI18n } from "../i18n";
 
 interface FormatToolbarProps {
@@ -42,6 +43,13 @@ const Sep = () => <div className="w-px h-5 shrink-0 bg-[var(--border)] mx-1 @max
 
 export const FormatToolbar = memo(function FormatToolbar({ getState, apply, insert, onAIAssist }: FormatToolbarProps) {
     const { t } = useI18n();
+    const [, setBindingsVersion] = useState(0);
+    useEffect(() => {
+        const refresh = () => setBindingsVersion((v) => v + 1);
+        window.addEventListener("paperling:keybindings-changed", refresh);
+        return () => window.removeEventListener("paperling:keybindings-changed", refresh);
+    }, []);
+    const withHint = (label: string, shortcut: string) => shortcut ? `${label} (${shortcut})` : label;
     const wrap = (left: string, right: string, ph: string) => () => {
         const st = getState();
         if (!st) return;
@@ -82,11 +90,12 @@ export const FormatToolbar = memo(function FormatToolbar({ getState, apply, inse
         const st = getState();
         if (!st) return;
         const sel = st.text.slice(st.selStart, st.selEnd) || "code";
-        const inserted = `\n\`\`\`\n${sel}\n\`\`\`\n`;
-        // The opening fence including its leading newline is 5 chars ("\n```\n");
-        // +4 parked the caret ON the fence line, where the next keystroke
-        // corrupted the fence ("```x"). SHC-08.
-        const fence = 5;
+        const ticks = backtickFence(sel);
+        const opening = "\n" + ticks + "\n";
+        const inserted = opening + sel + "\n" + ticks + "\n";
+        // Start the selection on the first code character even when
+        // the selected text required a longer opening fence. SHC-08.
+        const fence = opening.length;
         apply({
             text: st.text.slice(0, st.selStart) + inserted + st.text.slice(st.selEnd),
             selStart: st.selStart + fence,
@@ -95,8 +104,9 @@ export const FormatToolbar = memo(function FormatToolbar({ getState, apply, inse
     };
 
     const insertTable = () => {
-        const tpl = "\n| Header 1 | Header 2 |\n| --- | --- |\n| Cell | Cell |\n";
-        insert(tpl);
+        const st = getState();
+        if (!st) return;
+        apply(insertTableBlock(st, "| Header 1 | Header 2 |\n| --- | --- |\n| Cell | Cell |"));
     };
 
     const insertHr = () => insert("\n\n---\n\n");
@@ -119,8 +129,8 @@ export const FormatToolbar = memo(function FormatToolbar({ getState, apply, inse
             <Sep />
             <ToolButton icon="format_bold" title={boldSc ? t("formatToolbar.boldTitle", { shortcut: boldSc }) : t("shortcuts.item.bold")} onClick={wrap("**", "**", "bold")} />
             <ToolButton icon="format_italic" title={italicSc ? t("formatToolbar.italicTitle", { shortcut: italicSc }) : t("shortcuts.item.italic")} onClick={wrap("*", "*", "italic")} />
-            <ToolButton icon="strikethrough_s" title={t("formatToolbar.strikethrough")} onClick={wrap("~~", "~~", "text")} />
-            <ToolButton icon="code" title={t("formatToolbar.inlineCode")} onClick={wrap("`", "`", "code")} />
+            <ToolButton icon="strikethrough_s" title={withHint(t("formatToolbar.strikethrough"), formatShortcut("strikethrough"))} onClick={wrap("~~", "~~", "text")} />
+            <ToolButton icon="code" title={withHint(t("formatToolbar.inlineCode"), formatShortcut("inlineCode"))} onClick={wrap("`", "`", "code")} />
             <Sep />
             <ToolButton icon="format_list_bulleted" title={t("formatToolbar.bulletList")} onClick={block("- ")} />
             <ToolButton icon="format_list_numbered" title={t("formatToolbar.numberedList")} onClick={block("1. ")} />

@@ -7,7 +7,7 @@
 export function createFenceTracker(): (line: string) => boolean {
     let open: { char: string; length: number } | null = null;
     return (line) => {
-        const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+        const marker = /^\s*(`{3,}|~{3,})(.*)\r?$/.exec(line);
         if (open) {
             if (marker && marker[1][0] === open.char && marker[1].length >= open.length && !marker[2].trim()) open = null;
             return true;

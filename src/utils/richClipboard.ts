@@ -4,10 +4,59 @@
  * rendered at the time, and only in Reader mode.
  *
  * Both flavours go on the clipboard: rich apps take the HTML, plain-text fields
- * get the Markdown source.
+ * get the readable text of exactly that rendered fragment.
  */
 
 import { t } from "../i18n";
+
+/**
+ * The alternate flavour must never expose YAML, hidden note comments, or
+ * the source of a different tab. A template keeps the fragment inert: no
+ * network requests, focus changes or layout of another copy of a large note.
+ */
+export function renderedPlainText(html: string): string {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const root = template.content;
+    root.querySelectorAll("script, style, noscript, template, button, [hidden], [data-copy-exclude], .material-symbols-outlined").forEach((node) => node.remove());
+    // KaTeX carries the same formula as MathML, a TeX annotation, and spans.
+    root.querySelectorAll(".katex").forEach((node) => {
+        const formula = node.querySelector('annotation[encoding="application/x-tex"]') ?? node.querySelector(".katex-html");
+        if (formula) node.replaceWith(formula.textContent ?? "");
+    });
+    root.querySelectorAll('[aria-hidden="true"]').forEach((node) => node.remove());
+    root.querySelectorAll("img").forEach((node) => node.replaceWith(node.alt));
+    root.querySelectorAll('input[type="checkbox"]').forEach((node) => node.replaceWith(node.hasAttribute("checked") ? "[x] " : "[ ] "));
+    root.querySelectorAll("br").forEach((node) => node.replaceWith("\n"));
+    root.querySelectorAll("td, th").forEach((node) => { if (node.nextElementSibling) node.after("\t"); });
+    root.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, dt, dd, tr, pre, blockquote, hr, div, section, summary").forEach((node) => {
+        node.before("\n");
+        node.after("\n");
+    });
+    // Do not collapse indentation or blank lines in fenced code.
+    const chunks: string[] = [];
+    let outside = "";
+    const flush = () => {
+        if (outside) {
+            const lines = outside.split("\n");
+            chunks.push(lines.map((line, i) => {
+                if (i > 0) line = line.trimStart();
+                return i < lines.length - 1 ? line.trimEnd() : line;
+            }).join("\n").replace(/\n+/g, "\n"));
+        }
+        outside = "";
+    };
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+        const text = walker.currentNode.textContent ?? "";
+        if (walker.currentNode.parentElement?.closest("pre")) {
+            flush();
+            chunks.push(text);
+        } else outside += text;
+    }
+    flush();
+    return chunks.join("").replace(/^\n+|\n+$/g, "");
+}
 
 export async function writeRichClipboard(html: string, text: string): Promise<void> {
     if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
@@ -23,15 +72,23 @@ export async function writeRichClipboard(html: string, text: string): Promise<vo
             // Some webviews refuse rich writes: fall through to the copy event.
         }
     }
+    let written = false;
     const onCopy = (event: ClipboardEvent) => {
-        event.clipboardData?.setData("text/html", html);
-        event.clipboardData?.setData("text/plain", text);
+        // The focused editor may also own a copy handler. Do not let it
+        // substitute its selection for the requested document. COPY-03.
         event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.clipboardData) return;
+        try {
+            event.clipboardData.setData("text/html", html);
+            event.clipboardData.setData("text/plain", text);
+            written = true;
+        } catch { /* checked by the caller below */ }
     };
-    document.addEventListener("copy", onCopy);
+    document.addEventListener("copy", onCopy, true);
     try {
-        if (!document.execCommand("copy")) throw new Error(t("exportMenu.copyUnavailable"));
+        if (!document.execCommand?.("copy") || !written) throw new Error(t("exportMenu.copyUnavailable"));
     } finally {
-        document.removeEventListener("copy", onCopy);
+        document.removeEventListener("copy", onCopy, true);
     }
 }

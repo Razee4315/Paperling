@@ -8,42 +8,50 @@
  * is then used for the real search.
  */
 const LIMIT_MS = 1000;
-/** A worker that doesn't even start by then is not coming: search directly. */
+/** Startup is bounded separately so cold devices get time to initialize. */
 const START_LIMIT_MS = 5000;
 
-/** Without a repetition there is nothing that can blow up. */
-const canBeSlow = (source: string) => /[*+{]/.test(source);
+// FIND-15. Short literal alternatives are safe without a worker.
+// Optional quantifiers, groups and backreferences all require a probe.
+const literalAlternatives = (source: string) => source.length <= 256 && /^[\w -]+(?:\|[\w -]+)*$/.test(source);
 
-let running: Worker | null = null;
+let cancelRunning: (() => void) | null = null;
 
 export function isRegexTooSlow(texts: string[], source: string, caseSensitive: boolean): Promise<boolean> {
-    // A newer pattern replaces the one still being tried.
-    running?.terminate();
-    running = null;
-    if (!canBeSlow(source) || typeof Worker === "undefined") return Promise.resolve(false);
+    cancelRunning?.();
+    if (literalAlternatives(source)) return Promise.resolve(false);
+    if (typeof Worker === "undefined") return Promise.resolve(true);
     return new Promise((resolve) => {
         let worker: Worker;
         try {
             worker = new Worker(new URL("./regexProbe.worker.ts", import.meta.url), { type: "module" });
         } catch {
-            resolve(false);
+            resolve(true);
             return;
         }
-        running = worker;
+        let finished = false;
         const finish = (slow: boolean) => {
+            if (finished) return;
+            finished = true;
             window.clearTimeout(timer);
             worker.terminate();
-            if (running === worker) running = null;
+            cancelRunning = null;
             resolve(slow);
         };
-        let timer = window.setTimeout(() => finish(false), START_LIMIT_MS);
+        cancelRunning = () => finish(true);
+        let timer = window.setTimeout(cancelRunning, START_LIMIT_MS);
         worker.onmessage = ({ data }) => {
-            if (data !== "ready") return finish(false);
+            if (finished) return;
+            if (data !== "ready") return finish(data !== "done");
             window.clearTimeout(timer);
             timer = window.setTimeout(() => finish(true), LIMIT_MS);
         };
-        // No worker on this system: search directly, as before.
-        worker.onerror = () => finish(false);
-        worker.postMessage({ texts, source, flags: caseSensitive ? "gm" : "gim" });
+        worker.onerror = () => finish(true);
+        worker.onmessageerror = () => finish(true);
+        try {
+            worker.postMessage({ texts, source, flags: caseSensitive ? "gm" : "gim" });
+        } catch {
+            finish(true);
+        }
     });
 }

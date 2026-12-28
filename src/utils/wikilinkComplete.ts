@@ -3,20 +3,32 @@
  * matching and ranking can be unit-tested without a CodeMirror instance.
  */
 
+import { isDocumentPath } from "./documentPaths";
+import { isEscaped } from "./editorLinks";
+
 /**
  * Detect an open `[[` immediately before the cursor on the current line.
  * Returns the offset (within `textBefore`) where the link target starts and the
  * text typed so far, or null when the cursor isn't inside a wikilink target.
  *
- * Returns null once a `|` is typed (that's the alias, not a file to complete)
- * and never matches across a `]` or newline.
+ * Stops at an alias or heading, a closing bracket or a line break.
  */
 export function matchWikilinkPrefix(textBefore: string): { from: number; query: string } | null {
-  const m = /\[\[([^\]\n]*)$/.exec(textBefore);
-  if (!m) return null;
-  const query = m[1];
-  if (query.includes("|")) return null; // completing the alias, not the target
-  return { from: m.index + 2, query };
+  const opening = textBefore.lastIndexOf("[[");
+  if (opening < 0 || textBefore[opening - 1] === "!" || isEscaped(textBefore, opening)) return null;
+  const query = textBefore.slice(opening + 2);
+  if (/[\[\]\r\n|#]/.test(query)) return null;
+  return { from: opening + 2, query };
+}
+
+/** Respect closing brackets already supplied by the editor or by the user. */
+export function completeWikilink(name: string, after: string): { insert: string; caret: number } {
+  // The source uses "#" to start a heading. Preserve literal percent
+  // escapes too, so e.g. "C#" and "C%23" stay distinct. WIKI-04.
+  name = name.replace(/%(?=2[35])|#/g, (ch) => ch === "#" ? "%23" : "%25");
+  if (after.startsWith("|") || after.startsWith("#")) return { insert: name, caret: name.length };
+  const missing = after.startsWith("]]") ? "" : after.startsWith("]") ? "]" : "]]";
+  return { insert: name + missing, caret: name.length + 2 };
 }
 
 /**
@@ -39,7 +51,28 @@ export function rankFileNames(names: string[], query: string, limit = 50): strin
   return scored.slice(0, limit).map((s) => s.name);
 }
 
-/** Strip a trailing .md / .markdown extension for display as a wikilink target. */
+/** Only shorten names the relative lookup can recover directly. */
 export function toWikiName(fileName: string): string {
-  return fileName.replace(/\.(md|markdown)$/i, "");
+  const bare = fileName.replace(/\.(md|markdown)$/, "");
+  return !bare || bare.trim() !== bare || bare === "." || bare === ".." ||
+    isDocumentPath(bare) ? fileName : bare;
+}
+
+/** WIKI-04. Compute ambiguity before excluding the active note. If the
+ * active file is Foo.md and we offer Foo.markdown as [[Foo]], the link
+ * takes the user straight back to the current note. Keep both extensions. */
+export function wikiCompletionEntries(
+  entries: readonly { name: string; path: string; is_dir?: boolean }[],
+): { name: string; path: string }[] {
+  const notes = entries.filter(({ is_dir, name }) => !is_dir && isDocumentPath(name)
+    && name === name.trim() && !/[\[\]|\\/:\u0000-\u001f]/.test(name));
+  const counts = new Map<string, number>();
+  for (const { name } of notes) {
+    const key = name.replace(/\.(md|markdown)$/i, "").toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return notes.map(({ name, path }) => {
+    const short = toWikiName(name);
+    return { name: counts.get(short.toLowerCase()) === 1 ? short : name, path };
+  });
 }

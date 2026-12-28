@@ -72,3 +72,9 @@ describe("rewriteWikilinksOutsideCode (NAV-08)", () => {
         );
     });
 });
+
+it("keeps an encoded filename hash separate from an encoded heading hash", () => {
+    expect(rewriteWikilinksOutsideCode("[[C%23.md#C%23 basics]]")).toBe(
+        "[C# › C# basics](wikilink:C%2523.md%23C%2523%20basics)",
+    );
+});

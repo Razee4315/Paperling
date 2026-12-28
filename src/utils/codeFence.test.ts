@@ -19,3 +19,8 @@ it("keeps a sample inside a longer fence, and the note after it", () => {
 it("reads the alias Obsidian writes in tables", () => {
     expect(rewriteWikilinksOutsideCode("| [[Note\\|alias]] |")).toBe("| [alias](wikilink:Note) |");
 });
+
+it("recognises CRLF fences without stripping literal hidden-note syntax", () => {
+    const note = "~~~md\r\n%% keep %%\r\n~~~\r\nafter %%hidden%%";
+    expect(stripNoteComments(note)).toBe("~~~md\r\n%% keep %%\r\n~~~\r\nafter ");
+});

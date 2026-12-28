@@ -80,3 +80,55 @@ it("keeps the comments and blank lines after the changed value (FM-06)", () => {
     expect(updateFrontmatterKey(note, "title", "New")).toBe(note.replace("Old", "New"));
     expect(updateFrontmatterKey(note, "tags", ["c"])).toBe("---\ntitle: Old\n# about status\n\nstatus: draft\ntags: [c]\n# end\n---\nBody");
 });
+
+describe("conservative property updates (FM-07)", () => {
+    it.each([
+        "|+\n  keep\n  blank", ">2- # wrapped\n  keep", "first\n  continuation",
+        "title # inline comment", "{ name: Jane }", "[a, [b, c]]", "[a, true]",
+        "\n  - item\n  # annotation\n  - other", "\n  - name: Jane", "\n  - [nested]",
+        "01", "9007199254740993", "null", "first\nfield: second", "&key anchored", "*alias",
+    ])("retains unsupported YAML verbatim: %s", (value) => {
+        const source = "---\nfield: " + value + "\nother: ok\n---\nBody";
+        expect(parseFrontmatter(source).complexKeys).toContain("field");
+        expect(updateFrontmatterKey(source, "field", "oops")).toBe(source);
+        expect(updateFrontmatterKey(source, "other", "updated")).toBe(source.replace("other: ok", "other: updated"));
+    });
+
+    it("leaves adjacent comments, mixed endings, keys beginning with a dash and the closer intact", () => {
+        const note = "---\r\nname: old\n  # keep\r\n-name: mine\r\nvalues:\n- item\n...\r\nBody";
+        expect(updateFrontmatterKey(note, "name", "new")).toBe(note.replace("old", "new"));
+        expect(updateFrontmatterKey(note, "values", ["a", "b"])).toBe(note.replace("values:\n- item", "values: [a, b]"));
+    });
+
+    it("round-trips strings that could otherwise change YAML type and empty list entries", () => {
+        const values = ["", "null", "true", "123", "[one]", " a ", "- text", "#tag", "2026-11-03", 'a,"b"', "it's fine"];
+        const note = "---\ntext: x\ntags: []\n---\n";
+        for (const value of values) {
+            expect(parseFrontmatter(updateFrontmatterKey(note, "text", value)).data.text).toBe(value);
+        }
+        expect(parseFrontmatter(updateFrontmatterKey(note, "tags", values)).data.tags).toEqual(values);
+    });
+
+    it("retains separate names with apostrophes and commas in quoted tags when appending (FM-08)", () => {
+        const src = "---\ntags: [O'Brien, D'Angelo, 'O''Neil, Jo', 12\" high, \"A, B\"]\n---\nBody";
+        const expected = ["O'Brien", "D'Angelo", "O'Neil, Jo", '12" high', "A, B"];
+        const parsed = parseFrontmatter(src);
+        expect(parsed.complexKeys).toEqual([]);
+        expect(parsed.data.tags).toEqual(expected);
+        const updated = updateFrontmatterKey(src, "tags", [...expected, "added"]);
+        expect(parseFrontmatter(updated).data.tags).toEqual([...expected, "added"]);
+    });
+
+    it("escapes backspace and other control characters after editing a list (FM-08)", () => {
+        const src = '---\ntags: ["A\\bB", "C\\u0085D"]\n---\nBody';
+        const tags = parseFrontmatter(src).data.tags as string[];
+        expect(tags).toEqual(["A\bB", "C\u0085D"]);
+        const updated = updateFrontmatterKey(src, "tags", [...tags, "added"]);
+        expect(updated).toBe(src.replace("]", ", added]"));
+        expect(parseFrontmatter(updated).data.tags).toEqual([...tags, "added"]);
+    });
+
+    it("treats __proto__ as an ordinary property", () => {
+        expect(parseFrontmatter("---\n__proto__: ok\n---").data.__proto__).toBe("ok");
+    });
+});

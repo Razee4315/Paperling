@@ -4,16 +4,18 @@
  */
 
 import type { EditorResult, EditorState } from "./editorActions";
+import { HTTP_URL_RE as PASTE_URL_RE, markdownLink } from "./editorLinks";
+import { insertTableBlock } from "./tableModel";
 
-const URL_RE = /^https?:\/\/\S+$/;
+export { PASTE_URL_RE };
 
 /** If user pastes a URL on a non-empty selection, wrap it as `[selection](url)`. */
 export function pasteUrlOnSelection(state: EditorState, pasted: string): EditorResult | null {
     if (state.selStart === state.selEnd) return null;
     const trimmed = pasted.trim();
-    if (!URL_RE.test(trimmed)) return null;
+    if (!PASTE_URL_RE.test(trimmed)) return null;
     const selected = state.text.slice(state.selStart, state.selEnd);
-    const inserted = `[${selected}](${trimmed})`;
+    const inserted = markdownLink(selected, trimmed);
     return {
         text: state.text.slice(0, state.selStart) + inserted + state.text.slice(state.selEnd),
         selStart: state.selStart + inserted.length,
@@ -25,7 +27,7 @@ export function pasteUrlOnSelection(state: EditorState, pasted: string): EditorR
 export function pasteUrlAutolink(state: EditorState, pasted: string): EditorResult | null {
     if (state.selStart !== state.selEnd) return null;
     const trimmed = pasted.trim();
-    if (!URL_RE.test(trimmed)) return null;
+    if (!PASTE_URL_RE.test(trimmed)) return null;
     const inserted = `<${trimmed}>`;
     return {
         text: state.text.slice(0, state.selStart) + inserted + state.text.slice(state.selEnd),
@@ -34,51 +36,45 @@ export function pasteUrlAutolink(state: EditorState, pasted: string): EditorResu
     };
 }
 
+// Spreadsheet quoting lets tabs and newlines appear inside one cell.
+// Even rows that look rectangular can therefore be a single multiline
+// field. Decline those grids rather than silently moving their contents.
+function quotedAcrossBoundary(cell: string): boolean {
+    if (!cell.trimStart().startsWith('"')) return false;
+    let quoted = false;
+    for (const char of cell) if (char === '"') quoted = !quoted;
+    return quoted;
+}
+
 /** TSV (or 2+ tab-separated rows) → GFM markdown table. */
 export function pasteTsvAsTable(state: EditorState, pasted: string): EditorResult | null {
-    if (!pasted.includes("\t")) return null;
-    const rows = pasted.replace(/\r\n/g, "\n").split("\n").filter((r) => r.length > 0);
-    if (rows.length < 2) return null;
+    // Preserve meaningful empty lines and decline very large grids before
+    // splitting them into cells. A spread into Math.max could throw on paste.
+    if (!pasted.includes("\t") || pasted.length > 2 * 1024 * 1024) return null;
+    const rows = pasted.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n");
+    if (rows.length < 2 || rows.length > 100_000 || rows.some((r) => !r)) return null;
+    const cols = rows[0].split("\t").length;
+    if (rows.length * cols > 500_000) return null;
     const cells = rows.map((r) => r.split("\t"));
-    const cols = Math.max(...cells.map((r) => r.length));
     if (cols < 2) return null;
     // Leading-tab code indentation puts an empty cell in column 0 of every line.
     if (cells.every((r) => r[0] === "")) return null;
     // A spreadsheet puts the same number of tabs in every row. Code doesn't: a
     // function with an indented body came out as a broken table. PASTE-06.
-    if (cells.some((r) => r.length !== cols)) return null;
+    if (cells.some((r) => r.length !== cols || r.some(quotedAcrossBoundary))) return null;
 
-    // Pad short rows so every row has the same number of columns
-    const padded = cells.map((r) => {
-        const out = [...r];
-        while (out.length < cols) out.push("");
-        return out;
-    });
-
-    // First row is headers; if there's only one row, synthesize headers
-    const headers = padded[0];
-    const body = padded.slice(1);
+    const headers = cells[0];
+    const body = cells.slice(1);
     const sep = headers.map(() => "---");
     const lines = [
         `| ${headers.map(escapeCell).join(" | ")} |`,
         `| ${sep.join(" | ")} |`,
         ...body.map((r) => `| ${r.map(escapeCell).join(" | ")} |`),
     ];
-    const table = lines.join("\n");
-
-    // If we're in the middle of a line, ensure the table starts on a fresh line
-    const before = state.text.slice(0, state.selStart);
-    const needsLeadingNl = before.length > 0 && !before.endsWith("\n") ? "\n" : "";
-    const inserted = needsLeadingNl + table + "\n";
-
-    return {
-        text: state.text.slice(0, state.selStart) + inserted + state.text.slice(state.selEnd),
-        selStart: state.selStart + inserted.length,
-        selEnd: state.selStart + inserted.length,
-    };
+    return insertTableBlock(state, lines.join("\n"));
 }
 
-const escapeCell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+const escapeCell = (s: string) => s.replace(/[\\|]/g, "\\$&");
 
 /**
  * HTML → markdown via turndown. Loaded lazily so the bundle stays small for
@@ -95,13 +91,17 @@ const loadTurndown = () => {
             bulletListMarker: "-",
             emDelimiter: "*",
         });
-        // GFM strikethrough + tables — turndown core doesn't ship them, but the
-        // tiny rules below cover the common cases.
+        // Spreadsheet tables use the TSV path above. Turndown needs an
+        // explicit rule for GFM strikethrough.
         ts.addRule("strikethrough", {
             filter: ["del", "s"] as Array<keyof HTMLElementTagNameMap>,
             replacement: (content: string) => `~~${content}~~`,
         });
         return { turndownService: ts };
+    }).catch((err) => {
+        // A transient chunk-load failure must not disable rich paste until restart.
+        turndownPromise = null;
+        throw err;
     });
     return turndownPromise;
 };

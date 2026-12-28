@@ -15,7 +15,7 @@
 // It is deliberately pure (no CodeMirror, no DOM) so the ordering and offset
 // arithmetic — the part that is easy to get subtly wrong — is unit-testable.
 
-import { findAllMatches } from "./findReplace";
+import { eachMatch, MAX_FIND_MATCHES } from "./findReplace";
 
 /** A run of original-document text rendered as removed lines by one chunk. */
 export interface DeletedRegion {
@@ -62,16 +62,6 @@ export interface FindOpts {
     regex: boolean;
 }
 
-/** Matches inside one string, as offsets shifted by `base`. */
-function matchesIn(text: string, base: number, query: string, opts: FindOpts): Array<{ from: number; to: number }> {
-    return findAllMatches(text, query, opts.caseSensitive, opts.regex)
-        .filter((m) => m.to > m.from)
-        .map((m) => ({
-            from: base + m.from,
-            to: base + m.to,
-        }));
-}
-
 /**
  * Every match visible in the review view, in top-to-bottom screen order.
  *
@@ -88,41 +78,47 @@ export function collectUnifiedMatches(
     originalText: string,
     regions: readonly DeletedRegion[],
     query: string,
-    opts: FindOpts
+    opts: FindOpts,
+    limit = MAX_FIND_MATCHES,
 ): UnifiedMatch[] {
-    if (!query) return [];
+    if (!query || limit <= 0) return [];
 
-    const out: UnifiedMatch[] = matchesIn(docText, 0, query, opts).map((r, i) => ({
-        side: "doc" as const,
-        from: r.from,
-        to: r.to,
-        anchor: r.from,
-        ordinalInRegion: i,
-    }));
-
-    for (const region of regions) {
-        // Guard against a malformed range rather than handing slice() nonsense.
-        if (!(region.toA > region.fromA)) continue;
+    // FIND-14. Count non-empty hits before applying the cap. A pattern
+    // such as \d* can otherwise spend its entire budget on empty matches.
+    // Interleave the two sides as we go so even thousands of removed
+    // chunks share a single cap. At a tie the deleted widget paints first.
+    const out: UnifiedMatch[] = [];
+    const doc = eachMatch(docText, query, opts.caseSensitive, opts.regex);
+    let next = doc.next();
+    let docIndex = 0;
+    const collectDocBefore = (anchor: number) => {
+        while (!next.done && next.value.from < anchor && out.length < limit) {
+            const { from, to } = next.value;
+            if (to > from) out.push({ side: "doc", from, to, anchor: from, ordinalInRegion: docIndex++ });
+            if (out.length >= limit) return;
+            next = doc.next();
+        }
+    };
+    for (const region of [...regions].sort((a, b) => a.anchor - b.anchor || a.fromA - b.fromA)) {
+        if (region.fromA < 0 || !(region.toA > region.fromA)) continue;
+        collectDocBefore(region.anchor);
+        if (out.length >= limit) return out;
         const text = originalText.slice(region.fromA, region.toA);
-        matchesIn(text, region.fromA, query, opts).forEach((r, i) => {
+        let index = 0;
+        for (const match of eachMatch(text, query, opts.caseSensitive, opts.regex)) {
+            if (match.to === match.from) continue;
             out.push({
                 side: "deleted",
-                from: r.from,
-                to: r.to,
+                from: region.fromA + match.from,
+                to: region.fromA + match.to,
                 anchor: region.anchor,
-                ordinalInRegion: i,
+                ordinalInRegion: index++,
             });
-        });
+            if (out.length >= limit) return out;
+        }
     }
-
-    // Screen order: by anchor, and at the same anchor the removed lines come
-    // first because the widget is a block widget mounted at `fromB`, i.e. it
-    // paints above the new text that starts there.
-    return out.sort((a, b) => {
-        if (a.anchor !== b.anchor) return a.anchor - b.anchor;
-        if (a.side !== b.side) return a.side === "deleted" ? -1 : 1;
-        return a.from - b.from;
-    });
+    collectDocBefore(Infinity);
+    return out;
 }
 
 /**

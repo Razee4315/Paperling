@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { attachFocusTrap } from "../utils/focusTrap";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { attachFocusTrap, dismissOnEscape } from "../utils/focusTrap";
 import { IS_TOUCH } from "../utils/platform";
 import { useI18n } from "../i18n";
 import { localizeCommand } from "../utils/paletteLabels";
@@ -15,6 +16,8 @@ export interface PaletteCommand {
     icon?: string;
     /** Extra search keywords (not visible). */
     keywords?: string;
+    /** Non-actionable guidance (e.g. a partial or malformed line number). */
+    disabled?: boolean;
     run: () => void;
 }
 
@@ -48,8 +51,13 @@ function scoreItemPrepared(prepared: PreparedQuery, fields: string[]): number {
     // A phrase typed word for word beats a match on the same words in another
     // order: "Sort lines Z to A" ranked "Sort lines A to Z" first, so Enter
     // sorted the wrong way. EDIT-04.
-    if (phrase !== null && fields[0]?.toLowerCase().includes(phrase)) return 0;
-    let total = 0;
+    if (phrase !== null) {
+        if (fields[0]?.toLowerCase().includes(phrase)) return 0;
+        // PAL-06. A translated command keeps its English name among the
+        // keywords. Keep the order of "Z to A" meaningful there, too.
+        if (fields.some((field) => field.toLowerCase().includes(phrase))) return 1;
+    }
+    let total = phrase === null ? 0 : 2;
     for (let ti = 0; ti < terms.length; ti++) {
         const term = terms[ti];
         let best = -1;
@@ -161,27 +169,31 @@ const PaletteRow = memo(function PaletteRow({
     idx: number;
     active: boolean;
     queryTerms: readonly string[];
-    onHover: (idx: number) => void;
+    onHover: (id: string) => void;
     onSelect: (cmd: PaletteCommand) => void;
 }) {
     return (
-        <li>
+        <li role="none">
             <button
+                type="button"
+                disabled={cmd.disabled}
+                aria-disabled={cmd.disabled}
+                title={cmd.hint ? `${cmd.label} — ${cmd.hint}` : cmd.label}
                 id={`palette-option-${idx}`}
                 tabIndex={-1}
                 role="option"
-                aria-selected={active}
+                aria-selected={active && !cmd.disabled}
                 data-idx={idx}
-                onMouseEnter={() => onHover(idx)}
+                onMouseEnter={() => onHover(cmd.id)}
                 onClick={() => onSelect(cmd)}
-                className={`w-full flex items-center gap-3 px-4 py-2 text-left transition-colors ${active ? "bg-[var(--bg-hover)]" : ""}`}
+                className={`w-full min-h-10 flex disabled:cursor-default items-center gap-3 px-4 py-2 text-left transition-colors ${active && !cmd.disabled ? "bg-[var(--bg-hover)]" : ""}`}
             >
                 <span className={`material-symbols-outlined text-[18px] shrink-0 ${active ? "text-[var(--accent-ink)]" : "text-[var(--text-secondary)]"}`} aria-hidden="true">
                     {cmd.icon ?? "chevron_right"}
                 </span>
                 <span className="flex-1 min-w-0 text-sm text-[var(--text-primary)] truncate">{highlightLabelTerms(cmd.label, queryTerms)}</span>
                 {cmd.hint && !(IS_TOUCH && isShortcutHint(cmd.hint)) && (
-                    <span className="text-[11px] text-[var(--text-muted)] tabular-nums truncate ml-2 shrink-0">
+                    <span className="text-[11px] text-[var(--text-muted)] tabular-nums truncate max-w-[42%] ml-2 shrink-0">
                         {cmd.hint}
                     </span>
                 )}
@@ -205,15 +217,17 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
         [isOpen, rawItems, t, locale],
     );
     const [query, setQuery] = useState("");
-    const [activeIdx, setActiveIdx] = useState(0);
+    const [activeId, setActiveId] = useState<string | null>(null);
     const dialogRef = useRef<HTMLDivElement>(null);
     const listRef = useRef<HTMLUListElement>(null);
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
 
     // Reset state on open
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (isOpen) {
             setQuery(initialQuery ?? "");
-            setActiveIdx(0);
+            setActiveId(null);
         }
     }, [isOpen, initialQuery]);
 
@@ -226,32 +240,30 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
         const input = dialogRef.current?.querySelector<HTMLInputElement>("input");
         input?.focus();
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                e.preventDefault();
-                onClose();
-            }
+            if (dismissOnEscape(e, dialogRef.current)) onCloseRef.current();
         };
         document.addEventListener("keydown", onKey);
         return () => {
             detach();
             document.removeEventListener("keydown", onKey);
         };
-    }, [isOpen, onClose]);
+    }, [isOpen]);
 
     // Pre-split and lowercase query terms once per search (shared by scoring + label highlight).
     const preparedQuery = useMemo(() => (query.startsWith(":") ? { terms: [], phrase: null } : prepareQuery(query)), [query]);
 
     // Filtered + sorted result
-    const ranked = useMemo(() => {
+    const ranked = useMemo<PaletteCommand[]>(() => {
         if (!isOpen) return [];
         // ":42" — go to line (VS Code / Sublime convention). NAV-10.
         if (query.startsWith(":")) {
-            const n = parseInt(query.slice(1).trim(), 10);
-            const max = lineCount ?? Infinity;
-            const valid = Number.isFinite(n) && n >= 1;
-            const line = valid ? Math.min(n, max) : 0;
+            const digits = query.slice(1).trim();
+            const n = Number(digits);
+            const valid = /^\d+$/.test(digits) && Number.isSafeInteger(n) && n >= 1;
+            const line = valid ? Math.min(n, Math.max(1, lineCount ?? Infinity)) : 0;
             return [{
                 id: "goto.line",
+                disabled: !valid,
                 label: valid
                     ? t("palette.gotoLine", { line })
                     : (lineCount ? t("palette.typeLineRange", { max: lineCount }) : t("palette.typeLine")),
@@ -271,7 +283,7 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
         }
         scored.sort((a, b) => a.score - b.score);
         return scored.map((r) => r.item);
-    }, [items, query, preparedQuery, isOpen, lineCount, t]);
+    }, [items, query, preparedQuery, isOpen, lineCount, t, locale]);
 
     const visibleRanked = useMemo(
         () => (ranked.length > MAX_RENDERED_RESULTS ? ranked.slice(0, MAX_RENDERED_RESULTS) : ranked),
@@ -295,26 +307,22 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
     }, [visibleRanked]);
 
     const handleSelectCmd = useCallback((cmd: PaletteCommand) => {
-        onClose();
+        if (cmd.disabled) return;
+        // PAL-08. Release the focus trap first. Otherwise its cleanup
+        // restores the old trigger over a command that synchronously
+        // focuses the document, Find, or a newly opened control.
+        flushSync(onCloseRef.current);
         cmd.run();
-    }, [onClose]);
+    }, []);
 
     // Visual render order matches `grouped`, not global score-sorted `ranked`,
     // so keyboard navigation & Enter stay aligned with the highlighted row.
     const flatItems = useMemo(() => grouped.flatMap((g) => g.items), [grouped]);
 
-    // Keep activeIdx valid when results change. Functional update so React
-    // bails out via Object.is when no clamp is needed — otherwise this effect
-    // would queue a setState on every render where activeIdx is already in
-    // range, triggering the same setState-in-effect pattern that caused the
-    // earlier "Maximum update depth" crash.
-    useEffect(() => {
-        setActiveIdx((prev) => (prev >= flatItems.length ? 0 : prev));
-    }, [flatItems.length]);
-
-    // A new query, a new best match: Enter used to run whichever row the old
-    // position happened to point at. PAL-05.
-    useEffect(() => { setActiveIdx(0); }, [query]);
+    // PAL-07. Folder and heading results can arrive after a keyboard
+    // or pointer choice. Follow that command through a reorder. If it
+    // vanishes or leaves the visible set, Enter must not run its neighbor.
+    const activeIdx = activeId === null ? 0 : flatItems.findIndex((item) => item.id === activeId);
 
     // Auto-scroll active row into view
     useEffect(() => {
@@ -322,23 +330,21 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
         if (!list) return;
         const active = list.querySelector<HTMLElement>(`[data-idx="${activeIdx}"]`);
         active?.scrollIntoView?.({ block: "nearest" });
-    }, [activeIdx]);
+    }, [activeIdx, query, isOpen]);
 
     const onKeyDown = (e: React.KeyboardEvent) => {
-        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-        if (e.key === "ArrowDown") {
+        if (!(e.target instanceof HTMLInputElement) || e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
-            setActiveIdx((i) => (flatItems.length === 0 ? 0 : (i + 1) % flatItems.length));
-        } else if (e.key === "ArrowUp") {
-            e.preventDefault();
-            setActiveIdx((i) => (flatItems.length === 0 ? 0 : (i - 1 + flatItems.length) % flatItems.length));
+            if (flatItems.length === 0) return;
+            const index = e.key === "ArrowDown"
+                ? (activeIdx + 1) % flatItems.length
+                : (Math.max(activeIdx, 0) - 1 + flatItems.length) % flatItems.length;
+            setActiveId(flatItems[index].id);
         } else if (e.key === "Enter") {
             e.preventDefault();
             const cmd = flatItems[activeIdx];
-            if (cmd) {
-                onClose();
-                cmd.run();
-            }
+            if (cmd && !e.repeat) handleSelectCmd(cmd);
         }
     };
 
@@ -356,7 +362,7 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
                 // NAV-14: capped to the window, and the list is what gives way.
                 // At the 400px minimum height the end of the list and the
                 // footer were below the window edge.
-                className="relative z-10 w-[640px] max-w-[92vw] max-h-[calc(100dvh-min(12vh,5rem)-1rem)] flex flex-col bg-[var(--bg-secondary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl overflow-hidden animate-fade-in"
+                className="relative z-10 w-[640px] max-w-[92vw] max-h-[calc(100dvh-min(12vh,5rem)-1rem-var(--keyboard-inset,0px))] flex flex-col bg-[var(--bg-secondary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl overflow-hidden animate-fade-in"
                 onKeyDown={onKeyDown}
             >
                 <div className="flex items-center gap-3 px-4 py-3 border-b border-[var(--border)]">
@@ -365,28 +371,35 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
                         type="text"
                         role="combobox"
                         aria-expanded={isOpen}
+                        aria-autocomplete="list"
+                        aria-invalid={query.startsWith(":") && query.slice(1).trim().length > 0 && !!flatItems[0]?.disabled}
                         aria-controls="command-palette-listbox"
                         aria-activedescendant={activeOptionId}
                         value={query}
-                        onChange={(e) => setQuery(e.target.value)}
+                        onChange={(e) => {
+                            setQuery(e.target.value);
+                            setActiveId(null); // A new query selects its own best match. PAL-05.
+                        }}
                         placeholder={t("palette.placeholder")}
                         aria-label={t("palette.ariaLabel")}
-                        className="flex-1 bg-transparent text-[var(--text-primary)] outline-none text-sm placeholder:text-[var(--text-muted)]"
+                        className="flex-1 min-w-0 bg-transparent text-[var(--text-primary)] outline-none text-sm placeholder:text-[var(--text-muted)]"
                     />
-                    {!IS_TOUCH && (
-                        <kbd className="px-1.5 py-0.5 text-[11px] font-mono rounded border border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-muted)]">Esc</kbd>
-                    )}
+                    <button type="button" title={t("common.close")} aria-label={t("common.close")} onClick={onClose}
+                        className="min-w-9 min-h-9 flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] rounded">
+                        {IS_TOUCH ? <span aria-hidden="true" className="material-symbols-outlined">close</span> :
+                            <kbd className="px-1.5 py-0.5 text-[11px] font-mono rounded border border-[var(--border)] bg-[var(--bg-input)]">Esc</kbd>}
+                    </button>
                 </div>
 
-                <ul id="command-palette-listbox" ref={listRef} className="flex-1 min-h-0 max-h-[420px] overflow-y-auto py-1" role="listbox">
+                <ul id="command-palette-listbox" ref={listRef} className="flex-1 min-h-0 max-h-[420px] overflow-y-auto py-1" role="listbox" aria-label={t("palette.ariaLabel")}>
                     {flatItems.length === 0 ? (
-                        <li className="px-4 py-6 text-center text-sm text-[var(--text-secondary)]">{t("findBar.noResults")}</li>
+                        <li role="option" aria-disabled="true" aria-selected="false" className="px-4 py-6 text-center text-sm text-[var(--text-secondary)]">{t("findBar.noResults")}</li>
                     ) : grouped.map((g) => (
-                        <li key={g.section}>
-                            <div className="px-4 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        <li key={g.section} role="group" aria-label={g.section}>
+                            <div aria-hidden="true" className="px-4 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                                 {g.section}
                             </div>
-                            <ul>
+                            <ul role="none">
                                 {g.items.map((cmd) => {
                                     runningIdx++;
                                     const idx = runningIdx;
@@ -397,7 +410,7 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
                                             idx={idx}
                                             active={idx === activeIdx}
                                             queryTerms={preparedQuery.terms}
-                                            onHover={setActiveIdx}
+                                            onHover={setActiveId}
                                             onSelect={handleSelectCmd}
                                         />
                                     );
@@ -416,7 +429,7 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
                             <span><kbd className="px-1 font-mono rounded border border-[var(--border)] bg-[var(--bg-input)]">↵</kbd> {t("palette.run")}</span>
                         </span>
                     )}
-                    <span className="ml-auto">
+                    <span role="status" className="ml-auto">
                         {ranked.length > MAX_RENDERED_RESULTS
                             ? t("palette.resultsCapped", { shown: MAX_RENDERED_RESULTS, total: ranked.length })
                             : t("palette.results", { count: ranked.length })}

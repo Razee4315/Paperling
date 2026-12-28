@@ -1,11 +1,11 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { IS_TOUCH } from "../utils/platform";
-import { formatShortcut } from "../config/keybindings";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { IS_MOBILE, IS_TOUCH } from "../utils/platform";
+import { useShortcutLabel } from "../hooks/useGlobalShortcuts";
 import { useI18n } from "../i18n";
 
 export interface TabBarItem {
     id: string;
-    /** Bare file name — used for the tooltip and accessible name. */
+    /** Original file name. Use label for everything presented to the user. */
     name: string;
     /** Display label; may be disambiguated with a folder suffix (TABS-09). */
     label: string;
@@ -15,6 +15,10 @@ export interface TabBarItem {
 interface TabBarProps {
     tabs: TabBarItem[];
     activeId: string | null;
+    /** The tab waiting for a Save, Discard or Cancel decision. */
+    closingId?: string;
+    /** Tab owning the open context menu, if any. */
+    menuId?: string;
     onSelect: (id: string) => void;
     onClose: (id: string) => void;
     onNewTab: () => void;
@@ -58,9 +62,22 @@ export function tabIndexAtX(rects: ReadonlyArray<{ left: number; right: number }
     return rects.length - 1;
 }
 
-function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, onContextMenu }: TabBarProps) {
+// A wide tab's centre cannot reach the first slot when its neighbour
+// is half as wide. Instead, slide each neighbour aside when the leading
+// edge of the dragged tab crosses that neighbour's midpoint.
+function dragSlot(rects: ReadonlyArray<{ left: number; right: number }>, from: number, dx: number): number {
+    if (!dx) return from;
+    const x = (dx < 0 ? rects[from].left : rects[from].right) + dx;
+    const slot = tabIndexAtX(rects, x);
+    const mid = (rects[slot].left + rects[slot].right) / 2;
+    if (dx < 0) return Math.min(from, x <= mid ? slot : slot + 1);
+    return Math.max(from, x >= mid ? slot : slot - 1);
+}
+
+function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onClose, onNewTab, onReorder, onContextMenu }: TabBarProps) {
     const { t } = useI18n();
-    const newTabShortcut = formatShortcut("newFile");
+    const touchTabs = IS_MOBILE || IS_TOUCH;
+    const newTabShortcut = useShortcutLabel("newFile");
     const listRef = useRef<HTMLDivElement>(null);
     const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());
     const tabRefCallbacks = useRef<Map<string, (el: HTMLDivElement | null) => void>>(new Map());
@@ -83,10 +100,19 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
     // True for the frame after a drop, so tabs snap into their new DOM order
     // instead of animating out of their old shifted positions.
     const [settling, setSettling] = useState(false);
-    const longPressRef = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(null);
-    // Set when a long-press fires; consumed by the next click. pointerup runs
-    // BEFORE click, so the click can't read the (already cleared) press state.
-    const suppressClickRef = useRef(false);
+    const longPressRef = useRef<{ id: string; timer: number; x: number; y: number; fired: boolean } | null>(null);
+    const focusedTab = useRef<string | null>(null);
+    const returnFocus = useRef<{ id: string; trigger: HTMLElement } | null>(null);
+    // A webview may send click after a hold, or omit it altogether. Suppress
+    // only this release, never the next deliberate tap or an unrelated tab.
+    const suppressClickRef = useRef<string | null>(null);
+    const releaseTimer = useRef<number | undefined>(undefined);
+    const settlingFrame = useRef(0);
+    const suppressRelease = useCallback((id: string) => {
+        suppressClickRef.current = id;
+        window.clearTimeout(releaseTimer.current);
+        releaseTimer.current = window.setTimeout(() => { suppressClickRef.current = null; }, 400);
+    }, []);
     // Desktop reorder drag. Tracked with pointer events, not HTML5
     // drag-and-drop: Tauri's native file-drop handler (dragDropEnabled, which
     // opening a dropped .md depends on) swallows in-page drag events in the
@@ -99,6 +125,7 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
         pointerId: number;
         id: string;
         from: number;
+        order: string[];
         x: number;
         dx: number;
         raf: number;
@@ -108,22 +135,89 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
         rects: { left: number; right: number }[];
     } | null>(null);
 
-    useEffect(() => () => {
+    const cancelDrag = useCallback(() => {
         const drag = mouseDragRef.current;
+        mouseDragRef.current = null;
         if (drag?.raf) window.cancelAnimationFrame(drag.raf);
+        if (drag?.el) drag.el.style.transform = "";
     }, []);
+    useEffect(() => {
+        const cancel = () => {
+            if (longPressRef.current) window.clearTimeout(longPressRef.current.timer);
+            longPressRef.current = null;
+            cancelDrag();
+        };
+        const blur = () => { cancel(); setDragIndex(null); setOverIndex(null); };
+        window.addEventListener("blur", blur);
+        return () => {
+            window.removeEventListener("blur", blur);
+            window.cancelAnimationFrame(settlingFrame.current);
+            window.clearTimeout(releaseTimer.current);
+            cancel();
+        };
+    }, [cancelDrag]);
+
+    useLayoutEffect(() => {
+        // An async open/close or another reorder can redirect a drop even
+        // if the dragged tab itself stayed at the same source index.
+        const drag = mouseDragRef.current;
+        if (drag && (tabs.length !== drag.order.length || drag.order.some((id, index) => tabs[index].id !== id))) {
+            if (drag.started) suppressRelease(drag.id);
+            cancelDrag();
+            setDragIndex(null);
+            setOverIndex(null);
+        }
+        if (longPressRef.current && !tabRefs.current.has(longPressRef.current.id)) {
+            window.clearTimeout(longPressRef.current.timer);
+            longPressRef.current = null;
+        }
+        // TABS-27. Both the context menu and a dirty-close prompt move
+        // focus away from the tab. Their traps can restore a surviving
+        // trigger, but cannot choose its successor after Close removes it.
+        // Carry the same origin across menu → prompt. A Ctrl+W from the
+        // editor or a mobile top-bar action must never focus the strip.
+        const owner = closingId ?? menuId;
+        if (owner) {
+            if (returnFocus.current?.id !== owner) {
+                const trigger = document.activeElement;
+                returnFocus.current = trigger instanceof HTMLElement && tabRefs.current.get(owner)?.contains(trigger)
+                    ? { id: owner, trigger } : null;
+            }
+            return;
+        }
+        const origin = returnFocus.current;
+        returnFocus.current = null;
+        const removed = focusedTab.current && !tabRefs.current.has(focusedTab.current);
+        if (removed) focusedTab.current = null;
+        if ((!origin && !removed) || document.activeElement !== document.body || document.querySelector('[aria-modal="true"]')) return;
+        // Cancel returns to Close (or the tab itself). After confirmation
+        // that control is gone, so focus the newly selected tab instead.
+        if (origin?.trigger.isConnected) origin.trigger.focus();
+        else if (activeId) tabRefs.current.get(activeId)?.querySelector<HTMLElement>('[role="tab"]')?.focus();
+    }, [tabs, activeId, closingId, menuId, cancelDrag, suppressRelease]);
 
     // Keep the active tab scrolled into view when it changes (e.g. Ctrl+Tab to a
     // tab that's currently off-screen in an overflowing bar). TABS-13.
     useEffect(() => {
         if (!activeId) return;
-        tabRefs.current.get(activeId)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+        const list = listRef.current;
+        const reveal = () => {
+            // Docking a side panel also narrows the strip. Keep the whole
+            // selected tab, including its separate Close button, reachable.
+            const focused = list?.contains(document.activeElement) && focusedTab.current;
+            tabRefs.current.get(focused || activeId)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        };
+        reveal();
+        if (!list || typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(reveal);
+        observer.observe(list);
+        return () => observer.disconnect();
     }, [activeId, tabs.length]);
 
     // Vertical wheel scrolls the bar horizontally, like a browser tab strip.
     const onWheel = (e: React.WheelEvent) => {
         const el = listRef.current;
-        if (!el || e.deltaY === 0) return;
+        if (!el || e.ctrlKey || e.metaKey || e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
         el.scrollLeft += e.deltaY;
     };
 
@@ -138,12 +232,18 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
     // desktop. HTML5 drag-and-drop never fires on touch, so this is the phone's
     // route to the reorder actions ("Move left/right" in the menu).
     const onPointerDown = (e: React.PointerEvent, id: string, index: number) => {
+        clearLongPress();
+        suppressClickRef.current = null;
+        window.clearTimeout(releaseTimer.current);
         if (e.pointerType !== "touch") {
             if (e.button !== 0 || !onReorder) return;
+            // Capture on press so a quick move off the tab cannot leave a stale drag.
+            try { e.currentTarget.setPointerCapture(e.pointerId); } catch { return; }
             mouseDragRef.current = {
                 pointerId: e.pointerId,
                 id,
                 from: index,
+                order: tabs.map((tab) => tab.id),
                 x: e.clientX,
                 dx: 0,
                 raf: 0,
@@ -155,21 +255,21 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
             return;
         }
         if (!onContextMenu) return;
-        clearLongPress();
         const startX = e.clientX;
         const startY = e.clientY;
-        const state = { timer: 0, x: startX, y: startY, fired: false };
+        const state = { id, timer: 0, x: startX, y: startY, fired: false };
         state.timer = window.setTimeout(() => {
+            if (longPressRef.current !== state || !tabRefs.current.has(id)) return;
             state.fired = true;
-            suppressClickRef.current = true;
+            suppressRelease(id);
             onContextMenu(id, startX, startY);
-            longPressRef.current = state;
         }, LONG_PRESS_MS);
         longPressRef.current = state;
     };
     const onPointerMove = (e: React.PointerEvent) => {
         const drag = mouseDragRef.current;
         if (drag && drag.pointerId === e.pointerId) {
+            if (tabs[drag.from]?.id !== drag.id) { endMouseDrag(e, false); return; }
             if (!drag.started) {
                 if (Math.abs(e.clientX - drag.x) < DRAG_START_PX) return;
                 drag.started = true;
@@ -178,8 +278,6 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
                     const r = tabRefs.current.get(t.id)?.getBoundingClientRect();
                     return { left: r?.left ?? 0, right: r?.right ?? 0 };
                 });
-                // Keep receiving moves when the pointer leaves the tab.
-                (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
                 setDragIndex(drag.from);
                 setOverIndex(drag.from);
             }
@@ -199,8 +297,7 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
                     }
                 });
             }
-            // Its slot is wherever its centre now sits.
-            const over = tabIndexAtX(rects, (origin.left + origin.right) / 2 + dx);
+            const over = dragSlot(rects, from, dx);
             if (over !== drag.over) {
                 drag.over = over;
                 setOverIndex(over);
@@ -224,25 +321,33 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
         }
         if (drag.el) drag.el.style.transform = "";
         if (!drag.started) return;
-        // The click that follows the release must not also select the tab. If
-        // no click comes (released off the strip), drop the flag after this
-        // task so it can't swallow the next real click.
-        suppressClickRef.current = true;
-        window.setTimeout(() => { suppressClickRef.current = false; }, 0);
-        if (commit && drag.over >= 0 && drag.over !== drag.from) onReorder?.(drag.from, drag.over);
+        if (commit) suppressRelease(drag.id);
+        if (commit && tabs[drag.from]?.id === drag.id && tabs[drag.over] && drag.over !== drag.from) {
+            onReorder?.(drag.from, drag.over);
+        }
         setDragIndex(null);
         setOverIndex(null);
         setSettling(true);
-        window.requestAnimationFrame(() => setSettling(false));
+        window.cancelAnimationFrame(settlingFrame.current);
+        settlingFrame.current = window.requestAnimationFrame(() => setSettling(false));
     };
 
     // Roving-tabindex keyboard navigation across the tablist. TABS-14.
     const onKeyDown = (e: React.KeyboardEvent, index: number) => {
+        if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229 || e.ctrlKey || e.altKey || e.metaKey) return;
+        if (onContextMenu && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
+            e.preventDefault();
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            onContextMenu(tabs[index].id, rect.left, rect.bottom);
+            return;
+        }
+        if (e.shiftKey) return;
         const focusAndSelect = (i: number) => {
             const t = tabs[i];
             if (!t) return;
             onSelect(t.id);
-            tabRefs.current.get(t.id)?.focus();
+            tabRefs.current.get(t.id)?.querySelector<HTMLElement>('[role="tab"]')?.focus();
         };
         if (e.key === "ArrowRight") {
             e.preventDefault();
@@ -261,146 +366,166 @@ function TabBarImpl({ tabs, activeId, onSelect, onClose, onNewTab, onReorder, on
             onSelect(tabs[index].id);
         } else if (e.key === "Delete" || e.key === "Backspace") {
             e.preventDefault();
-            onClose(tabs[index].id);
+            if (!e.repeat) onClose(tabs[index].id);
         }
     };
 
     return (
-        <div
-            ref={listRef}
-            role="tablist"
-            aria-label={t("tabBar.openFiles")}
-            onWheel={onWheel}
-            // Double-click the empty strip for a new tab, as in browsers and
-            // VS Code. TABS-21.
-            onDoubleClick={(e) => { if (e.target === e.currentTarget) onNewTab(); }}
-            className="tab-strip h-9 shrink-0 flex items-stretch overflow-x-auto bg-[var(--bg-titlebar)] border-b border-[var(--border)] no-select"
-        >
-            {tabs.map((tab, index) => {
-                const isActive = tab.id === activeId;
-                const isDragged = dragIndex === index;
-                let offset = 0;
-                if (isDragged) offset = mouseDragRef.current?.dx ?? 0;
-                else if (dragIndex !== null && overIndex !== null) {
-                    const r = mouseDragRef.current?.rects[dragIndex];
-                    offset = tabShiftFor(index, dragIndex, overIndex, r ? r.right - r.left : 0);
-                }
-                return (
-                    <div
-                        key={tab.id}
-                        ref={getTabRef(tab.id)}
-                        role="tab"
-                        aria-selected={isActive}
-                        tabIndex={isActive ? 0 : -1}
-                        title={tab.name}
-                        aria-label={tab.dirty ? t("tabBar.unsavedName", { name: tab.name }) : tab.name}
-                        // Reordering on a phone goes through the long-press
-                        // menu; desktop drags with pointer events (TABS-24).
-                        onKeyDown={(e) => onKeyDown(e, index)}
-                        onPointerDown={(e) => onPointerDown(e, tab.id, index)}
-                        onPointerMove={onPointerMove}
-                        onPointerUp={(e) => { endMouseDrag(e, true); clearLongPress(); }}
-                        onPointerCancel={(e) => { endMouseDrag(e, false); clearLongPress(); }}
-                        onClick={() => {
-                            // Swallow the tap that follows a fired long-press.
-                            if (suppressClickRef.current) {
-                                suppressClickRef.current = false;
-                                return;
-                            }
-                            onSelect(tab.id);
-                            // A mouse click on a tab means "show me this
-                            // note": focus goes to the note, as in VS Code.
-                            // It used to stay on the tab, so typing did
-                            // nothing and Backspace/Delete (the tab strip's
-                            // keyboard close keys) CLOSED the tab. Keyboard
-                            // navigation of the strip keeps focus. FOCUS-01.
-                            window.dispatchEvent(new CustomEvent("paperling:focus-document"));
-                        }}
-                        onMouseDown={(e) => {
-                            // Middle-click closes, like a browser.
-                            if (e.button === 1) { e.preventDefault(); onClose(tab.id); }
-                        }}
-                        onContextMenu={(e) => {
-                            if (!onContextMenu) return;
-                            e.preventDefault();
-                            onContextMenu(tab.id, e.clientX, e.clientY);
-                        }}
-                        className={`group/tab relative flex items-center gap-2 pl-3 pr-2 shrink-0 min-w-[110px] max-w-[200px] ${isDragged ? "cursor-grabbing z-10 shadow-md bg-[var(--bg-primary)]" : "cursor-pointer"} border-r border-[var(--border)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] ${
-                            isActive
+        <div className="flex min-w-0 items-stretch bg-[var(--bg-titlebar)] border-b border-[var(--border)] no-select">
+            <div
+                ref={listRef}
+                role="tablist"
+                aria-label={t("tabBar.openFiles")}
+                onWheel={onWheel}
+                // Double-click the empty strip for a new tab, as in browsers and
+                // VS Code. TABS-21.
+                onDoubleClick={(e) => { if (e.target === e.currentTarget) onNewTab(); }}
+                onFocusCapture={(event) => {
+                    focusedTab.current = (event.target as HTMLElement).closest<HTMLElement>("[data-tab-id]")?.dataset.tabId ?? null;
+                }}
+                onBlurCapture={(event) => {
+                    if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) focusedTab.current = null;
+                }}
+                className={`tab-strip @container/strip min-w-0 flex-1 flex items-stretch overflow-x-auto ${touchTabs ? "h-11" : "h-9"}`}
+            >
+                {tabs.map((tab, index) => {
+                    const isActive = tab.id === activeId;
+                    const isDragged = dragIndex === index;
+                    let offset = 0;
+                    if (isDragged) offset = mouseDragRef.current?.dx ?? 0;
+                    else if (dragIndex !== null && overIndex !== null) {
+                        const r = mouseDragRef.current?.rects[dragIndex];
+                        offset = tabShiftFor(index, dragIndex, overIndex, r ? r.right - r.left : 0);
+                    }
+                    return (
+                        <div
+                            key={tab.id}
+                            ref={getTabRef(tab.id)}
+                            role="presentation"
+                            data-tab-id={tab.id}
+                            className={`group/tab relative flex items-center shrink-0 min-w-[min(110px,100%)] max-w-[min(220px,100%)] border-r border-[var(--border)] ${isDragged ? "cursor-grabbing z-10 shadow-md bg-[var(--bg-primary)]" : ""} ${isActive
                                 ? "bg-[var(--bg-primary)] text-[var(--text-primary)]"
                                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                        }`}
-                        style={{
-                            transform: offset ? `translateX(${offset}px)` : undefined,
-                            // The dragged tab tracks the pointer 1:1; the others
-                            // glide aside. Nothing animates on the drop frame.
-                            transition: isDragged || settling
-                                ? "none"
-                                : dragIndex !== null
-                                    ? "transform 150ms ease"
-                                    : "background-color 150ms, color 150ms",
-                        }}
-                    >
-                        {/* Active-tab top accent */}
-                        {isActive && <span className="absolute left-0 top-0 h-[2px] w-full bg-[var(--accent)]" aria-hidden="true" />}
-                        <span className="material-symbols-outlined text-[14px] shrink-0 opacity-70" aria-hidden="true">description</span>
-                        {/* Leading bullet mirrors the window title's unsaved
-                            marker (• filename), so every dirty tab — active or
-                            background — is identifiable at a glance and stays
-                            indicated while hovered, unlike the trailing dot. */}
-                        {/* Fixed-width slot, always laid out: inserting "• "
-                            into the label made the tab wider on the first
-                            keystroke, shifting every tab to its right (and
-                            back on save). TABS-23. */}
-                        <span className={`-mr-1 w-1.5 shrink-0 text-xs leading-none ${tab.dirty ? "" : "invisible"}`} aria-hidden="true">•</span>
-                        <span className="truncate text-xs">{tab.label}</span>
-                        {/* Trailing control. On hover, and on the active tab, it's
-                            a close (×) button. When the tab has unsaved edits and isn't
-                            hovered, it shows a small "unsaved" dot instead —
-                            same colour as the status bar's unsaved indicator, so
-                            the meaning is consistent across the app. On touch
-                            there is no hover, so a hover-hidden control would be
-                            UNREACHABLE, not just awkward: the dot and the × are
-                            both permanently visible and the × grows to a real
-                            tap target. */}
-                        <button
-                            onMouseDown={(e) => { e.stopPropagation(); }}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => { e.stopPropagation(); onClose(tab.id); }}
-                            tabIndex={-1}
-                            aria-label={t("tabBar.closeNamed", { name: tab.name })}
-                            title={tab.dirty ? t("tabBar.closeDirty") : t("tabBar.close")}
-                            className={`shrink-0 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] ${
-                                IS_TOUCH ? "w-7 h-7" : "w-4 h-4"
                             }`}
+                            style={{
+                                transform: offset ? `translateX(${offset}px)` : undefined,
+                                // The dragged tab tracks the pointer 1:1; the others
+                                // glide aside. Nothing animates on the drop frame.
+                                transition: isDragged || settling
+                                    ? "none"
+                                    : dragIndex !== null
+                                        ? "transform 150ms ease"
+                                        : "background-color 150ms, color 150ms",
+                            }}
                         >
-                            {tab.dirty && (
-                                <span
-                                    data-dot=""
-                                    className={`w-1.5 h-1.5 rounded-full bg-[var(--status-unsaved)] ${IS_TOUCH ? "" : "group-hover/tab:hidden"}`}
-                                    aria-hidden="true"
-                                />
-                            )}
-                            <span
-                                className={`material-symbols-outlined text-[16px] leading-none ${
-                                    tab.dirty
-                                        ? IS_TOUCH ? "inline" : "hidden group-hover/tab:inline"
-                                        : IS_TOUCH || isActive ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100"
+                            {/* Active-tab top accent */}
+                            {isActive && <span className="absolute left-0 top-0 h-[2px] w-full bg-[var(--accent)]" aria-hidden="true" />}
+                            <div
+                                role="tab"
+                                aria-selected={isActive}
+                                tabIndex={isActive || (!activeId && index === 0) ? 0 : -1}
+                                title={tab.label}
+                                aria-label={tab.dirty ? t("tabBar.unsavedName", { name: tab.label }) : tab.label}
+                                aria-haspopup={onContextMenu ? "menu" : undefined}
+                                aria-expanded={onContextMenu ? menuId === tab.id : undefined}
+                                // Reordering on a phone goes through the long-press
+                                // menu; desktop drags with pointer events (TABS-24).
+                                onKeyDown={(e) => onKeyDown(e, index)}
+                                onPointerDown={(e) => onPointerDown(e, tab.id, index)}
+                                onPointerMove={onPointerMove}
+                                onPointerUp={(e) => {
+                                    endMouseDrag(e, true);
+                                    if (longPressRef.current?.fired) suppressRelease(tab.id);
+                                    clearLongPress();
+                                }}
+                                onLostPointerCapture={(e) => { endMouseDrag(e, false); clearLongPress(); }}
+                                onPointerCancel={(e) => { endMouseDrag(e, false); clearLongPress(); }}
+                                onClick={() => {
+                                    // Swallow the tap that follows a fired long-press.
+                                    if (suppressClickRef.current === tab.id) {
+                                        suppressClickRef.current = null;
+                                        return;
+                                    }
+                                    onSelect(tab.id);
+                                    // A mouse click on a tab means "show me this
+                                    // note": focus goes to the note, as in VS Code.
+                                    // It used to stay on the tab, so typing did
+                                    // nothing and Backspace/Delete (the tab strip's
+                                    // keyboard close keys) CLOSED the tab. Keyboard
+                                    // navigation of the strip keeps focus. FOCUS-01.
+                                    window.dispatchEvent(new CustomEvent("paperling:focus-document"));
+                                }}
+                                onMouseDown={(e) => {
+                                    // Middle-click closes, like a browser.
+                                    if (e.button === 1) { e.preventDefault(); onClose(tab.id); }
+                                }}
+                                onContextMenu={(e) => {
+                                    if (!onContextMenu) return;
+                                    e.preventDefault();
+                                    if (longPressRef.current?.fired) return;
+                                    if (longPressRef.current) {
+                                        window.clearTimeout(longPressRef.current.timer);
+                                        longPressRef.current.fired = true;
+                                        suppressRelease(tab.id);
+                                    }
+                                    onContextMenu(tab.id, e.clientX, e.clientY);
+                                }}
+                                className="self-stretch flex-auto min-w-0 flex items-center gap-1 pl-2 @[8rem]/strip:gap-2 @[8rem]/strip:pl-3 pr-1 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)]"
+                            >
+                                <span className="hidden @[8rem]/strip:inline-flex shrink-0 opacity-70" aria-hidden="true">
+                                    <span className="material-symbols-outlined text-[14px]">description</span>
+                                </span>
+                                {/* Leading bullet mirrors the window title's unsaved
+                                    marker (• filename), so every dirty tab — active or
+                                    background — is identifiable at a glance and stays
+                                    indicated while hovered, unlike the trailing dot. */}
+                                {/* Fixed-width slot, always laid out: inserting "• "
+                                    into the label made the tab wider on the first
+                                    keystroke, shifting every tab to its right (and
+                                    back on save). TABS-23. */}
+                                <span className={`-mr-1 w-1.5 shrink-0 text-xs leading-none ${tab.dirty ? "" : "invisible"}`} aria-hidden="true">•</span>
+                                <span className="truncate text-xs">{tab.label}</span>
+                            </div>
+                            {/* A button inside role=tab disappears from some accessibility
+                                trees. Keep it a sibling, tabbable for the active note. */}
+                            <button
+                                data-tab-close=""
+                                onClick={() => onClose(tab.id)}
+                                tabIndex={isActive ? 0 : -1}
+                                aria-label={t("tabBar.closeNamed", { name: tab.label })}
+                                title={t("tabBar.closeNamed", { name: tab.label }) + (tab.dirty ? " · " + t("tabBar.closeDirty") : "")}
+                                className={`shrink-0 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] ${
+                                    touchTabs ? "w-11 h-11" : "w-6 h-6 mr-1"
                                 }`}
-                                aria-hidden="true"
-                            >close</span>
-                        </button>
-                    </div>
-                );
-            })}
+                            >
+                                {tab.dirty && (
+                                    <span
+                                        data-dot=""
+                                        className={`w-1.5 h-1.5 rounded-full bg-[var(--status-unsaved)] ${touchTabs ? "" : "group-hover/tab:hidden group-focus-within/tab:hidden"}`}
+                                        aria-hidden="true"
+                                    />
+                                )}
+                                <span
+                                    className={`material-symbols-outlined text-[16px] leading-none ${
+                                        tab.dirty
+                                            ? touchTabs ? "inline" : "hidden group-hover/tab:inline group-focus-within/tab:inline"
+                                            : touchTabs || isActive ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100"
+                                    }`}
+                                    aria-hidden="true"
+                                >close</span>
+                            </button>
+                        </div>
+                    );
+                })}
+            </div>
             {/* New-tab button — always visible so it's clear more files can be
                 opened in tabs. */}
             <button
                 onClick={onNewTab}
                 aria-label={t("tabBar.newTab")}
                 title={newTabShortcut ? t("tabBar.newTabTitle", { shortcut: newTabShortcut }) : t("tabBar.newTab")}
-                className={`shrink-0 flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors ${
-                    IS_TOUCH ? "w-11" : "w-9"
+                className={`shrink-0 flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors focus-visible:-outline-offset-3 ${
+                    touchTabs ? "w-11" : "w-9"
                 }`}
             >
                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>

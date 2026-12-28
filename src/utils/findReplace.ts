@@ -9,14 +9,15 @@ export interface FindOptions {
     regex: boolean;
 }
 
-/**
- * Whether `needle` is a usable search pattern. Plain text is always valid; in
- * regex mode a pattern the engine can't compile (a half-typed `[`, a stray
- * `\d++`) is not. Lets the UI tell "invalid pattern" apart from "no matches",
- * which `findAll` collapses into the same empty result.
- */
+// Limit painted matches and the output allocated by replacement separately.
+const MAX_REPLACEMENT_UNITS = 32 * 1024 * 1024;
+function checkSize(size: number, max: number): void {
+    if (size > max) throw new RangeError("Replacement exceeds the undo budget");
+}
+
 export const MAX_FIND_MATCHES = 10_000;
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const NON_ASCII = /[^\x00-\x7f]/;
 
 export interface TextMatch {
     from: number;
@@ -63,14 +64,12 @@ export function* eachMatch(haystack: string, needle: string, caseSensitive: bool
             return;
         }
     } else {
-        // Keep the fast indexOf path for non-ASCII docs (em-dashes, curly quotes,
-        // accented letters, CJK, etc.) whenever `.toLowerCase()` preserves UTF-16
-        // length. Because Unicode `.toLowerCase()` never shrinks a code unit, equal
-        // lengths guarantee exact 1:1 UTF-16 offsets; only length-changing chars
-        // like Turkish `İ` fall through to the Unicode regex path.
-        const text = caseSensitive ? haystack : haystack.toLowerCase();
-        const word = caseSensitive ? needle : needle.toLowerCase();
-        if (text.length === haystack.length && word.length === needle.length) {
+        // FIND-18. Lowercasing Greek sigma depends on its position, and
+        // the long s folds to ASCII s without lowercasing to it. Only use
+        // the indexOf shortcut when case is exact or both sides are ASCII.
+        if (caseSensitive || (!NON_ASCII.test(needle) && !NON_ASCII.test(haystack))) {
+            const text = caseSensitive ? haystack : haystack.toLowerCase();
+            const word = caseSensitive ? needle : needle.toLowerCase();
             for (let at = text.indexOf(word); at !== -1; at = text.indexOf(word, at + word.length)) {
                 yield { from: at, to: at + word.length };
             }
@@ -88,6 +87,7 @@ export function* eachMatch(haystack: string, needle: string, caseSensitive: bool
 /** The first `limit` matches as a list; see `eachMatch`. */
 export function findAllMatches(haystack: string, needle: string, caseSensitive: boolean, regex: boolean, limit = MAX_FIND_MATCHES): TextMatch[] {
     const result: TextMatch[] = [];
+    if (limit <= 0) return [];
     for (const match of eachMatch(haystack, needle, caseSensitive, regex)) {
         result.push(match);
         if (result.length >= limit) break;
@@ -129,22 +129,49 @@ export function matchLength(haystack: string, idx: number, needle: string, caseS
  * Expand `$1`…`$99`, `$<name>`, `$&`, `` $` ``, `$'`, and `$$` in a regex
  * replacement template, mirroring `String.prototype.replace` semantics.
  */
-export function expandReplacement(m: RegExpExecArray, template: string): string {
-    return template.replace(/\$(\$|&|`|\'|[0-9]{1,2}|<([^>]*)>)/g, (whole, g: string, named?: string) => {
+export function expandReplacement(m: RegExpExecArray, template: string, max = MAX_REPLACEMENT_UNITS): string {
+    if (!template.includes("$")) {
+        checkSize(template.length, max);
+        return template;
+    }
+    const token = (whole: string, g: string) => {
         if (g === "$") return "$";
         if (g === "&") return m[0];
         if (g === "`") return m.input.slice(0, m.index);
         if (g === "'") return m.input.slice(m.index + m[0].length);
-        if (named !== undefined) {
-            return m.groups ? (m.groups[named] ?? "") : whole;
-        }
         const idx = Number(g);
         if (idx >= 1 && idx < m.length) return m[idx] ?? "";
         // `$12` with fewer than 12 groups is group 1 and a "2". FIND-13.
         const first = Number(g[0]);
         if (g.length === 2 && first >= 1 && first < m.length) return (m[first] ?? "") + g[1];
         return whole;
-    });
+    };
+
+    // Prefix/suffix tokens can multiply a large note many times over.
+    // Check each one before concatenating it to the output.
+    const tokens = /\$(\$|&|`|'|[0-9]{1,2}|<)/g;
+    const lastNamedEnd = m.groups ? template.lastIndexOf(">") : -1;
+    let expanded = "";
+    let cursor = 0;
+    for (let part; (part = tokens.exec(template)) !== null;) {
+        let value: string;
+        if (part[1] === "<") {
+            // FIND-21. Without named captures (or a closing >), $< is
+            // literal. A following $1 or $$ must still be expanded. Only
+            // scan up to a terminator when one exists, even on long input.
+            if (tokens.lastIndex > lastNamedEnd) continue;
+            const end = template.indexOf(">", tokens.lastIndex);
+            value = m.groups?.[template.slice(tokens.lastIndex, end)] ?? "";
+            tokens.lastIndex = end + 1;
+        } else {
+            value = token(part[0], part[1]);
+        }
+        checkSize(expanded.length + (part.index - cursor) + value.length, max);
+        expanded += template.slice(cursor, part.index) + value;
+        cursor = tokens.lastIndex;
+    }
+    checkSize(expanded.length + template.length - cursor, max);
+    return expanded + template.slice(cursor);
 }
 
 /**
@@ -161,6 +188,8 @@ export function replaceOne(
     caseSensitive: boolean,
     regex: boolean
 ): ReplaceResult | null {
+    if (!query || !Number.isInteger(start) || start < 0 || start >= content.length) return null;
+    const max = Math.max(MAX_REPLACEMENT_UNITS, content.length);
     let len: number;
     let actual = replacement;
 
@@ -171,14 +200,19 @@ export function replaceOne(
             const m = re.exec(content);
             if (!m || m.index !== start) return null;
             len = m[0].length;
-            actual = expandReplacement(m, replacement);
-        } catch {
+            if (!len) return null;
+            actual = expandReplacement(m, replacement, max - (content.length - len));
+        } catch (err) {
+            if (err instanceof RangeError) throw err;
             return null;
         }
-    } else if (caseSensitive || (content.toLowerCase().length === content.length && query.toLowerCase().length === query.length)) {
+    } else if (caseSensitive) {
+        if (!content.startsWith(query, start)) return null;
         len = query.length;
     } else {
-        const re = new RegExp(escapeRegExp(query), "giu");
+        // Check just the requested position, with the same folding as
+        // eachMatch, including Unicode characters that fold into ASCII.
+        const re = new RegExp(escapeRegExp(query), "iyu");
         re.lastIndex = start;
         const m = re.exec(content);
         if (!m || m.index !== start) return null;
@@ -186,6 +220,7 @@ export function replaceOne(
     }
 
     if (len === 0) return null;
+    checkSize(content.length - len + actual.length, max);
     const next = content.slice(0, start) + actual + content.slice(start + len);
     return { content: next, cursor: start + actual.length };
 }
@@ -211,6 +246,8 @@ export function replaceAllMatches(
 
     let updated = "";
     let cursor = 0;
+    let firstCaret = -1;
+    const max = Math.max(MAX_REPLACEMENT_UNITS, content.length);
     if (regex) {
         let re: RegExp;
         try {
@@ -224,17 +261,24 @@ export function replaceAllMatches(
                 re.lastIndex++;
                 continue;
             }
-            updated += content.slice(cursor, m.index) + expandReplacement(m, replacement);
+            const offset = updated.length + m.index - cursor;
+            const actual = expandReplacement(m, replacement, max - offset);
+            if (firstCaret < 0) firstCaret = offset + actual.length;
+            updated += content.slice(cursor, m.index) + actual;
             cursor = m.index + m[0].length;
         }
     } else {
         for (const span of eachMatch(content, query, caseSensitive, false)) {
+            const offset = updated.length + span.from - cursor;
+            checkSize(offset + replacement.length, max);
+            if (firstCaret < 0) firstCaret = offset + replacement.length;
             updated += content.slice(cursor, span.from) + replacement;
             cursor = span.to;
         }
     }
     if (cursor === 0) return null; // no match: every one moves it
+    checkSize(updated.length + content.length - cursor, max);
     updated += content.slice(cursor);
 
-    return { content: updated, cursor: Math.min(matches[0] + replacement.length, updated.length) };
+    return { content: updated, cursor: firstCaret };
 }

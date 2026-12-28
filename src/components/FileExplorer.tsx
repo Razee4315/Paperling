@@ -1,9 +1,9 @@
-import { memo, useEffect, useMemo, useState, useRef } from "react";
+import { memo, useEffect, useLayoutEffect, useSyncExternalStore, useMemo, useState, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useSidePanel } from "../hooks/useSidePanel";
 import { IS_MOBILE } from "../utils/platform";
-import { openSystemFilePicker } from "../utils/nativePicker";
+import { isAndroidCachePath, openSystemFilePicker } from "../utils/nativePicker";
 import { errMessage } from "../utils/errors";
 import { describeFileError } from "../utils/fileErrors";
 import { readTextFile, saveTextFile } from "../utils/fileIO";
@@ -33,6 +33,10 @@ interface FileExplorerProps {
     /** A file or folder was renamed/moved to the trash (newPath null): the
      *  shell re-points open tabs. FILES-01. */
     onPathChanged?: (oldPath: string, newPath: string | null) => void;
+    getOpenBuffer?: (path: string) => string | null;
+    /** Includes descendants and pending saves, opens and Save As reservations.
+     *  A source may already be open. A destination must be unclaimed. */
+    isPathInUse?: (path: string, includeOpen: boolean) => boolean;
     onNotify?: (message: string, type: "success" | "error" | "info") => void;
 }
 
@@ -54,9 +58,38 @@ export function withNoteExtension(name: string): string {
     return isDocumentPath(name.trim()) ? name.trim() : `${name.trim()}.md`;
 }
 
+/** FILES-16. New notes go through save_file, so validate the leaf just
+ * like create_folder and rename_path before composing a full path. */
+export function validEntryName(name: string): boolean {
+    if (!name || name.startsWith(".") || name.endsWith(".") || /[\/\\:*?"<>|\p{Cc}]/u.test(name)) return false;
+    if (new TextEncoder().encode(name).length > 255) return false;
+    return !/^(?:CON|PRN|AUX|NUL|LPT[1-9]|COM[1-9])$/i.test(name.split(".")[0].trimEnd());
+}
+
 interface TrashedEntry { name: string; from: string; to: string }
-/** The entry the panel offers to bring back; see `trashed` below. */
-let lastTrashed: TrashedEntry | null = null;
+// FILES-20. Native moves can finish after Files has closed and reopened.
+// Keep the current Undo and the changed path together until the next update.
+interface TrashSnapshot { entry: TrashedEntry | null; changedPath?: string }
+let trashSnapshot: TrashSnapshot = { entry: null };
+const trashListeners = new Set<() => void>();
+const getTrash = () => trashSnapshot;
+function subscribeTrash(listener: () => void) {
+    trashListeners.add(listener);
+    return () => { trashListeners.delete(listener); };
+}
+function setTrashed(entry: TrashedEntry | null, changedPath?: string) {
+    trashSnapshot = { entry, changedPath };
+    for (const listener of trashListeners) listener();
+}
+
+// FILES-18. Preserve a descendant's relative components, including the
+// real name inside .trash, when an ancestor is renamed. Counting components
+// also handles Windows slash aliases and different letter casing.
+function moveUnder(path: string, oldRoot: string, newRoot: string): string {
+    const depth = oldRoot.split(/[\\/]/).length;
+    const suffix = path.split(/[\\/]/).slice(depth);
+    return [newRoot, ...suffix].join(newRoot.includes("\\") ? "\\" : "/");
+}
 
 function FileExplorerImpl({
     isOpen,
@@ -67,6 +100,8 @@ function FileExplorerImpl({
     onFileSelect,
     onClose,
     onPathChanged,
+    getOpenBuffer,
+    isPathInUse,
     onNotify,
 }: FileExplorerProps) {
     const { t } = useI18n();
@@ -75,21 +110,64 @@ function FileExplorerImpl({
     const [error, setError] = useState<string | null>(null);
     const [currentViewDir, setCurrentViewDir] = useState<string | null>(null);
     const panelRef = useRef<HTMLElement>(null);
-    const [nameEdit, setNameEdit] = useState<NameEdit | null>(null);
+    const [nameEdit, setNameEdit] = useState<(NameEdit & { id: number }) | null>(null);
+    const [submitting, setSubmitting] = useState<NameEdit | null>(null);
+    const cancelledEdit = useRef<NameEdit | null>(null);
     const [menu, setMenu] = useState<{ entry: FileEntry; x: number; y: number } | null>(null);
     const [expandedDirs, setExpandedDirs] = useState<Record<string, FileEntry[]>>({});
     const [filter, setFilter] = useState("");
     // A filter belongs to the folder it was typed in.
-    useEffect(() => setFilter(""), [currentViewDir]);
-    useEffect(() => setExpandedDirs({}), [currentViewDir, isOpen]);
+    useLayoutEffect(() => setFilter(""), [currentViewDir]);
+    const activeViewRef = useRef<string | null>(null);
+    const expansionRequests = useRef(new Map<string, symbol>());
+    const loadSeqRef = useRef(0);
+    // FILES-19. An inline creation can finish after a click, tab switch
+    // or round trip to a different folder. Respect the newer selection.
+    const navigation = useRef(0);
+    useEffect(() => { ++navigation.current; }, [isOpen, currentFilePath, currentViewDir, rootDirectory]);
+    const beginEdit = (edit: NameEdit) => {
+        setNameEdit({ ...edit, id: ++navigation.current });
+    };
+    const cancelEdit = () => {
+        ++navigation.current;
+        cancelledEdit.current = nameEdit;
+        setNameEdit(null);
+    };
+    // FILES-21. Escape unmounts the textbox. Return focus to the entry
+    // in its new DOM location so the next arrow or Escape stays in Files.
+    useLayoutEffect(() => {
+        const edit = cancelledEdit.current;
+        if (!edit || nameEdit) return;
+        cancelledEdit.current = null;
+        const panel = panelRef.current;
+        if (!panel || !isOpen) return;
+        const button = edit.mode === "rename"
+            ? Array.from(panel.querySelectorAll<HTMLButtonElement>("[data-file-entry]"))
+                .find((item) => item.title === edit.entry.path)
+            : panel.querySelector<HTMLButtonElement>(`[data-new-entry="${edit.mode}"]`);
+        (button ?? panel).focus();
+    }, [nameEdit, isOpen]);
+    activeViewRef.current = isOpen ? currentViewDir : null;
+    useEffect(() => {
+        activeViewRef.current = isOpen ? currentViewDir : null;
+        setExpandedDirs({});
+        setMenu(null);
+        setNameEdit(null);
+        return () => {
+            activeViewRef.current = null;
+            expansionRequests.current.clear();
+            ++loadSeqRef.current;
+        };
+    }, [currentViewDir, isOpen]);
     // The last thing deleted here, offered back until the next delete or a
     // dismissal. A toast would be gone before the mistake is seen, and .trash is
     // a hidden folder most people never find. It outlives a folder change:
     // deleting the open note can move this list to the next note's folder. FILES-13.
     // And it outlives the panel: closing it, or tapping a note on a phone, unmounts
     // this component, and the promised Undo went with it.
-    const [trashed, setTrashedState] = useState(lastTrashed);
-    const setTrashed = (next: TrashedEntry | null) => { lastTrashed = next; setTrashedState(next); };
+    const trash = useSyncExternalStore(subscribeTrash, getTrash);
+    const trashed = trash.entry;
+    const seenTrash = useRef(trash);
     const visibleFiles = useMemo(() => filterEntries(files, filter), [files, filter]);
     const filesRef = useRef(files);
     filesRef.current = files;
@@ -103,7 +181,10 @@ function FileExplorerImpl({
     // Save As shows up too. It used to keep showing the folder it opened
     // with until the panel was closed and reopened. FILES-02. Manual
     // navigation (up / into folders) is kept until the active note changes.
-    const activeDir = getDirectory(currentFilePath);
+    // SAF copies live in an internal cache. Even while the notes root
+    // is loading it must never become the target of Files actions.
+    const activeDir = IS_MOBILE && currentFilePath && isAndroidCachePath(currentFilePath)
+        ? null : getDirectory(currentFilePath);
     useEffect(() => {
         if (isOpen) {
             // Falls back to the provided root (e.g. the mobile notes folder)
@@ -115,7 +196,7 @@ function FileExplorerImpl({
             listedDirRef.current = null;
         }
     }, [isOpen, activeDir, currentFilePath, fallbackDirectory, rootDirectory]);
-    useEffect(() => { if (rootDirectory) setCurrentViewDir(rootDirectory); }, [rootDirectory]);
+    useLayoutEffect(() => { if (isOpen && rootDirectory) setCurrentViewDir(rootDirectory); }, [isOpen, rootDirectory]);
 
     // Load files whenever the view directory changes. When switching tabs
     // within the already-listed folder, skip the redundant IPC unless the new
@@ -139,7 +220,7 @@ function FileExplorerImpl({
     // Keep the active note's row in view after a switch.
     useEffect(() => {
         if (!isOpen) return;
-        panelRef.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
+        panelRef.current?.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest" });
     }, [isOpen, currentFilePath, files]);
 
     // Refresh when the window regains focus — files may have been created or
@@ -147,7 +228,7 @@ function FileExplorerImpl({
     // external-change-on-focus detection so the list never goes stale.
     useEffect(() => {
         if (!isOpen || !currentViewDir) return;
-        const onFocus = () => loadFiles(currentViewDir);
+        const onFocus = () => refreshViewAndExpanded(currentViewDir);
         window.addEventListener("focus", onFocus);
         return () => window.removeEventListener("focus", onFocus);
     }, [isOpen, currentViewDir]);
@@ -160,19 +241,26 @@ function FileExplorerImpl({
     // animation), so window focus or a tab switch doesn't make it flash.
     // FILES-02.
     const listedDirRef = useRef<string | null>(null);
+    // FILES-22. A filter must never activate entries from a previous
+    // directory while the requested listing is pending or has failed.
+    const listingCurrent = isOpen && !!currentViewDir && !isLoading && !error &&
+        listedDirRef.current === currentViewDir && (!rootDirectory || isPathWithin(currentViewDir, rootDirectory));
     const [animateList, setAnimateList] = useState(true);
     // Only the latest listing may land (quick folder/tab switches). FILES-02.
-    const loadSeqRef = useRef(0);
     const loadFiles = async (directory: string) => {
+        if (activeViewRef.current !== directory) return;
         const seq = ++loadSeqRef.current;
         const sameFolder = listedDirRef.current === directory;
-        if (!sameFolder) setIsLoading(true);
+        if (!sameFolder) {
+            listedDirRef.current = null;
+            setIsLoading(true);
+        }
         setError(null);
         try {
             const entries = await invoke<FileEntry[]>("list_directory_files", {
                 directory,
             });
-            if (seq !== loadSeqRef.current) return;
+            if (seq !== loadSeqRef.current || activeViewRef.current !== directory) return;
             setAnimateList(!sameFolder);
             listedDirRef.current = directory;
             setFiles((prev) =>
@@ -180,9 +268,8 @@ function FileExplorerImpl({
                     ? prev
                     : entries,
             );
-        } catch (err) {
-            if (seq !== loadSeqRef.current) return;
-            console.error("Failed to load directory:", err);
+        } catch {
+            if (seq !== loadSeqRef.current || activeViewRef.current !== directory) return;
             setError(t("explorer.loadFailed"));
         } finally {
             if (seq === loadSeqRef.current) setIsLoading(false);
@@ -194,30 +281,68 @@ function FileExplorerImpl({
         return dir.endsWith(sep) ? `${dir}${name}` : `${dir}${sep}${name}`;
     };
 
+    // FILES-17. A missing destination may still own an unsaved tab or
+    // a pending Save As, even when its directory no longer exists on disk.
+    const pathBusy = (path: string, includeOpen = true) =>
+        !!isPathInUse?.(path, includeOpen) || (includeOpen && getOpenBuffer?.(path) != null);
+    const explainBusy = () => onNotify?.(t("explorer.pathInUse"), "error");
+
+    // FILES-14. Never replay an old refresh or delayed folder expansion
+    // into a new workspace. Collapsing a pending expansion cancels it too.
     const refreshExpanded = async (dirPath: string) => {
+        const request = Symbol();
+        expansionRequests.current.set(dirPath, request);
         try {
             const entries = await invoke<FileEntry[]>("list_directory_files", { directory: dirPath });
+            if (expansionRequests.current.get(dirPath) !== request) return;
             setExpandedDirs((prev) => (dirPath in prev ? { ...prev, [dirPath]: entries } : prev));
         } catch {
+            if (expansionRequests.current.get(dirPath) !== request) return;
             setExpandedDirs((prev) => {
-                if (!(dirPath in prev)) return prev;
                 const next = { ...prev };
                 delete next[dirPath];
                 return next;
             });
+            onNotify?.(t("explorer.loadFailed"), "error");
+        } finally {
+            if (expansionRequests.current.get(dirPath) === request) expansionRequests.current.delete(dirPath);
         }
     };
 
+    const expandedRef = useRef(expandedDirs);
+    expandedRef.current = expandedDirs;
+    const moveExpanded = (from: string, to: string | null) => {
+        const next: Record<string, FileEntry[]> = {};
+        for (const [dir, entries] of Object.entries(expandedRef.current)) {
+            if (!isPathWithin(dir, from)) {
+                next[dir] = entries;
+                continue;
+            }
+            expansionRequests.current.delete(dir);
+            // Refresh under the new paths, never the old folder names.
+            if (to) next[moveUnder(dir, from, to)] = [];
+        }
+        expandedRef.current = next;
+        setExpandedDirs(next);
+    };
     const refreshViewAndExpanded = async (viewDir: string) => {
+        if (activeViewRef.current !== viewDir) return;
         await loadFiles(viewDir);
-        const openDirs = Object.keys(expandedDirs);
-        if (openDirs.length > 0) {
-            await Promise.all(openDirs.map((d) => refreshExpanded(d)));
-        }
+        if (activeViewRef.current !== viewDir) return;
+        await Promise.all(Object.keys(expandedRef.current).map(refreshExpanded));
     };
 
-    const toggleExpand = async (entry: FileEntry) => {
+    useEffect(() => {
+        if (seenTrash.current === trash) return;
+        seenTrash.current = trash;
+        if (currentViewDir && trash.changedPath && isPathWithin(trash.changedPath, currentViewDir)) {
+            void refreshViewAndExpanded(currentViewDir);
+        }
+    }, [trash, currentViewDir]);
+
+    const toggleExpand = (entry: FileEntry) => {
         if (entry.path in expandedDirs) {
+            expansionRequests.current.delete(entry.path);
             setExpandedDirs((prev) => {
                 const next = { ...prev };
                 delete next[entry.path];
@@ -225,13 +350,8 @@ function FileExplorerImpl({
             });
             return;
         }
-        try {
-            const entries = await invoke<FileEntry[]>("list_directory_files", { directory: entry.path });
-            setExpandedDirs((prev) => ({ ...prev, [entry.path]: entries }));
-        } catch (err) {
-            console.error("Failed to expand directory:", err);
-            onNotify?.(t("explorer.loadFailed"), "error");
-        }
+        setExpandedDirs((prev) => ({ ...prev, [entry.path]: [] }));
+        void refreshExpanded(entry.path);
     };
 
     const duplicateEntry = async (entry: FileEntry) => {
@@ -241,38 +361,40 @@ function FileExplorerImpl({
         const stem = dot > 0 ? entry.name.slice(0, dot) : entry.name;
         const ext = dot > 0 ? entry.name.slice(dot) : "";
         try {
-            const data = await readTextFile<{ content: string }>(entry.path, { recordHistory: false });
+            const content = getOpenBuffer?.(entry.path) ??
+                (await readTextFile<{ content: string }>(entry.path, { recordHistory: false })).content;
             const knownEntries = parent === currentViewDir ? files : expandedDirs[parent];
-            const knownNames = knownEntries ? new Set(knownEntries.map((e) => e.name.toLowerCase())) : null;
-            let candidateName = "";
-            let candidatePath = "";
+            const knownNames = new Set(knownEntries?.map((e) => e.name.toLowerCase()));
+            // FILES-15. A native create-if-absent is the authority, even
+            // when two concurrent copies start with the same listing.
             for (let n = 1; n <= 99; n++) {
-                candidateName = n === 1 ? `${stem} (copy)${ext}` : `${stem} (copy ${n})${ext}`;
-                if (knownNames?.has(candidateName.toLowerCase())) continue;
-                const nextPath = joinPath(parent, candidateName);
-                const exists = await invoke("get_file_info", { path: nextPath }).then(() => true, () => false);
-                if (!exists) {
-                    candidatePath = nextPath;
-                    break;
+                const name = n === 1 ? `${stem} (copy)${ext}` : `${stem} (copy ${n})${ext}`;
+                const path = joinPath(parent, name);
+                if (knownNames.has(name.toLowerCase()) || pathBusy(path)) continue;
+                try {
+                    await saveTextFile(path, content, { createOnly: true });
+                } catch (err) {
+                    if (/^File already exists/i.test(errMessage(err))) continue;
+                    onNotify?.(describeFileError(err, path, "save"), "error");
+                    return;
                 }
-            }
-            if (!candidatePath) {
-                onNotify?.(t("explorer.actionFailed"), "error");
+                await refreshViewAndExpanded(currentViewDir);
+                onNotify?.(t("explorer.duplicated", { name }), "success");
                 return;
             }
-            await saveTextFile(candidatePath, data.content);
-            await refreshViewAndExpanded(currentViewDir);
-            onNotify?.(t("explorer.duplicated", { name: candidateName }), "success");
+            onNotify?.(t("explorer.actionFailed"), "error");
         } catch (err) {
             onNotify?.(describeFileError(err, entry.path, "open"), "error");
         }
     };
 
-    const copyEntryPath = (entry: FileEntry) => {
-        navigator.clipboard
-            .writeText(entry.path)
-            .then(() => onNotify?.(t("toast.pathCopied"), "success"))
-            .catch(() => onNotify?.(t("toast.couldNotCopyPath"), "error"));
+    const copyEntryPath = async (entry: FileEntry) => {
+        try {
+            await navigator.clipboard.writeText(entry.path);
+            onNotify?.(t("toast.pathCopied"), "success");
+        } catch {
+            onNotify?.(t("toast.couldNotCopyPath"), "error");
+        }
     };
 
     const revealEntry = (entry: FileEntry) => {
@@ -282,50 +404,84 @@ function FileExplorerImpl({
     // Commit the inline name editor: create a note / folder, or rename.
     // Enter commits, and so does the blur that follows when the field
     // unmounts — one commit per edit.
-    const committingRef = useRef(false);
-    const commitNameEdit = async () => {
+    // A second New note gets its own submission while the first one's
+    // native write is pending. Enter followed by blur is still one request.
+    const committing = useRef(new WeakSet<NameEdit>());
+    const commitNameEdit = async (activate = true) => {
         const edit = nameEdit;
-        if (!edit || !currentViewDir || committingRef.current) return;
-        committingRef.current = true;
+        if (!edit || !currentViewDir || activeViewRef.current !== currentViewDir || committing.current.has(edit)) return;
+        committing.current.add(edit);
+        setSubmitting(edit);
         try {
-            await runNameEdit(edit, currentViewDir);
+            await runNameEdit(edit, currentViewDir, activate ? navigation.current : null);
         } finally {
-            committingRef.current = false;
+            committing.current.delete(edit);
+            setSubmitting((current) => current === edit ? null : current);
         }
     };
-    const runNameEdit = async (edit: NameEdit, currentViewDir: string) => {
+    const runNameEdit = async (edit: NameEdit, currentViewDir: string, request: number | null) => {
         const raw = edit.value.trim();
         if (!raw) {
             setNameEdit(null);
             return;
         }
+        const leaf = edit.mode === "folder" || (edit.mode === "rename" && edit.entry.is_dir)
+            ? raw : withNoteExtension(raw);
+        if (raw.endsWith(".") || !validEntryName(leaf)) {
+            onNotify?.(t("explorer.invalidName"), "error");
+            return;
+        }
         try {
             if (edit.mode === "note") {
-                const name = withNoteExtension(raw);
+                const name = leaf;
                 const path = joinPath(currentViewDir, name);
-                // Never overwrite: an existing file is opened instead.
-                const exists = await invoke("get_file_info", { path }).then(() => true, () => false);
-                if (!exists) await saveTextFile(path, "");
-                setNameEdit(null);
+                // Keep "open existing" without ever truncating its content.
+                if (getOpenBuffer?.(path) == null) {
+                    if (isPathInUse?.(path, true)) { explainBusy(); return; }
+                    try {
+                        await saveTextFile(path, "", { createOnly: true });
+                    } catch (err) {
+                        if (!/^File already exists/i.test(errMessage(err))) throw err;
+                    }
+                }
+                setNameEdit((current) => current === edit ? null : current);
                 await loadFiles(currentViewDir);
+                if (navigation.current !== request || activeViewRef.current !== currentViewDir) return;
                 onFileSelect(path);
                 if (IS_MOBILE) onClose();
                 return;
             }
             if (edit.mode === "folder") {
+                if (pathBusy(joinPath(currentViewDir, raw))) { explainBusy(); return; }
                 await invoke<string>("create_folder", { parent: currentViewDir, name: raw });
-                setNameEdit(null);
+                setNameEdit((current) => current === edit ? null : current);
                 await loadFiles(currentViewDir);
                 return;
             }
             const entry = edit.entry;
             const newName = entry.is_dir ? raw : withNoteExtension(raw);
             if (newName === entry.name) {
-                setNameEdit(null);
+                setNameEdit((current) => current === edit ? null : current);
+                return;
+            }
+            const target = joinPath(getDirectory(entry.path) ?? currentViewDir, newName);
+            if (pathBusy(entry.path, false) || (!samePath(entry.path, target) && pathBusy(target))) {
+                explainBusy();
                 return;
             }
             const newPath = await invoke<string>("rename_path", { path: entry.path, newName });
-            setNameEdit(null);
+            setNameEdit((current) => current === edit ? null : current);
+            if (entry.is_dir) {
+                if (activeViewRef.current === currentViewDir) moveExpanded(entry.path, newPath);
+                const lastTrashed = trashSnapshot.entry;
+                if (lastTrashed && isPathWithin(lastTrashed.from, entry.path) && isPathWithin(lastTrashed.to, entry.path)) {
+                    setTrashed({
+                        ...lastTrashed,
+                        from: moveUnder(lastTrashed.from, entry.path, newPath),
+                        to: moveUnder(lastTrashed.to, entry.path, newPath),
+                    });
+                }
+            }
             onPathChanged?.(entry.path, newPath);
             await refreshViewAndExpanded(currentViewDir);
         } catch (err) {
@@ -343,37 +499,46 @@ function FileExplorerImpl({
     const trashEntry = async (entry: FileEntry) => {
         if (!currentViewDir) return;
         const question = t(entry.is_dir ? "explorer.trashAskFolder" : "explorer.trashAskFile", { name: entry.name });
-        const { ask } = await import("@tauri-apps/plugin-dialog");
-        const ok = await ask(question, { title: t("explorer.trashTitle"), kind: "warning" }).catch(() => window.confirm(question));
-        if (!ok) return;
+        let ok: boolean;
+        try {
+            const { ask } = await import("@tauri-apps/plugin-dialog");
+            ok = await ask(question, { title: t("explorer.trashTitle"), kind: "warning" });
+        } catch {
+            ok = window.confirm(question);
+        }
+        if (!ok || activeViewRef.current !== currentViewDir) return;
+        if (pathBusy(entry.path, false)) { explainBusy(); return; }
         try {
             const to = await invoke<string>("trash_path", { path: entry.path });
+            if (entry.is_dir && activeViewRef.current === currentViewDir) moveExpanded(entry.path, null);
             onPathChanged?.(entry.path, null);
-            setTrashed({ name: entry.name, from: entry.path, to });
-            await refreshViewAndExpanded(currentViewDir);
-        } catch (err) {
-            console.error("Failed to move to the trash:", err);
+            setTrashed({ name: entry.name, from: entry.path, to }, entry.path);
+        } catch {
             onNotify?.(t("explorer.deleteFailed"), "error");
         }
     };
 
     const undoTrash = async () => {
-        if (!trashed || !currentViewDir) return;
+        if (!trashed || trashSnapshot.entry !== trashed) return;
+        if (pathBusy(trashed.from)) { explainBusy(); return; }
         setTrashed(null);
+        const pending = trashSnapshot;
         try {
             await invoke("restore_path", { trashed: trashed.to, original: trashed.from });
+            setTrashed(trashSnapshot.entry, trashed.from);
             onNotify?.(t("explorer.untrashed", { name: trashed.name }), "success");
         } catch (err) {
             // Nothing is overwritten: a new file under the old name stays, and
             // the deleted one is still in the trash.
             const taken = /already exists/.test(errMessage(err));
             onNotify?.(taken ? t("explorer.nameTaken", { name: trashed.name }) : t("explorer.actionFailed"), "error");
-            setTrashed(trashed);
+            if (trashSnapshot === pending) setTrashed(trashed);
         }
-        await refreshViewAndExpanded(currentViewDir);
     };
 
     const handleEntryClick = (entry: FileEntry) => {
+        if (!listingCurrent || activeViewRef.current !== currentViewDir || listedDirRef.current !== currentViewDir) return;
+        ++navigation.current;
         if (entry.is_dir) {
             // Navigate into the folder
             setCurrentViewDir(entry.path);
@@ -389,7 +554,7 @@ function FileExplorerImpl({
     const parentDir = parent && (!rootDirectory || isPathWithin(parent, rootDirectory)) ? parent : null;
 
     const handleGoUp = () => {
-        if (parentDir) setCurrentViewDir(parentDir);
+        if (parentDir) { ++navigation.current; setCurrentViewDir(parentDir); }
     };
 
     // System document picker (mobile): the in-app browser is rooted where the
@@ -397,18 +562,22 @@ function FileExplorerImpl({
     // area — so "go up" dead-ends in app data. Opening a note from anywhere
     // else on the phone goes through the SAF bridge (see nativePicker.ts).
     const handleOpenFromDevice = () => {
+        ++navigation.current;
         if (!openSystemFilePicker()) {
             setError(t("explorer.pickerUnavailable"));
         }
     };
 
     const directoryName = currentViewDir
-        ? currentViewDir.replace(/\\/g, "/").split("/").pop()
+        ? currentViewDir.replace(/\\/g, "/").split("/").pop() || currentViewDir
         : t("mobileNav.files");
 
     return (
         <aside
             ref={panelRef}
+            onKeyDownCapture={(event) => {
+                if (event.key === "Escape" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.stopPropagation();
+            }}
             role="navigation"
             aria-label={t("explorer.ariaLabel")}
             tabIndex={-1}
@@ -419,9 +588,9 @@ function FileExplorerImpl({
             }`}
         >
             {/* Header */}
-            {onOpenFolder && !IS_MOBILE && <button onClick={onOpenFolder} className="px-4 py-2 text-left text-sm hover:bg-[var(--bg-hover)]">{t("moreMenu.openFolder")}</button>}
-            <div className="h-10 shrink-0 px-4 flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-titlebar)]">
-                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)] no-select">
+            {onOpenFolder && !IS_MOBILE && <button onClick={() => { ++navigation.current; onOpenFolder(); }} className="px-4 py-2 text-left text-sm hover:bg-[var(--bg-hover)]">{t("moreMenu.openFolder")}</button>}
+            <div className="min-h-10 shrink-0 px-2 flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-titlebar)]">
+                <div className="flex min-w-0 items-center gap-1 text-sm font-semibold text-[var(--text-primary)] no-select">
                     <button
                         onClick={handleGoUp}
                         disabled={!parentDir}
@@ -436,11 +605,12 @@ function FileExplorerImpl({
                     <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                         folder_open
                     </span>
-                    <span className="truncate max-w-[140px]" title={directoryName}>{directoryName}</span>
+                    <span className="truncate max-w-[140px]" title={currentViewDir ?? directoryName}>{directoryName}</span>
                 </div>
-                <div className="flex items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1">
                     <button
-                        onClick={() => setNameEdit({ mode: "note", value: "" })}
+                        data-new-entry="note"
+                        onClick={() => beginEdit({ mode: "note", value: "" })}
                         disabled={!currentViewDir}
                         aria-label={t("explorer.newNote")}
                         title={t("explorer.newNoteTitle")}
@@ -449,7 +619,8 @@ function FileExplorerImpl({
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">note_add</span>
                     </button>
                     <button
-                        onClick={() => setNameEdit({ mode: "folder", value: "" })}
+                        data-new-entry="folder"
+                        onClick={() => beginEdit({ mode: "folder", value: "" })}
                         disabled={!currentViewDir}
                         aria-label={t("explorer.newFolder")}
                         title={t("explorer.newFolder")}
@@ -458,6 +629,7 @@ function FileExplorerImpl({
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">create_new_folder</span>
                     </button>
                     <button
+                        disabled={!currentViewDir}
                         onClick={() => currentViewDir && void refreshViewAndExpanded(currentViewDir)}
                         aria-label={t("explorer.refresh")}
                         title={t("explorer.refreshTitle")}
@@ -481,9 +653,10 @@ function FileExplorerImpl({
 
             {/* Filter this folder. Only worth the row once it can't be scanned
                 at a glance; a typed filter keeps it open. */}
-            {(files.length > 7 || filter) && (
+            {listingCurrent && (files.length > 7 || filter) && (
                 <div className="shrink-0 px-3 py-2 border-b border-[var(--border-subtle)]">
                     <input
+                        type="text"
                         value={filter}
                         onChange={(e) => setFilter(e.target.value)}
                         onKeyDown={(e) => {
@@ -525,16 +698,18 @@ function FileExplorerImpl({
                 )}
                 {nameEdit && nameEdit.mode !== "rename" && (
                     <NameInput
+                        key={nameEdit.id}
+                        busy={submitting === nameEdit}
                         icon={nameEdit.mode === "folder" ? "folder" : "description"}
                         value={nameEdit.value}
                         placeholder={nameEdit.mode === "folder" ? t("explorer.folderName") : t("explorer.noteName")}
                         onChange={(value) => setNameEdit({ ...nameEdit, value })}
                         onCommit={commitNameEdit}
-                        onCancel={() => setNameEdit(null)}
+                        onCancel={cancelEdit}
                     />
                 )}
-                {isLoading ? (
-                    <div className="flex items-center justify-center h-32 text-[var(--text-secondary)] text-sm">
+                {isLoading || (currentViewDir && !error && listedDirRef.current !== currentViewDir) ? (
+                    <div role="status" className="flex items-center justify-center h-32 text-[var(--text-secondary)] text-sm">
                         {t("common.loading")}
                     </div>
                 ) : error ? (
@@ -545,7 +720,7 @@ function FileExplorerImpl({
                             {t("dialog.tryAgain")}
                         </button>
                     </div>
-                ) : files.length === 0 ? (
+                ) : !listingCurrent || files.length === 0 ? (
                     <div className="flex flex-col items-center justify-center gap-3 py-10 text-sm text-[var(--text-secondary)]">
                         <img src={mascotCarry} alt="" aria-hidden="true" draggable={false} className="w-20 h-20 object-contain select-none opacity-90" />
                         {currentViewDir || IS_MOBILE || !onOpenFolder ? <span>{t("explorer.empty")}</span> : (
@@ -558,7 +733,7 @@ function FileExplorerImpl({
                 ) : visibleFiles.length === 0 ? (
                     <div className="py-8 text-center text-sm text-[var(--text-secondary)]">{t("explorer.noMatches", { query: filter.trim() })}</div>
                 ) : (
-                    <ul className="py-2" role="listbox" aria-label={t("explorer.list")}>
+                    <ul className="py-2" aria-label={t("explorer.list")}>
                         {(() => {
                             const renderEntries = (entries: FileEntry[], depth: number): React.ReactNode =>
                                 entries.map((file, index) => {
@@ -568,12 +743,14 @@ function FileExplorerImpl({
                                         return (
                                             <li key={file.path} style={depth > 0 ? { paddingLeft: depth * 12 } : undefined}>
                                                 <NameInput
+                                                    key={nameEdit.id}
+                                                    busy={submitting === nameEdit}
                                                     icon={file.is_dir ? "folder" : "description"}
                                                     value={nameEdit.value}
                                                     placeholder={t("explorer.newName")}
                                                     onChange={(value) => setNameEdit({ ...nameEdit, value })}
                                                     onCommit={commitNameEdit}
-                                                    onCancel={() => setNameEdit(null)}
+                                                    onCancel={cancelEdit}
                                                 />
                                             </li>
                                         );
@@ -588,7 +765,7 @@ function FileExplorerImpl({
                                                 className="group/entry relative flex items-center"
                                                 style={depth > 0 ? { paddingLeft: depth * 12 } : undefined}
                                             >
-                                                {file.is_dir && depth < 4 && (
+                                                {file.is_dir && depth < 4 && !filter.trim() && (
                                                     <button
                                                         type="button"
                                                         aria-expanded={isExpanded}
@@ -601,7 +778,7 @@ function FileExplorerImpl({
                                                             e.stopPropagation();
                                                             void toggleExpand(file);
                                                         }}
-                                                        className="ml-1 w-5 h-6 shrink-0 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
+                                                        className={`ml-1 ${IS_MOBILE ? "w-11 h-11" : "w-6 h-6"} shrink-0 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]`}
                                                     >
                                                         <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
                                                             {isExpanded ? "expand_more" : "chevron_right"}
@@ -615,13 +792,26 @@ function FileExplorerImpl({
                                                         setMenu({ entry: file, x: e.clientX, y: e.clientY });
                                                     }}
                                                     onKeyDown={(e) => {
-                                                        // F2 renames, Delete trashes — the usual file-manager keys.
-                                                        if (e.key === "F2") { e.preventDefault(); setNameEdit({ mode: "rename", entry: file, value: file.name }); }
-                                                        else if (e.key === "Delete") { e.preventDefault(); void trashEntry(file); }
+                                                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                                                        if (e.key === "F2") {
+                                                            e.preventDefault();
+                                                            beginEdit({ mode: "rename", entry: file, value: file.name });
+                                                        } else if (e.key === "Delete" && !e.repeat) {
+                                                            e.preventDefault();
+                                                            void trashEntry(file);
+                                                        } else if (["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) {
+                                                            e.preventDefault();
+                                                            const rows = Array.from(panelRef.current?.querySelectorAll<HTMLButtonElement>("[data-file-entry]") ?? []);
+                                                            const index = rows.indexOf(e.currentTarget);
+                                                            const target = e.key === "Home" ? 0 : e.key === "End" ? rows.length - 1
+                                                                : index + (e.key === "ArrowUp" ? -1 : 1);
+                                                            rows[target]?.focus();
+                                                        }
                                                     }}
-                                                    role="option"
-                                                    aria-selected={isActive}
-                                                    className={`btn-press flex-1 min-w-0 ${file.is_dir && depth < 4 ? "pl-1" : "pl-4"} pr-9 py-2 text-left text-sm flex items-center gap-2 transition-colors ${
+                                                    data-file-entry=""
+                                                    title={file.path}
+                                                    aria-current={isActive ? "page" : undefined}
+                                                    className={`btn-press flex-1 min-w-0 ${file.is_dir && depth < 4 && !filter.trim() ? "pl-1" : "pl-4"} ${IS_MOBILE ? "min-h-11 pr-12" : "pr-9"} py-2 text-left text-sm flex items-center gap-2 transition-colors ${
                                                         isActive
                                                             ? "bg-[var(--accent)] text-[var(--accent-text)]"
                                                             : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -639,13 +829,13 @@ function FileExplorerImpl({
                                                         const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
                                                         setMenu({ entry: file, x: r.left, y: r.bottom });
                                                     }}
-                                                    className={`absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded ${IS_MOBILE ? "opacity-100" : "opacity-0 group-hover/entry:opacity-100 focus:opacity-100"} ${isActive ? "text-[var(--accent-text)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}
+                                                    className={`absolute top-1/2 -translate-y-1/2 flex items-center justify-center rounded ${IS_MOBILE ? "right-0 w-11 h-11 opacity-100" : "right-2 w-6 h-6 opacity-0 group-hover/entry:opacity-100 focus:opacity-100"} ${isActive ? "text-[var(--accent-text)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}
                                                 >
                                                     <span className="material-symbols-outlined text-[16px]" aria-hidden="true">more_horiz</span>
                                                 </button>
                                             </div>
                                             {isExpanded && !filter.trim() && (
-                                                <ul role="group" aria-label={file.name}>
+                                                <ul aria-label={file.name}>
                                                     {renderEntries(expandedDirs[file.path], depth + 1)}
                                                 </ul>
                                             )}
@@ -690,7 +880,7 @@ function FileExplorerImpl({
                         {
                             label: t("common.rename"),
                             icon: "edit",
-                            onClick: () => setNameEdit({ mode: "rename", entry: menu.entry, value: menu.entry.name }),
+                            onClick: () => beginEdit({ mode: "rename", entry: menu.entry, value: menu.entry.name }),
                         },
                         {
                             label: t("explorer.copyPath"),
@@ -722,6 +912,7 @@ function FileExplorerImpl({
 /** Inline name field for new notes/folders and renames: Enter commits,
  *  Escape cancels without closing the explorer, blur commits. */
 function NameInput({
+    busy,
     icon,
     value,
     placeholder,
@@ -729,14 +920,16 @@ function NameInput({
     onCommit,
     onCancel,
 }: {
+    busy: boolean;
     icon: string;
     value: string;
     placeholder: string;
     onChange: (value: string) => void;
-    onCommit: () => void;
+    onCommit: (activate?: boolean) => void;
     onCancel: () => void;
 }) {
     const ref = useRef<HTMLInputElement>(null);
+    const cancelled = useRef(false);
     useEffect(() => {
         const el = ref.current;
         if (!el) return;
@@ -749,6 +942,9 @@ function NameInput({
         <div className="px-3 py-1.5 flex items-center gap-2">
             <span className="material-symbols-outlined text-[16px] text-[var(--text-secondary)]" aria-hidden="true">{icon}</span>
             <input
+                type="text"
+                readOnly={busy}
+                aria-busy={busy}
                 ref={ref}
                 value={value}
                 placeholder={placeholder}
@@ -758,9 +954,21 @@ function NameInput({
                     // Enter that accepts a Japanese or Chinese word is not done yet.
                     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === "Enter") { e.preventDefault(); onCommit(); }
-                    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); e.nativeEvent.stopImmediatePropagation(); onCancel(); }
+                    else if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.nativeEvent.stopImmediatePropagation();
+                        cancelled.current = true;
+                        onCancel();
+                    }
                 }}
-                onBlur={onCommit}
+                onBlur={(e) => {
+                    if (cancelled.current || busy) return;
+                    // A pointer press blurs this field before the row's click.
+                    // Even a fast save must not preempt that navigation.
+                    const target = e.relatedTarget;
+                    onCommit(!(target instanceof Element && target.closest("button, [data-file-entry]")));
+                }}
                 className="flex-1 min-w-0 px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--accent)] rounded-[var(--radius-sm)] text-[var(--text-primary)] outline-none"
             />
         </div>

@@ -71,17 +71,28 @@ function sortSpec(state: EditorState, mode: SortMode): TransactionSpec | null {
 }
 
 function caseSpec(state: EditorState, mode: CaseMode): TransactionSpec | null {
-    const spec = state.changeByRange((range) => {
-        const target = range.empty ? state.wordAt(range.head) : range;
-        if (!target) return { range };
-        const insert = changeCase(state.sliceDoc(target.from, target.to), mode);
-        return {
-            changes: { from: target.from, to: target.to, insert },
-            // Upper-casing can change the length ("ß" → "SS").
-            range: EditorSelection.range(target.from, target.from + insert.length),
-        };
+    // EDIT-06. Two carets can expand to the same word. Normalize those
+    // expanded selections first, or changeByRange can insert two copies.
+    const targets = EditorSelection.create(
+        state.selection.ranges.map((range) => range.empty ? state.wordAt(range.head) ?? range : range),
+        state.selection.mainIndex,
+    );
+    const changes: Array<{ from: number; to: number; insert: string }> = [];
+    let delta = 0;
+    const ranges = targets.ranges.map((target) => {
+        const start = target.from + delta;
+        if (target.empty) return EditorSelection.cursor(start);
+        const insert = changeCase(state.doc.sliceString(target.from, target.to), mode);
+        changes.push({ from: target.from, to: target.to, insert });
+        // Upper-casing can change the length ("ß" → "SS").
+        delta += insert.length - (target.to - target.from);
+        return EditorSelection.range(start, start + insert.length);
     });
-    return spec.changes.empty ? null : { ...spec, userEvent: "input.transform" };
+    return changes.length ? {
+        changes,
+        selection: EditorSelection.create(ranges, targets.mainIndex),
+        userEvent: "input.transform",
+    } : null;
 }
 
 function insertSpec(state: EditorState, text: string): TransactionSpec {

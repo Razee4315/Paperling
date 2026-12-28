@@ -1,3 +1,5 @@
+import { IS_MOBILE } from "../utils/platform";
+
 /**
  * Central, platform-aware keybinding config — the single source of truth for
  * every app shortcut. The window handler (useGlobalShortcuts), the cheatsheet,
@@ -16,7 +18,7 @@ export const isWindows =
     typeof navigator !== "undefined" && /Win/.test(navigator.platform);
 
 export interface Binding {
-    /** The physical key. Letters/digits are matched case-insensitively (so
+    /** The shortcut key. Letters/digits are matched case-insensitively (so
      *  CapsLock, which reports an uppercase `key`, doesn't dead-zone them).
      *  Examples: "s", "f", "\\", ",", "/", "?", "F11", "Tab", "ArrowLeft", "1". */
     key: string;
@@ -107,6 +109,19 @@ export const ALIASES: Partial<Record<BindingId, Binding[]>> = {
     zoomIn: [{ key: "+", mod: true }],
 };
 
+// SHC-17. These old registry IDs are also used by the reader to decide
+// when to commit an inline edit. Keep the IDs, but make them true aliases
+// of the two visible shortcuts in Settings, including when disabled.
+const tabOwner: Partial<Record<BindingId, "nextTab" | "prevTab">> = {
+    nextTabPage: "nextTab", nextTabAlt: "nextTab",
+    prevTabPage: "prevTab", prevTabAlt: "prevTab",
+};
+
+function unavailable(id: BindingId): boolean {
+    return (IS_MOBILE && id === "toggleSplit") ||
+        (isMac && (id === "prevTabAlt" || id === "nextTabAlt"));
+}
+
 /** Is the primary modifier (Cmd on Mac, Ctrl elsewhere) the one pressed here? */
 export function isModPressed(e: KeyboardEvent): boolean {
     return isMac ? e.metaKey : e.ctrlKey;
@@ -122,7 +137,7 @@ export function isPlainModCombo(e: KeyboardEvent): boolean {
 // so we must NOT additionally require shiftKey to be a particular value for them.
 const isAsciiAlphaNum = (c: number) =>
     (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
-const isSymbolKey = (key: string) => key.length === 1 && !isAsciiAlphaNum(key.charCodeAt(0));
+const isSymbolKey = (key: string) => key.length === 1 && key !== " " && !isAsciiAlphaNum(key.charCodeAt(0));
 
 // ── User overrides (SHC-10) ──────────────────────────────────────────────────
 //
@@ -144,10 +159,15 @@ function loadOverrides(): Partial<Record<BindingId, BindingOverride>> {
         const parsed = JSON.parse(raw) as Record<string, unknown>;
         const out: Partial<Record<BindingId, BindingOverride>> = {};
         for (const [id, b] of Object.entries(parsed)) {
-            if (!(id in BINDINGS)) continue;
+            if (!Object.prototype.hasOwnProperty.call(BINDINGS, id)) continue;
             if (b === false) out[id as BindingId] = false;
             else if (b && typeof b === "object" && typeof (b as Binding).key === "string" && (b as Binding).key) {
-                out[id as BindingId] = b as Binding;
+                const candidate = b as Binding;
+                if ([candidate.mod, candidate.ctrl, candidate.alt, candidate.shift].some((v) => v !== undefined && typeof v !== "boolean")) continue;
+                if (candidate.key.length > 32 || /[\u0000-\u001f]/.test(candidate.key)) continue;
+                if (candidate.key.length > 1 && /[\s-]/.test(candidate.key)) continue;
+                if (!candidate.mod && !candidate.ctrl && !candidate.alt && !/^F(?:[1-9]|1[0-2])$/.test(candidate.key)) continue;
+                if (!isReservedCombo(candidate)) out[id as BindingId] = candidate;
             }
         }
         return out;
@@ -156,10 +176,10 @@ function loadOverrides(): Partial<Record<BindingId, BindingOverride>> {
     }
 }
 
-let overrides: Partial<Record<BindingId, BindingOverride>> = loadOverrides();
-
 /** The effective binding: the user's override, else the default (null when disabled/unbound). */
 export function getBinding(id: BindingId): Binding | null {
+    const owner = tabOwner[id];
+    if (unavailable(id) || (owner && isOverridden(owner))) return null;
     const over = overrides[id];
     if (over === false) return null;
     return over ?? BINDINGS[id];
@@ -184,6 +204,7 @@ function persistOverrides() {
 
 /** Rebind a command; null restores its default. */
 export function setBindingOverride(id: BindingId, binding: Binding | null): void {
+    if (binding && isReservedCombo(binding)) return;
     const next = { ...overrides };
     if (binding) next[id] = binding;
     else delete next[id];
@@ -210,17 +231,34 @@ export function __reloadBindingOverrides(): void {
     overrides = loadOverrides();
 }
 
+// SHC-14. The recorder emits mod for Ctrl on Windows/Linux. Several
+// built-ins deliberately use literal ctrl, the same key on those systems.
+const ctrlDown = (b: Binding) => !!b.ctrl || (!isMac && !!b.mod);
 const sameCombo = (a: Binding, b: Binding) =>
     a.key.toLowerCase() === b.key.toLowerCase() &&
-    !!a.mod === !!b.mod &&
-    !!a.ctrl === !!b.ctrl &&
+    (!isMac || !!a.mod === !!b.mod) &&
+    ctrlDown(a) === ctrlDown(b) &&
     !!a.alt === !!b.alt &&
-    !!a.shift === !!b.shift;
+    (isSymbolKey(a.key) || !!a.shift === !!b.shift);
+
+/** Commands outside the configurable registry still own their shortcuts. */
+export function isReservedCombo(binding: Binding): boolean {
+    const key = binding.key.toLowerCase();
+    if (sameCombo(binding, { key: "j", alt: true })) return true;
+    if (sameCombo(binding, { key, mod: true }) && /^[1-9acjvxyz]$/.test(key)) return true;
+    if (sameCombo(binding, { key, mod: true, shift: true }) && /^[kvz]$/.test(key)) return true;
+    if (isMac && sameCombo(binding, { key: "Tab", mod: true })) return true;
+    return !isMac && sameCombo(binding, { key: "F4", alt: true });
+}
+
+// Storage validation calls isReservedCombo → sameCombo. Initialize the
+// overrides only once both comparison helpers above are available.
+let overrides: Partial<Record<BindingId, BindingOverride>> = loadOverrides();
 
 /** Another command already using this combo (effective bindings + active aliases), if any. */
 export function findConflict(id: BindingId, binding: Binding): BindingId | null {
     for (const other of Object.keys(BINDINGS) as BindingId[]) {
-        if (other === id) continue;
+        if (other === id || tabOwner[other] === id || unavailable(other)) continue;
         const otherBinding = getBinding(other);
         if (otherBinding && sameCombo(otherBinding, binding)) return other;
         if (!isOverridden(other) && (ALIASES[other] ?? []).some((alias) => sameCombo(alias, binding))) {
@@ -230,22 +268,72 @@ export function findConflict(id: BindingId, binding: Binding): BindingId | null 
     return null;
 }
 
-const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "OS", "AltGraph", "CapsLock"]);
+/** A reset also restores aliases such as F1. Warn if one was reassigned. */
+export function defaultConflict(id: BindingId): { binding: Binding; conflict: BindingId } | null {
+    const defaults: Array<Binding | null> = [BINDINGS[id], ...(ALIASES[id] ?? [])];
+    // Resetting a tab command also brings back its platform aliases.
+    for (const alias of Object.keys(tabOwner) as BindingId[]) {
+        if (tabOwner[alias] !== id || unavailable(alias)) continue;
+        const binding = overrides[alias] ?? BINDINGS[alias];
+        if (binding) defaults.push(binding);
+    }
+    for (const binding of defaults) {
+        if (!binding) continue;
+        const conflict = findConflict(id, binding);
+        if (conflict) return { binding, conflict };
+    }
+    return null;
+}
 
-/**
- * The binding a key press describes, for the shortcut recorder. Letters and
- * digits come from `code` so ⌥-combos on macOS (which produce "å", "∑"…) and
- * Shift (uppercase) still record the physical key. Returns null while only
- * modifiers are held, and for combos a text editor can't give up (plain keys
- * without a modifier, other than F1–F12).
- */
+const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "OS", "AltGraph", "CapsLock", "Dead", "Process", "Unidentified"]);
+
+/** SHC-18. Resolve one key for matching, recording and the tab/AI shortcuts.
+ * Dvorak's comma on KeyW is Settings, and German Shift+0 is "=". Falling
+ * back to a physical letter or number as well can trigger a second action. */
+export function shortcutKey(e: KeyboardEvent): string | null {
+    const key = e.key;
+    if (!key || MODIFIER_KEYS.has(key) || e.isComposing || e.keyCode === 229 ||
+        e.getModifierState?.("AltGraph") || (!isMac && e.metaKey)) return null;
+
+    // Option is a text modifier on the Mac. Let the focused field receive
+    // its character, including shifted symbols and non-Latin input.
+    if (isMac && e.altKey && !e.ctrlKey && !e.metaKey && /^.$/u.test(key) && isTextTarget(e.target)) return null;
+    if (/^[a-z0-9]$/i.test(key)) return key.toLowerCase();
+
+    // A modifier + a non-Latin character still has a usable physical
+    // shortcut (e.g. Ctrl+ы on KeyS). Never treat named keys as letters.
+    if (/^[^\x00-\x7f]$/u.test(key) && (e.ctrlKey || e.metaKey || e.altKey)) {
+        const letter = /^Key([A-Z])$/.exec(e.code);
+        if (letter) return letter[1].toLowerCase();
+        const digit = /^Digit(\d)$/.exec(e.code);
+        if (digit) return digit[1];
+    }
+
+    // On AZERTY the unshifted number row produces symbols like "&".
+    // Preserve tab selection unless a logical shortcut owns the symbol.
+    if (isPlainModCombo(e) && isSymbolKey(key) && /^Digit\d$/.test(e.code)) {
+        const combo = { key, mod: true };
+        const assigned = (Object.keys(BINDINGS) as BindingId[]).some((id) => {
+            const current = getBinding(id);
+            return current && (sameCombo(current, combo) ||
+                (!isOverridden(id) && ALIASES[id]?.some((alias) => sameCombo(alias, combo))));
+        });
+        if (!assigned) return e.code.slice(-1);
+    }
+    return key;
+}
+
+export function isTextTarget(target: EventTarget | null): boolean {
+    return typeof HTMLElement !== "undefined" && target instanceof HTMLElement && (
+        target.isContentEditable ||
+        !!target.closest('input, textarea, select, .cm-editor, .cm-content, [contenteditable]:not([contenteditable="false"])')
+    );
+}
+
+/** Record the same logical keys used for matching. SHC-15. */
 export function bindingFromEvent(e: KeyboardEvent): Binding | null {
-    if (MODIFIER_KEYS.has(e.key)) return null;
-    let key = e.key;
-    const letter = /^Key([A-Z])$/.exec(e.code);
-    const digit = /^Digit(\d)$/.exec(e.code);
-    if (letter) key = letter[1].toLowerCase();
-    else if (digit) key = digit[1];
+    const key = shortcutKey(e);
+    if (!key) return null;
     const isFn = /^F([1-9]|1[0-2])$/.test(key);
     const mod = isModPressed(e);
     const ctrl = isMac && e.ctrlKey;
@@ -294,25 +382,7 @@ function matchesOne(e: KeyboardEvent, b: Binding): boolean {
     // Shift: enforce exactly, except for symbol keys where shift is implicit.
     if (!isSymbolKey(b.key) && e.shiftKey !== !!b.shift) return false;
 
-    if (e.key.toLowerCase() === b.key.toLowerCase()) return true;
-
-    const isLetter = b.key.length === 1 && ((b.key >= "a" && b.key <= "z") || (b.key >= "A" && b.key <= "Z"));
-    const isDigit = b.key.length === 1 && b.key >= "0" && b.key <= "9";
-    const expectedCode = isLetter
-        ? `Key${b.key.toUpperCase()}`
-        : isDigit
-            ? `Digit${b.key}`
-            : null;
-    if (expectedCode === null || e.code !== expectedCode) return false;
-
-    // ⌥ on macOS turns a letter into a symbol (⌥Z reports "Ω"), so an Alt combo
-    // there matches on the physical key instead.
-    if (isMac && !!b.alt && isLetter) return true;
-
-    // Non-Latin / IME layouts report non-ASCII `e.key` ("ы", "س", "Process") for
-    // modified shortcuts; match physical `e.code` without breaking logical Latin
-    // layouts like Dvorak/Colemak where `e.key` is another ASCII letter/digit. SHC-13.
-    return !!(b.mod || b.ctrl || b.alt) && !/^[a-z0-9]$/i.test(e.key);
+    return shortcutKey(e)?.toLowerCase() === b.key.toLowerCase();
 }
 
 // ── Display ────────────────────────────────────────────────────────────────
@@ -321,6 +391,7 @@ function matchesOne(e: KeyboardEvent, b: Binding): boolean {
 export const modLabel = isMac ? "⌘" : "Ctrl";
 
 const KEY_LABELS: Record<string, string> = {
+    " ": "Space",
     "\\": "\\",
     ",": ",",
     "/": "/",
@@ -380,6 +451,7 @@ export const aiShortcutLabel = isWindows ? "Alt+J" : withMod("J");
 // ── CodeMirror ───────────────────────────────────────────────────────────────
 
 const CM_KEY: Record<string, string> = {
+    " ": "Space",
     "\\": "\\",
     "/": "/",
 };
