@@ -154,20 +154,16 @@ To @leewaichong and @Gracy769 for their fixes, and to @Schadenfreund, @trymeoute
 
 ### Android: one-time reinstall (please read before updating)
 
-This Android update is signed with a new key, so Android will not install it
-over version 1.0.50 ("App not installed"). You need to uninstall 1.0.50
-first, and **uninstalling deletes the notes stored inside the app**, so save
-them out first:
+Android 1.0.51 changed signing keys. Android cannot install it over 1.0.50.
 
-1. In Paperling 1.0.50, open each note and choose **Menu → Save as… → Save to
-   Downloads**. This saves the note as a `.md` file in your Downloads folder,
-   which is kept when the app is removed.
-2. Uninstall Paperling 1.0.50, then install `Paperling_1.0.51_aarch64.apk`.
-3. Open your notes again with **Menu → Open from device…** and pick them from
-   Downloads.
+**Updated backup advice for 1.0.50.** Keep the old app installed until you
+verify every backup outside Paperling. **Save to Downloads** can fail in
+1.0.50. Edits to device files may exist only in the app, and uninstalling
+deletes private notes. Before reopening originals, follow the
+[backup and reinstall guide](release-notes/v1.6.0.md#before-you-update).
 
-The new key is stored permanently, so future Android updates install
-normally over this one. Desktop (Windows, macOS, Linux) updates as usual.
+Later Android releases can update 1.0.51 in place. The signing change did
+not affect desktop updates.
 
 ### Added
 

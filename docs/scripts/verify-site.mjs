@@ -221,6 +221,9 @@ async function checkLinks(path, document) {
 // WEB-48. The public release can still be one version behind this preview.
 // Compare the rendered cards with the inventory checked for this build.
 export function checkDownloads(page, files) {
+  // WEB-51. The icon in the README heading makes #installation a dead link.
+  const warning = page.querySelector(`.prose a[href="${SITE.repo}#if-your-system-shows-a-warning"]`);
+  assert.match(warning?.textContent ?? "", /\bwarning\b/i, "README warning link");
   const packages = {
     Windows: ["x64-setup.exe", "arm64-setup.exe", "x64_en-US.msi", "arm64_en-US.msi", "x64-portable.zip"],
     macOS: ["universal.dmg"],
