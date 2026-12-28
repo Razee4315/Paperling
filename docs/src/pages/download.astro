@@ -5,20 +5,21 @@ import Icon from "../components/Icon.astro";
 import app from "../../../package.json";
 import { SITE, url } from "../lib/site";
 
+const warningGuide = SITE.repo + "#if-your-system-shows-a-warning";
 const platforms = [
   {
     name: "Windows",
     note: "Check System type in Settings → System → About. On an Intel or AMD PC, choose x64-setup.exe. For Windows on ARM, including Snapdragon laptops, choose arm64-setup.exe.",
     formats: "x64-setup.exe · arm64-setup.exe · .msi · x64-portable.zip",
     steps:
-      "If you installed with an .msi or use a managed PC, choose the matching .msi package, such as x64_en-US.msi. Mixing .msi and setup.exe can leave two entries in Windows. For an x64 copy without an installer, extract x64-portable.zip.",
+      "If you installed with an .msi, choose the matching package, such as x64_en-US.msi. On a managed PC, follow your administrator’s instructions. Mixing .msi and setup.exe can leave two entries in Windows. For a portable x64 copy, extract x64-portable.zip into a new folder.",
   },
   {
     name: "macOS",
     note: "A universal download for Apple Silicon and Intel Macs.",
     formats: "universal.dmg",
     steps:
-      "Open the .dmg and copy Paperling into Applications. The app is not Apple-notarized. Read the installation notes in the repository if macOS blocks it.",
+      "Open the .dmg and copy Paperling into Applications. Apple has not notarized this app. If macOS reports damage or malware, stop.",
   },
   {
     name: "Linux",
@@ -68,11 +69,19 @@ const platforms = [
             <span aria-hidden="true">+</span>
           </summary>
           <p>{p.note}</p>
+          {p.name === "Windows" && (
+            <p>
+              <strong>Installed through the Microsoft Store or Scoop?</strong>{" "}
+              Update there. On portable and Scoop copies of 1.4 or earlier, skip{" "}
+              <strong>Update now</strong> to avoid installing a second copy.
+            </p>
+          )}
           {p.name === "Android" && (
             <>
               <p>
-                <strong>On 1.5.0?</strong> Save open notes. Install the new APK
-                over the existing app to keep your private Notes.
+                <strong>On 1.0.51 or later, including 1.5.0?</strong> Save open
+                notes and install the new APK over the existing app. Uninstalling
+                or clearing app data deletes private Notes.
               </p>
               <p>
                 <strong>Updating from 1.0.50?</strong> The signing key changed.
@@ -95,6 +104,9 @@ const platforms = [
             </>
           )}
           <p>{p.steps}</p>
+          {p.name === "macOS" && (
+            <a class="text-link warning-guide" href={warningGuide}>About macOS security warnings ↗</a>
+          )}
           <a class="text-link" href={SITE.releases}>
             Find {p.name} downloads ↗
           </a>
@@ -107,7 +119,7 @@ const platforms = [
         <p>
           The Windows installer on GitHub is unsigned and the Mac app is
           not Apple-notarized. Read{" "}
-          <a href={SITE.repo + "#if-your-system-shows-a-warning"}>what to do if your system shows a warning</a>.
+          <a href={warningGuide}>what to do if your system shows a warning</a>.
           Stop if you cannot verify the source or your system reports a
           malicious or modified file.
         </p>
@@ -219,6 +231,9 @@ const platforms = [
     min-height: 44px;
     overflow-wrap: anywhere;
     margin-bottom: 26px;
+  }
+  .platform .warning-guide {
+    margin-bottom: 0;
   }
   @media (max-width: 760px) {
     .release {

@@ -236,7 +236,11 @@ export function checkDownloads(page, files) {
   for (const [platform, suffixes] of Object.entries(packages)) {
     const card = page.querySelector(`.packages details.platform#${platform.toLowerCase()}`);
     assert.equal(card?.querySelector("summary strong")?.textContent.trim(), platform);
-    assert.equal(card.querySelector("a.text-link")?.getAttribute("href"), link, `${platform} release link`);
+    // WEB-52. macOS has a separate help link before its download.
+    const download = card.querySelector("a.text-link:not(.warning-guide)");
+    assert.equal(download?.getAttribute("href"), link, `${platform} release link`);
+    if (platform === "macOS")
+      assert.equal(card.querySelector("a.warning-guide")?.getAttribute("href"), warning.getAttribute("href"), "macOS warning link");
     // Both Windows architectures share one visible .msi label.
     const labels = new Set(suffixes.map((name) => name.endsWith(".msi") ? ".msi" : name));
     const text = card.querySelector("summary span:not([aria-hidden])")?.textContent;
