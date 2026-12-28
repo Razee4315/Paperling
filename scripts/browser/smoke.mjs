@@ -1652,8 +1652,13 @@ async function site(page, phone) {
             pressed: [...node.querySelectorAll("button[aria-pressed=true]")].map((b) => b.dataset.mode),
             sourceInert: node.querySelector("#note").inert,
             previewInert: node.querySelector("#preview").inert,
+            sourceTabIndex: node.querySelector("#note").tabIndex,
+            previewTabIndex: node.querySelector("#preview").tabIndex,
         }));
-        assert.deepEqual(state, { mode, pressed: [mode], sourceInert: mode === "Reader", previewInert: mode === "Edit" });
+        assert.deepEqual(state, {
+            mode, pressed: [mode], sourceInert: mode === "Reader", previewInert: mode === "Edit",
+            sourceTabIndex: mode === "Reader" ? -1 : 0, previewTabIndex: mode === "Edit" ? -1 : 0,
+        });
     }
     // Split is already selected on first paint. Return from Reader so
     // a dead Split control or a still-inert textarea cannot pass.
@@ -1724,6 +1729,47 @@ async function site(page, phone) {
     await positionDemo();
     await capture(page, prefix + "-reader");
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+}
+
+// WEB-42. Block only scripts requested after the initial page has loaded,
+// independent of the parser bundle's filename. Focusing the demo link
+// should start loading the preview before it scrolls into view.
+async function demoFallback(page) {
+    // Keep the editor outside the preload margin for this focus test,
+    // regardless of the initial layout. Other observers still run.
+    await page.addInitScript(() => {
+        window.IntersectionObserver = class extends IntersectionObserver {
+            observe(target) {
+                if (target.id !== "editor") super.observe(target);
+            }
+        };
+    });
+    await page.goto(base);
+    await page.locator("#editor[data-ready]").waitFor({ state: "attached" });
+    const plain = page.locator("#preview[data-plain]:not([aria-busy])");
+    assert.equal(await plain.count(), 1);
+    let blocked = false;
+    await page.route("**/*", (route) => {
+        if (route.request().resourceType() !== "script") return route.fallback();
+        blocked = true;
+        return route.abort();
+    });
+    const jump = page.locator('.hero-actions a[href="#editor"]');
+    await jump.focus();
+    await page.locator("#local").filter({ hasText: "formatted preview couldn't load" }).waitFor();
+    assert.ok(blocked, "The demo should request the preview script on focus");
+    assert.equal(await plain.count(), 1, "The failed preview must settle in plain text mode");
+    await jump.press("Enter");
+    const note = page.locator("#note");
+    const draft = "**Keep this**\n<img src='private.png'>";
+    await note.fill(draft);
+    await button(page.locator("#demo"), "Reader").click();
+    assert.equal(await page.locator("#preview").textContent(), draft);
+    assert.equal(await page.locator("#preview *").count(), 0);
+    await page.locator("#reset").click();
+    assert.notEqual(await note.inputValue(), draft);
+    await page.locator("#reset").click();
+    assert.equal(await note.inputValue(), draft);
 }
 
 async function siteGuides(page) {
@@ -1841,6 +1887,7 @@ try {
     } else {
         await scenario("public-site", 1280, 800, (page) => site(page, false), { motion: "no-preference" });
         await scenario("public-site-mobile", 375, 760, (page) => site(page, true), { touch: true });
+        await scenario("website-demo-fallback", 375, 760, demoFallback, { touch: true });
         await scenario("website-guides", 1280, 800, siteGuides);
         await scenario("website-guides-mobile", 375, 760, siteGuides, { touch: true });
         await scenario("small-phone", 320, 568, smallSite, { touch: true });

@@ -64,7 +64,7 @@ def sdk_tool(group, name):
 
 SIGNER = sdk_tool("build-tools", "apksigner")
 ANALYZER = sdk_tool("cmdline-tools", "bin/apkanalyzer")
-if sys.argv[1:] != ["release"]:
+if sys.argv[1:] in (["project"], ["apk"]):
     # Only Android Test Build runs the resource table and bridge checks.
     AAPT = sdk_tool("build-tools", "aapt2")
     DEXDUMP = sdk_tool("build-tools", "dexdump")
@@ -117,15 +117,32 @@ def validate_manifest(root, apk=None):
         validate_identity(root)
 
 
-def validate_identity(root):
+def version_code(version):
+    # ANDR-REL-04. Tauri derives this from semver. Android uses the numeric
+    # code to reject downgrades even if the displayed version looks correct.
+    check(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "Expected a three-part Android version")
+    major, minor, patch = map(int, version.split("."))
+    code = major * 1_000_000 + minor * 1_000 + patch
+    check(1 <= code <= 2_100_000_000, "Android versionCode outside the supported range")
+    return code
+
+
+def validate_identity(root, *, previous=False):
     app = root.find("application")
     check(app is not None, "Missing application")
-    check(root.get("package") == PACKAGE and root.get(ANDROID + "versionName") == VERSION,
+    version = root.get(ANDROID + "versionName", "")
+    check(root.get("package") == PACKAGE and (previous or version == VERSION),
           "APK identity/version differs from the Tauri config")
+    code = version_code(version)
+    check(root.get(ANDROID + "versionCode") == str(code) and root.get(ANDROID + "versionCodeMajor", "0") == "0",
+          f"APK versionCode must be {code} for {version}")
+    if previous:
+        check(code < version_code(VERSION), "Expected a strictly older Android release for the upgrade")
     sdk = root.find("uses-sdk")
     check(sdk is not None and sdk.get(ANDROID + "minSdkVersion") == str(MIN_SDK),
           "APK minimum SDK differs from the Android config")
     check(app.get(ANDROID + "debuggable", "false") == "false", "Unexpected debuggable APK")
+    return code
 
 
 def validate_rules():
@@ -318,7 +335,7 @@ def validate_apk(apk):
 
     with apk.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    print(f"{apk.name}: {PACKAGE} {VERSION}, min SDK {MIN_SDK}, ARM64")
+    print(f"{apk.name}: {PACKAGE} {VERSION}, versionCode {version_code(VERSION)}, min SDK {MIN_SDK}, ARM64")
     print(f"APK SHA-256: {digest}")
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write(f"### {apk.name}\n\nARM64 test APK for {PACKAGE} {VERSION}, min SDK {MIN_SDK}.\n\n"
@@ -339,6 +356,25 @@ def select_release(apks):
 
 
 def test_release_guards():
+    check(version_code("1.5.0") == 1_005_000 and version_code("1.6.3") == 1_006_003,
+          "Unexpected Tauri versionCode formula")
+    root = XML.Element("manifest", {"package": PACKAGE, ANDROID + "versionName": VERSION})
+    XML.SubElement(root, "application")
+    XML.SubElement(root, "uses-sdk", {ANDROID + "minSdkVersion": str(MIN_SDK)})
+    code = version_code(VERSION)
+    root.set(ANDROID + "versionCode", str(code))
+    validate_identity(root)
+    for value, previous in ((str(code), True), (str(code - 1), False), ("", False)):
+        root.set(ANDROID + "versionCode", value)
+        try:
+            validate_identity(root, previous=previous)
+        except SystemExit:
+            continue
+        sys.exit("::error::Invalid versionCode or same-version upgrade accepted")
+    root.set(ANDROID + "versionName", "1.0.0")
+    root.set(ANDROID + "versionCode", "1000000")
+    validate_identity(root, previous=True)
+
     universal = Path("app-universal-release.apk")
     arm64 = Path("app-arm64-release.apk")
     for apk in (universal, arm64, Path("release.apk"), Path("app_release.arm64.apk")):
@@ -377,6 +413,16 @@ def test_release_guards():
                 check(not error, f"Invalid APK fixture accepted ({error})")
 
 
+def validate_signed_apk(apk, *, previous=False):
+    verify_signer(apk, release=True)
+    root = XML.fromstring(subprocess.check_output([ANALYZER, "manifest", "print", apk]))
+    code = validate_identity(root, previous=previous)
+    with ZipFile(apk) as archive:
+        validate_arm64(archive)
+    print(f"Verified {apk.name} for {PACKAGE} {root.get(ANDROID + 'versionName')}, "
+          f"versionCode {code}, min SDK {MIN_SDK}, ARM64")
+
+
 def stage_release():
     check(os.environ["VERSION"] == VERSION and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", VERSION),
           "Release version differs from the Tauri configuration or is invalid")
@@ -392,12 +438,7 @@ def stage_release():
     directory.mkdir()
     target = directory / f"Paperling_{VERSION}_aarch64.apk"
     shutil.copyfile(source, target)
-    verify_signer(target, release=True)
-    manifest = subprocess.check_output([ANALYZER, "manifest", "print", target])
-    validate_identity(XML.fromstring(manifest))
-    with ZipFile(target) as archive:
-        validate_arm64(archive)
-    print(f"Verified {target.name} for {PACKAGE} {VERSION}, min SDK {MIN_SDK}, ARM64")
+    validate_signed_apk(target)
 
 
 def stage_apks():
@@ -424,5 +465,8 @@ elif sys.argv[1:] == ["apk"]:
     stage_apks()
 elif sys.argv[1:] == ["release"]:
     stage_release()
+elif len(sys.argv) == 4 and sys.argv[1] == "upgrade":
+    validate_signed_apk(Path(sys.argv[2]), previous=True)
+    validate_signed_apk(Path(sys.argv[3]))
 else:
-    sys.exit("Usage: verify.py project|apk|release")
+    sys.exit("Usage: verify.py project|apk|release|upgrade <previous.apk> <candidate.apk>")

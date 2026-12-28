@@ -108,6 +108,10 @@ export const features = [
         "A local service can still log or forward requests. Check the endpoint before sending a private note. Test connection sends a short prompt without your note or chat.",
       ],
       [
+        "Switching providers",
+        "Paperling 1.6.0 uses a saved key only at the service address you approved. Chats also belong to the note you opened. In 1.5 and earlier, clear the API key before switching providers and start a new chat when changing providers or notes.",
+      ],
+      [
         "Review changes",
         "Use Ask for questions or Agent for suggested changes. Review each change in the editor and accept or reject it. Autosave can write accepted changes. Start a new chat when you switch projects or accounts.",
       ],
@@ -140,7 +144,7 @@ export const features = [
       ],
       [
         "Search before replacing",
-        "Find in Files searches for literal text. It checks up to 5,000 files on disk, skips dotfiles and files over 5 MiB, and includes eligible open drafts. Results list up to 300 matching files. Each shows at most 50 matching lines. Replace can change every match in the listed files, including lines outside the preview.",
+        "Find in Files searches for literal text in up to 5,000 files on disk, skipping dotfiles and files over 5 MiB. Paperling 1.6.0 also checks eligible open drafts. In 1.5 and earlier, save first and review your matches. Those versions search the files on disk and ignore spaces at either end of your search. Results list up to 300 files with up to 50 matching lines each. Replace can change every match in the listed files, including lines outside the preview.",
       ],
       [
         "Keep sync a separate choice",

@@ -67,7 +67,7 @@ import { SITE, url } from "../lib/site";
         <p>
           Updating from version 1.0.50? The signing key changed. <strong>Back up
           each private note before uninstalling.</strong> See the{" "}
-          <a href={url("download/")}>download instructions</a> for that version.
+          <a href={url("download/#android")}>Android upgrade instructions</a>.
         </p>
         <h2>Open and edit a note</h2>
         <p>
@@ -114,16 +114,21 @@ import { SITE, url } from "../lib/site";
           <strong>Settings → Editor → Load remote images</strong> before opening
           a document.
         </p>
-        <h2>If a save fails</h2>
+        <h2 id="save-fails">If a save fails</h2>
         <p>
-          Paperling compares the original file's contents with the version you
-          opened before writing, then reads the result back to check it. A
+          Before saving to a device file, Paperling 1.6.0 checks whether the
+          original has changed. It reads the file again to verify the save. A
           provider can refuse access, time out or stop partway through a write.
           Another app can also change the file between checks. Avoid editing
           the same note on two devices at once. Paperling shows a short
           message for provider errors and filters the provider’s technical
           details. File names can still appear on screen. Remove private
           details before sharing a screenshot.
+        </p>
+        <p>
+          <strong>Using 1.5 or earlier?</strong> These versions lack the save
+          checks and recovery copy described here. Save your edits under a new
+          name and open the copy outside Paperling to check it.
         </p>
         <ol>
           <li>
@@ -137,7 +142,7 @@ import { SITE, url } from "../lib/site";
             version history before retrying.
           </li>
           <li>
-            If Paperling reports a recovered file, look in Notes for the
+            If Paperling 1.6.0 reports a recovered file, look in Notes for the
             indicated <code>Recovered-</code> file. This is a copy of the
             original before the write. A cloud service can still be updating
             the file even if the original looks unchanged. Keep the recovered

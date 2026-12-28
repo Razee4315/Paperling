@@ -9,10 +9,12 @@ name: Release
 # not offer it until it is published by hand:
 #   1. Merge the version bump and changelog to main, then run this workflow.
 #   2. Wait for "Check the draft": every file is there and latest.json is right.
-#   3. Download and try those exact files:
+#   3. Run Verify draft on main with the numeric draft ID from this run.
+#      Check the results and try the same files for manual verification:
 #        gh release download vX.Y.Z -R Razee4315/Paperling -D <folder>
 #   4. Publish, which also creates the tag on the commit that was built:
 #        gh release edit vX.Y.Z -R Razee4315/Paperling --draft=false --latest
+#   5. Dispatch Deploy docs to Pages on main once this tag is latest.
 # To replace a bad draft, push the fix to main and run the workflow again: it
 # deletes the old draft first. A published release is never touched.
 on:
@@ -38,10 +40,11 @@ jobs:
       release_id: ${{ steps.draft.outputs.release_id }}
     steps:
       - name: Refuse to release from any other branch
-        if: github.ref != 'refs/heads/main'
         run: |
-          echo "::error::Releases are built from main. Start the workflow with main selected."
-          exit 1
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Releases are built from main. Start the workflow with main selected."
+            exit 1
+          fi
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -145,10 +148,10 @@ jobs:
             echo "### Installation"
             echo "- **Windows (almost every PC, Intel or AMD):** \`Paperling_${VERSION}_x64-setup.exe\`"
             echo "- **Windows on ARM only (such as Snapdragon laptops):** \`Paperling_${VERSION}_arm64-setup.exe\`. Not sure? Settings → System → About → System type: \"x64-based\" means use x64."
-            echo "- **Windows, already installed from the \`.msi\`, or managed PCs:** \`Paperling_${VERSION}_x64_en-US.msi\`. Use one installer type, not both."
-            echo "- **Linux:** \`.deb\` or \`.AppImage\`"
+            echo "- **Windows MSI installations:** Use \`Paperling_${VERSION}_x64_en-US.msi\` on Intel or AMD, or \`Paperling_${VERSION}_arm64_en-US.msi\` on ARM. Stick with the installer type you already use."
+            echo "- **Linux (x86-64):** \`.deb\`, \`.rpm\` or \`.AppImage\`"
             echo "- **macOS:** \`.dmg\` (Apple Silicon + Intel, universal)"
-            echo "- **Android:** \`Paperling_${VERSION}_aarch64.apk\` attached below (arm64-v8a; allow \"install unknown apps\" once)"
+            echo "- **Android (ARM64):** \`Paperling_${VERSION}_aarch64.apk\`. On 1.0.50, back up private notes before uninstalling. See the full notes. On newer versions, update in place."
             echo ""
             echo "See the [CHANGELOG](https://github.com/Razee4315/Paperling/blob/main/CHANGELOG.md) for the full history."
             echo "__PAPERLING_NOTES__"
@@ -267,23 +270,15 @@ jobs:
         with:
           tauriScript: bun run tauri
           releaseId: ${{ needs.check-and-bump.outputs.release_id }}
-          # Must be the real tag, not v__VERSION__: with releaseId set the
-          # action does not fill in the placeholder, and it needs the tag to
-          # write /download/vX.Y.Z/ links in latest.json (a draft's own links
-          # contain a temporary "untagged-" name that stops working).
           tagName: v${{ needs.check-and-bump.outputs.version }}
           releaseName: 'Paperling v${{ needs.check-and-bump.outputs.version }}'
           releaseBody: ${{ needs.check-and-bump.outputs.notes }}
           args: ${{ matrix.args }}
           releaseDraft: true
           prerelease: false
-          includeUpdaterJson: true
-          # INST-02: installed copies get their own kind of update (the
-          # windows-x86_64-msi and -nsis entries). This only sets the plain
-          # windows-x86_64 entry, which the portable .exe falls back to. The
-          # setup.exe notices an installed .msi and replaces it; the .msi
-          # does not notice a setup.exe install and would sit next to it.
-          updaterJsonPreferNsis: true
+          # REL-04: all platforms still upload the signed installers. Only
+          # check-draft writes latest.json once every signature is available.
+          includeUpdaterJson: false
 
       - name: Package portable zip (Scoop)
         # Portable zip of the unpacked app for Scoop and direct download
@@ -429,10 +424,8 @@ jobs:
           gh release upload "v${VERSION}" "dist-apk/Paperling_${VERSION}_aarch64.apk" --clobber
 
   # ─── Job 4: Check the draft ─────────────────────────────────
-  # REL-02: the four desktop jobs each download, extend and re-upload
-  # latest.json. Two finishing in the same few seconds can drop each other's
-  # entries, and those users would silently stop getting updates. This fails
-  # the run if a file, an updater entry, a link or a signature is wrong.
+  # REL-02/04: four concurrent read-modify-writes could lose a platform.
+  # Build the manifest once and check the actual download independently.
   check-draft:
     name: Check the draft
     needs: [check-and-bump, release, android]
@@ -443,6 +436,14 @@ jobs:
         with:
           ref: ${{ needs.check-and-bump.outputs.sha }}
 
+      - name: Assemble the updater manifest from the signed packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ needs.check-and-bump.outputs.release_id }}
+          RELEASE_SHA: ${{ needs.check-and-bump.outputs.sha }}
+          VERSION: ${{ needs.check-and-bump.outputs.version }}
+        run: node scripts/write-updater.mjs "$VERSION"
+
       - name: Check every file and the updater manifest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -451,13 +452,19 @@ jobs:
 
       - name: Say what to do next
         env:
+          DRAFT_ID: ${{ needs.check-and-bump.outputs.release_id }}
           VERSION: ${{ needs.check-and-bump.outputs.version }}
         run: |
           {
             echo "## Draft v$VERSION is ready to test"
-            echo "It is not public yet. Download the files, try them, then publish:"
+            echo "Run Verify draft on main for draft $DRAFT_ID. Check the results and actual downloads before publishing."
             echo '```'
+            echo "gh workflow run verify-draft.yml --ref main -R $GITHUB_REPOSITORY -f draft_id=$DRAFT_ID"
             echo "gh release download v$VERSION -R $GITHUB_REPOSITORY -D paperling-$VERSION"
+            echo '```'
+            echo "Only after verification succeeds, publish and roll out the matching website."
+            echo '```'
             echo "gh release edit v$VERSION -R $GITHUB_REPOSITORY --draft=false --latest"
+            echo "gh workflow run deploy-docs.yml --ref main -R $GITHUB_REPOSITORY"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

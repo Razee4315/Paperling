@@ -7,7 +7,8 @@
 # Usage: ./scripts/test-windows-setup.ps1 -Dir <folder with one *-setup.exe> -Expect Installs|Refuses
 param(
     [Parameter(Mandatory = $true)][string]$Dir,
-    [Parameter(Mandatory = $true)][ValidateSet("Installs", "Refuses")][string]$Expect
+    [Parameter(Mandatory = $true)][ValidateSet("Installs", "Refuses")][string]$Expect,
+    [string]$PreviousSetup
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,9 +21,9 @@ if ($setup.Count -ne 1) { throw "Expected one *-setup.exe in $Dir, found $($setu
 $exe = Join-Path $env:LOCALAPPDATA "Paperling\paperling.exe"
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Paperling"
 
-function Invoke-Setup([string]$Arguments) {
-    Write-Host "Running $($setup[0].Name) $Arguments"
-    $p = Start-Process $setup[0].FullName -ArgumentList $Arguments -PassThru -Wait
+function Invoke-Setup([string]$Arguments, $Installer = $setup[0]) {
+    Write-Host "Running $($Installer.Name) $Arguments"
+    $p = Start-Process -FilePath $Installer.FullName -ArgumentList $Arguments -PassThru -Wait -WindowStyle Hidden
     Write-Host "Exit code $($p.ExitCode)"
     return $p.ExitCode
 }
@@ -47,11 +48,28 @@ if ($setup[0].Name -cne "$prefix-setup.exe" -or $setup[0].Length -eq 0 -or
 }
 Write-Host "Verified $($setup[0].Name) and $($msi[0].Name)"
 
-# Second run: what an update over an existing install looks like.
+# INST-08. Test Build exercises a clean install. A signed draft must also
+# replace the previous public executable, even if NSIS returns success early.
+$first = $setup[0]
+$expected = $config.version
+if ($PreviousSetup) {
+    $first = Get-Item -LiteralPath $PreviousSetup
+    if ($first.Name -cnotmatch "^Paperling_([0-9]+[.][0-9]+[.][0-9]+)_${arch}-setup[.]exe$") {
+        throw "Expected a previous $arch installer"
+    }
+    $expected = $Matches[1]
+    if ([version]$expected -ge [version]$config.version) { throw "Previous installer must be older" }
+}
 foreach ($arguments in "/S", "/S /UPDATE") {
-    $code = Invoke-Setup $arguments
+    $code = Invoke-Setup $arguments $first
     if ($code -ne 0) { throw "Expected exit code 0 for $arguments, got $code" }
     if (-not (Test-Path $exe)) { throw "$exe is missing after $arguments" }
     if (-not (Test-Path $uninstallKey)) { throw "No uninstall entry after $arguments" }
+    $info = (Get-Item -LiteralPath $exe).VersionInfo
+    $actual = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)"
+    if ($actual -cne $expected) { throw "Expected Paperling $expected after $arguments, got $actual" }
+    Write-Host "Verified installed Paperling $actual"
+    $first = $setup[0]
+    $expected = $config.version
 }
 Write-Host "OK: installed and updated"

@@ -24,7 +24,7 @@ import { SITE, url } from "../lib/site";
         use the network.
       </p>
       <p>
-        Updated 27 December 2026. This page covers the current app source and
+        Updated 28 December 2026. This page covers Paperling 1.6.0 and this
         website. Earlier releases may handle data differently.
       </p>
     </header>
@@ -114,7 +114,7 @@ import { SITE, url } from "../lib/site";
           A cloud provider can receive reads and writes and keep its own
           versions. If a write cannot be verified, a recovery copy of the
           previous version may remain in private Notes.
-          See <a href={url("markdown-viewer-android/")}>Android recovery steps</a>.
+          See <a href={url("markdown-viewer-android/#save-fails")}>Android recovery steps</a>.
         </p>
         <p>
           The app asks Android to exclude private Notes, browser storage, the
@@ -127,6 +127,12 @@ import { SITE, url } from "../lib/site";
         </p>
 
         <h2 id="ai">Optional desktop AI</h2>
+        <p>
+          <strong>Using 1.5 or earlier?</strong> A saved key or previous chat
+          can carry over to another service. Clear the API key in Settings → AI
+          before changing providers. Start a new chat when changing providers,
+          accounts or notes.
+        </p>
         <p>
           AI is off by default on Windows, macOS and Linux. The Android
           interface has no AI features. When you enable AI and send a request,
@@ -185,7 +191,7 @@ import { SITE, url } from "../lib/site";
           out of both. Use the API key field. URLs can include one public
           version parameter such as <code>?api-version=2025-01-01-preview</code>.
           Other query parameters, embedded credentials and fragments are
-          rejected. Paperling stores one key in Windows Credential Manager,
+          rejected. Paperling 1.6.0 stores one key in Windows Credential Manager,
           macOS Keychain or Linux Secret Service when available and reads
           it into memory for requests. It stores the full normalized address
           with the key and checks a matching version marker in local settings.

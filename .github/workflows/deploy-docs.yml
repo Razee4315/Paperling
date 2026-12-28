@@ -31,6 +31,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.live.outputs.published }}
     defaults:
       run:
         working-directory: docs
@@ -65,16 +67,36 @@ jobs:
       - name: Verify pages, links and search metadata
         run: bun run verify
 
+      # WEB-43: a release can spend hours in draft after the version lands on
+      # main. Keep the last public site until the matching tag is latest, then
+      # dispatch this workflow on main to roll out the new download guidance.
+      - name: Check the public download version
+        id: live
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          version="v$(jq -er .version ../package.json)"
+          if [[ "$tag" == "$version" ]]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "Verified $version. Keeping the live site at $tag until publication." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Configure Pages
+        if: steps.live.outputs.published == 'true' && github.ref == 'refs/heads/main'
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
 
       - name: Upload artifact
+        if: steps.live.outputs.published == 'true' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
         with:
           path: docs/dist
 
   deploy:
     needs: build
+    if: needs.build.outputs.published == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -83,3 +105,31 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+  verify-live:
+    needs: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.0"
+      - working-directory: docs
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Check public pages, version, sitemap, host robots and HTTP 404
+        working-directory: docs
+        run: |
+          # WEB-44: Pages edge caches can briefly serve the previous release.
+          for delay in 0 15 30 60 90; do
+            sleep "$delay"
+            if node scripts/verify-site.mjs https://razee4315.github.io/Paperling/; then exit 0; fi
+          done
+          exit 1

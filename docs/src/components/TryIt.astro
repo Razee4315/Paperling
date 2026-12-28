@@ -147,7 +147,7 @@ const modes = ["Reader", "Split", "Edit"];
       </div>
     </div>
     <div class="fine demo-info">
-      <p id="local">
+      <p id="local" role="status">
         This browser demo shows basic Markdown. Links and images stay inactive.
         Copy your text before leaving the page.
       </p>
@@ -157,20 +157,29 @@ const modes = ["Reader", "Split", "Edit"];
   </div>
 </section>
 <script>
-  import { renderNote, sample } from "../lib/note";
   import { preference } from "../scripts/motion";
 
+  const editor = document.querySelector<HTMLElement>("#editor")!;
   const app = document.querySelector<HTMLElement>("#demo")!;
   const note = document.querySelector<HTMLTextAreaElement>("#note")!;
-  const preview = document.querySelector("#preview")!;
+  const sample = note.defaultValue;
+  const preview = document.querySelector<HTMLElement>("#preview")!;
   const reset = document.querySelector<HTMLButtonElement>("#reset")!;
   const resetLabel = reset.querySelector("span")!;
   const count = document.querySelector<HTMLElement>("#demo-count")!;
   const warning = document.querySelector<HTMLElement>("#demo-warning")!;
   let previous: string | undefined;
+  let renderNote: typeof import("../lib/note").renderNote | undefined;
+
+  // WEB-42. Editing, reset and navigation work even before the Markdown
+  // parser arrives. replaceChildren treats a string as plain text.
+  function showPreview() {
+    preview.replaceChildren(renderNote ? renderNote(document, note.value) : note.value);
+    preview.toggleAttribute("data-plain", !renderNote);
+  }
 
   function update() {
-    preview.replaceChildren(renderNote(document, note.value));
+    showPreview();
     resetLabel.textContent = previous === undefined ? "Reset" : "Undo reset";
     reset.disabled = previous === undefined && note.value === sample;
     count.textContent =
@@ -216,17 +225,17 @@ const modes = ["Reader", "Split", "Edit"];
     update();
     if (app.dataset.mode !== "Reader") note.focus({ preventScroll: true });
   });
-  update();
-  note.readOnly = false;
-  app.closest(".try")?.setAttribute("data-ready", "");
-
   const modes = app.querySelectorAll<HTMLButtonElement>(".modes button");
   for (const button of modes)
     button.addEventListener("click", () => {
       const mode = button.dataset.mode!;
       app.dataset.mode = mode;
       note.inert = mode === "Reader";
-      preview.toggleAttribute("inert", mode === "Edit");
+      preview.inert = mode === "Edit";
+      // Remove the collapsing pane from Tab order immediately, even
+      // on browsers without inert, before visibility changes.
+      note.tabIndex = mode === "Reader" ? -1 : 0;
+      preview.tabIndex = mode === "Edit" ? -1 : 0;
       if (mode === "Edit") note.focus({ preventScroll: true });
       for (const other of modes)
         other.setAttribute("aria-pressed", String(other === button));
@@ -313,6 +322,50 @@ const modes = ["Reader", "Split", "Edit"];
         }
       }
     });
+
+  update();
+  note.readOnly = false;
+  editor.setAttribute("data-ready", "");
+
+  // Fetch once as the demo approaches or as soon as a visitor heads
+  // straight to it. Never replace edits or paste warnings made in flight.
+  const waiting = new AbortController();
+  const { signal } = waiting;
+  let nearby: IntersectionObserver | undefined;
+  async function loadPreview() {
+    if (signal.aborted) return;
+    waiting.abort();
+    nearby?.disconnect();
+    preview.setAttribute("aria-busy", "true");
+    try {
+      renderNote = (await import("../lib/note")).renderNote;
+      showPreview();
+    } catch {
+      document.querySelector("#local")!.textContent =
+        "The formatted preview couldn't load. Both panes show plain text. Copy your text before leaving the page.";
+    } finally {
+      preview.removeAttribute("aria-busy");
+    }
+  }
+  function checkTarget() {
+    if (editor.contains(document.getElementById(location.hash.slice(1)))) void loadPreview();
+  }
+  for (const event of ["focusin", "pointerdown", "input"])
+    editor.addEventListener(event, loadPreview, { signal });
+  for (const link of document.querySelectorAll('a[href="#editor"], a[href="#demo"]')) {
+    for (const event of ["focus", "pointerdown", "click"])
+      link.addEventListener(event, loadPreview, { signal });
+  }
+  window.addEventListener("hashchange", checkTarget, { signal });
+  if (typeof IntersectionObserver === "undefined" || editor.contains(document.activeElement)) {
+    void loadPreview();
+  } else {
+    nearby = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) void loadPreview();
+    }, { rootMargin: "480px 0px" });
+    nearby.observe(editor);
+    checkTarget();
+  }
 </script>
 <style is:global>
   .repaint::view-transition-old(app),
@@ -423,6 +476,7 @@ const modes = ["Reader", "Split", "Edit"];
   .panes {
     display: grid;
     grid-template-columns: 1fr 1fr;
+    height: clamp(380px, 56vh, 540px);
     height: clamp(380px, 56svh, 540px);
     transition: grid-template-columns 0.6s var(--out);
   }
@@ -474,6 +528,10 @@ const modes = ["Reader", "Split", "Edit"];
   }
   #preview {
     font-size: 18px;
+  }
+  #preview[data-plain] {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   #preview :global(:is(h2, h3)) {
     color: var(--accent);
@@ -563,6 +621,7 @@ const modes = ["Reader", "Split", "Edit"];
     .panes {
       grid-template-columns: 100%;
       grid-template-rows: 1fr 1fr;
+      height: clamp(340px, 62vh, 560px);
       height: clamp(340px, 62svh, 560px);
       transition: grid-template-rows 0.6s var(--out);
     }
@@ -601,6 +660,7 @@ const modes = ["Reader", "Split", "Edit"];
   }
   @media (max-width: 760px) and (orientation: landscape) and (max-height: 520px) {
     .panes {
+      height: clamp(190px, calc(100vh - var(--nav-h) - 124px), 360px);
       height: clamp(190px, calc(100svh - var(--nav-h) - 124px), 360px);
     }
     textarea,

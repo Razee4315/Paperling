@@ -2,6 +2,7 @@
 import Base from "../layouts/Base.astro";
 import Mascot from "../components/Mascot.astro";
 import Icon from "../components/Icon.astro";
+import app from "../../../package.json";
 import { SITE, url } from "../lib/site";
 
 const platforms = [
@@ -47,8 +48,8 @@ const platforms = [
       <Mascot pose="read" class="heading-art" eager />
       <h1>Download Paperling</h1>
       <p>
-        Free and open source. Find the right file for your device below, then
-        choose it under Assets on GitHub Releases.
+        Free and open source. Find your {app.version} package under Assets on GitHub.
+        Skip <code>.sig</code> files and <code>latest.json</code>.
       </p>
     </header>
     <div class="packages">
@@ -71,8 +72,10 @@ const platforms = [
           {p.name === "Android" && (
             <p>
               <strong>Updating from 1.0.50?</strong> The signing key changed.
-              Before uninstalling, open each private note and choose Menu →
-              Save As → Save to Downloads. Check each copy outside Paperling.
+              Before uninstalling, open each private note. On Android 10 or later,
+              choose Menu → Save As → Save to Downloads. On older devices,
+              copy the full text in Edit and save it in another trusted app.
+              Back up linked images separately. Check each copy outside Paperling.
               If you cannot verify a backup, keep the old installation.
               Once backed up, uninstall the old version, install the new APK
               and use Menu → Open from device to reopen your copies.

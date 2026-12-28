@@ -21,7 +21,9 @@ const {
   schema = [],
 } = Astro.props;
 const canonical = absolute(path),
-  ogImage = absolute("og.png");
+  ogImage = absolute("og.png"),
+  ogImageAlt =
+    "A pencil and checklist beside “A little space. For your big ideas.” Paperling is a free, open-source Markdown editor for Windows, macOS, Linux and Android.";
 const graph = [
   {
     "@type": "WebSite",
@@ -90,14 +92,12 @@ const graph = [
     <meta property="og:image" content={ogImage} />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta
-      property="og:image:alt"
-      content="Paperling. A little space for your next big idea. Free, open-source Markdown editor."
-    />
+    <meta property="og:image:alt" content={ogImageAlt} />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={ogImage} />
+    <meta name="twitter:image:alt" content={ogImageAlt} />
     <script
       type="application/ld+json"
       set:html={JSON.stringify({

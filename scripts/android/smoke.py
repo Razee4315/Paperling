@@ -138,24 +138,71 @@ def screen(name, *required, absent=(), validate=None):
     raise RuntimeError(f"{name}: {problem or 'Layout did not settle'}, found {list(labels)[:40]}")
 
 
-def main(directory):
+def install(apk, *, upgrade=False):
+    with apk.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    print(f"{'Upgrading to' if upgrade else 'Installing'} {apk.name}, SHA-256 {digest}", flush=True)
+    flags = ["-r"] if upgrade else []
+    if b"Success" not in adb("install", "--no-incremental", *flags, str(apk), timeout=90).splitlines():
+        raise RuntimeError("APK installation failed.")
+    launch = adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity", timeout=60)
+    print(launch.decode(errors="replace"), flush=True)
+
+
+def upgrade_with_preference(previous, apk):
+    # ANDR-REL-04. The emulator uses English. A translated welcome screen
+    # therefore proves an app preference survived the package replacement.
+    # WebView doesn't reliably expose the selected state of toggle buttons.
+    install(previous)
+    welcome, full = screen("previous", "Open", "New", "Settings")
+    adb("shell", "input", "tap", *welcome["Settings"])
+    settings, view = screen("previous-settings", "Appearance")
+    # 1.5.0 focuses the search box. Dismiss its keyboard if it opened
+    # before looking up the language button in the unobstructed viewport.
+    if full[3] - view[3] >= (full[3] - full[1]) // 8:
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        settings, _ = screen("previous-languages", "Appearance", "Deutsch")
+    if "Deutsch" not in settings:
+        raise RuntimeError("Previous release has no visible German language button")
+    adb("shell", "input", "tap", *settings["Deutsch"])
+    screen("previous-german", "Darstellung", "Sprache", absent=("Appearance",))
+
+    install(apk, upgrade=True)
+    # Older dialogs can expose the controls behind them. Require the
+    # translated welcome on its own before touching the upgraded UI.
+    welcome, _ = screen("upgraded-german", "Öffnen", "Neu", "Einstellungen",
+                        absent=("Open", "New", "Darstellung", "Einstellungen schließen"))
+    adb("shell", "input", "tap", *welcome["Einstellungen"])
+    settings, _ = screen("upgraded-settings", "Darstellung", "English")
+    adb("shell", "input", "tap", *settings["English"])
+    screen("upgraded-english", "Appearance", "Close settings")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+
+
+def main(directory, previous=None):
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("ANDROID_SERIAL") != SERIAL:
         sys.exit("This check requires the dedicated Actions emulator.")
     if b"paperling" not in adb("emu", "avd", "name").splitlines():
         sys.exit("Refusing to install outside the Paperling virtual device.")
     apks = list(directory.glob("*.apk"))
     if len(apks) != 1 or not apks[0].is_file() or apks[0].is_symlink():
-        sys.exit("Expected one verified test APK.")
+        sys.exit("Expected one verified APK.")
     apk = apks[0]
-    with apk.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    print(f"Installing {apk.name}, SHA-256 {digest}", flush=True)
+    if previous is not None:
+        # ANDR-REL-04. Verify both files against the same release certificate
+        # and compare their actual version codes before touching the emulator.
+        if not previous.is_file() or previous.is_symlink() or apk.samefile(previous):
+            sys.exit("Expected a separate previous release APK.")
+        subprocess.run([sys.executable, "-I", Path(__file__).with_name("verify.py"),
+                        "upgrade", previous, apk], check=True, timeout=120)
+        if adb("shell", "pm", "list", "packages", PACKAGE).strip():
+            sys.exit("The upgrade check requires a fresh emulator.")
     RESULTS.mkdir(exist_ok=True)
     try:
-        if b"Success" not in adb("install", "--no-incremental", str(apk), timeout=90):
-            raise RuntimeError("APK installation failed.")
-        launch = adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity", timeout=60)
-        print(launch.decode(errors="replace"), flush=True)
+        if previous is not None:
+            upgrade_with_preference(previous, apk)
+        else:
+            install(apk)
         welcome, _ = screen("welcome", "Open", "New", "Settings", "Menu")
         adb("shell", "input", "tap", *welcome["Settings"])
         screen("settings", "Appearance", "Close settings", validate=settings_problem)
@@ -186,6 +233,6 @@ def main(directory):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Usage: smoke.py <downloaded APK directory>")
-    main(Path(sys.argv[1]))
+    if len(sys.argv) not in (2, 3):
+        sys.exit("Usage: smoke.py <downloaded APK directory> [previous-release.apk]")
+    main(*map(Path, sys.argv[1:]))

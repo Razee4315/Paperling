@@ -2,7 +2,7 @@
 
 All notable changes to Paperling will be documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Each section here is what the GitHub release page and the in-app update
@@ -11,25 +11,23 @@ dialog show, so keep it to a handful of lines and link to the full notes in
 
 ## [Unreleased]
 
-**New**
+## [1.6.0] - 2026-12-28
 
-- Ready for the Microsoft Store: a store copy is updated by the Store, keeps its data in its own folder, and brings your settings over from the website version once.
-- AI: the switch and the panel say where your text goes, and every answer has a Report button. **Settings → AI** can delete all chats.
-- **Settings → About** has the privacy policy and the open-source licences.
+**Save open notes first.** On 1.4 or earlier, portable and Scoop users should skip **Update now** and use the ZIP or Scoop.
 
-**Fixed**
+**Use AI?** Check the address in **Settings → AI** before reconnecting your key after updating.
 
-- A link in a diagram could replace the whole app with a web page. It opens in your browser now.
-- "Load remote images" off is now off everywhere, also for `srcset`. AI answers never load an image on their own.
-- AI edits you never accepted could end up in the note. Opening Settings could delete the saved API key.
-- Replace in folder dropped spaces around the search text, and could not be stopped. A slow regular expression in Find no longer freezes the app.
-- "File changed on disk" can't be answered by the next key you type. After a crash, "Try Again" really recovers.
-- A conflict you had not answered yet is asked again after a crash, and a file Paperling can't read any more is never overwritten without asking.
-- An API key is no longer sent to another service when you switch the provider.
-- Android: saving keeps the encoding and line endings of the original file.
-- Exports include images and diagrams you have not scrolled to, and math keeps its letters.
-- Editing in Reader keeps `obsidian:` and similar links, and text like `Vec<String>`.
-- Windows contrast themes, keyboard use, small windows, right-to-left lists and readable colours for every accent.
+- Save a copy when another app changes a note. Stop a folder replacement and see what you can undo.
+- On Android, Back closes the keyboard or panel first, then lets you retrace links between open notes.
+- Use the keyboard to resize Split and review individual AI edits.
+
+[Full notes and upgrade instructions](https://github.com/Razee4315/Paperling/blob/v1.6.0/release-notes/v1.6.0.md)
+
+### Thank you
+
+Thanks to everyone who reported lost edits, confusing controls and problems opening files.
+
+[Compare all changes since 1.5.0](https://github.com/Razee4315/Paperling/compare/v1.5.0...v1.6.0)
 
 ## [1.5.0] - 2026-12-23
 

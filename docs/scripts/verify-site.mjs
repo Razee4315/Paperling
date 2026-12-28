@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { readFile, access } from "node:fs/promises";
 import { resolve, extname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseHTML } from "linkedom";
 import { paths, absolute, faqs, SITE } from "../src/lib/site.ts";
 import { moreProjects } from "../src/lib/projects.ts";
 
@@ -13,15 +12,33 @@ const remote = target?.startsWith("http");
 const dist = target && !remote
   ? resolve(target)
   : fileURLToPath(new URL("../dist/", import.meta.url));
+
+// A browser resolves links from the URL that returned 404, even when
+// GitHub Pages used /404.html as the response body. Keep the two distinct.
+export function requestUrl(path, origin = SITE.origin) {
+  const route = path === "404.html" ? "__paperling-missing__/nested/" : path;
+  return new URL(SITE.base + route, origin);
+}
+
+export function assetPath(url) {
+  assert.equal(url.origin, SITE.origin, `Self-hosted asset: ${url}`);
+  assert.ok(url.pathname.startsWith(SITE.base), `Asset base path: ${url}`);
+  const file = decodeURIComponent(url.pathname.slice(SITE.base.length));
+  assert.ok(!/[\\:]/.test(file) && file.split("/").every((p) => p && p !== "." && p !== ".."),
+    `Invalid asset path: ${url}`);
+  return file;
+}
+
+async function readRemote(url, status = 200) {
+  const response = await fetch(url, { redirect: "manual" });
+  assert.equal(response.status, status, `HTTP status for ${url}`);
+  return response.text();
+}
 async function read(path) {
   if (remote) {
-    const response = await fetch(new URL(SITE.base + path, target));
-    assert.equal(
-      response.status,
-      path === "404.html" ? 404 : 200,
-      `HTTP status for ${path}`,
-    );
-    return response.text();
+    // GitHub Pages serves the template itself with 200. Check the actual
+    // error response, including its canonical and noindex metadata.
+    return readRemote(requestUrl(path, target), path === "404.html" ? 404 : 200);
   }
   return readFile(
     resolve(dist, path.endsWith("/") || !path ? path + "index.html" : path),
@@ -31,13 +48,13 @@ async function read(path) {
 const docs = new Map();
 const titles = new Set(),
   descriptions = new Set();
-for (const path of [...paths, "404.html"]) {
+async function checkPage(path, parseHTML) {
+  const base = requestUrl(path);
   const { document } = parseHTML(await read(path));
   docs.set(path, document);
+  const meta = (selector) => document.head.querySelector(selector)?.getAttribute("content");
   const title = document.querySelector("title")?.textContent;
-  const description = document
-    .querySelector('meta[name="description"]')
-    ?.getAttribute("content");
+  const description = meta('meta[name="description"]');
   assert.ok(title && !titles.has(title), `Unique title: ${path}`);
   assert.ok(
     description && !descriptions.has(description),
@@ -47,31 +64,30 @@ for (const path of [...paths, "404.html"]) {
   descriptions.add(description);
   assert.equal(document.querySelectorAll("h1").length, 1, `Single h1: ${path}`);
   assert.equal(document.querySelector("html")?.getAttribute("lang"), "en");
+  const viewport = meta('meta[name="viewport"]')?.split(",").map((rule) => rule.trim());
+  assert.ok(viewport?.includes("width=device-width"), `Mobile viewport: ${path}`);
+  assert.ok(viewport.includes("initial-scale=1"), `Initial scale: ${path}`);
+  const canonical = document.head.querySelectorAll('link[rel="canonical"]');
+  assert.equal(canonical.length, 1, `Single canonical: ${path}`);
+  assert.equal(canonical[0].getAttribute("href"), absolute(path));
+  const sitemapLink = document.head.querySelector('link[rel="sitemap"]');
   assert.equal(
-    document.querySelector('link[rel="canonical"]')?.getAttribute("href"),
-    absolute(path),
+    new URL(sitemapLink?.getAttribute("href"), base).href,
+    absolute("sitemap.xml"),
+    `Sitemap link: ${path}`,
   );
+  assert.equal(meta('meta[property="og:url"]'), absolute(path));
+  assert.equal(meta('meta[property="og:title"]'), title);
+  assert.equal(meta('meta[name="twitter:title"]'), title);
+  const imageAlt = meta('meta[property="og:image:alt"]');
+  assert.equal(meta('meta[property="og:image"]'), absolute("og.png"), `Open Graph image: ${path}`);
+  assert.equal(meta('meta[name="twitter:image"]'), absolute("og.png"), `Twitter image: ${path}`);
+  assert.equal(meta('meta[property="og:image:width"]'), "1200");
+  assert.equal(meta('meta[property="og:image:height"]'), "630");
+  assert.ok(imageAlt?.includes(SITE.name) && imageAlt.trim() !== SITE.name, `Social image description: ${path}`);
+  assert.equal(meta('meta[name="twitter:image:alt"]'), imageAlt, `Social image alt: ${path}`);
   assert.equal(
-    document.querySelector('meta[property="og:url"]')?.getAttribute("content"),
-    absolute(path),
-  );
-  assert.equal(
-    document
-      .querySelector('meta[property="og:title"]')
-      ?.getAttribute("content"),
-    title,
-  );
-  assert.equal(
-    document
-      .querySelector('meta[name="twitter:title"]')
-      ?.getAttribute("content"),
-    title,
-  );
-  assert.equal(
-    document
-      .querySelector('meta[name="robots"]')
-      ?.getAttribute("content")
-      ?.includes("noindex"),
+    meta('meta[name="robots"]')?.includes("noindex"),
     path === "404.html",
   );
   const graph = [];
@@ -123,34 +139,42 @@ for (const path of [...paths, "404.html"]) {
   }
   const ids = [...document.querySelectorAll("[id]")].map((e) => e.id);
   assert.equal(new Set(ids).size, ids.length, `Unique IDs: ${path}`);
-  for (const img of document.querySelectorAll("img"))
+  for (const img of document.querySelectorAll("img")) {
     assert.ok(img.hasAttribute("alt"), `Image alt: ${path}`);
+    for (const dimension of ["width", "height"])
+      assert.match(img.getAttribute(dimension), /^[1-9]\d*$/, `Image ${dimension}: ${path}`);
+  }
   if (!remote) {
-    for (const asset of document.querySelectorAll(
-      'img[src], script[src], link[rel="stylesheet"], link[rel="icon"], link[rel="preload"][as="font"]',
-    )) {
-      const assetUrl = new URL(
-        asset.getAttribute("src") || asset.getAttribute("href"),
-        absolute(path),
-      );
-      assert.equal(assetUrl.origin, SITE.origin, `Self-hosted assets: ${path}`);
-      assert.ok(
-        assetUrl.pathname.startsWith(SITE.base),
-        `Asset base path: ${path}`,
-      );
-      await access(
-        resolve(
-          dist,
-          decodeURIComponent(assetUrl.pathname.slice(SITE.base.length)),
-        ),
-      );
+    const assets = [...document.querySelectorAll(
+      'img, script[src], link[rel="stylesheet"], link[rel="icon"], link[rel="preload"][as="font"]',
+    )].map((asset) => asset.getAttribute("src") || asset.getAttribute("href"));
+    // Astro emits local files with width or density descriptors. A fallback
+    // can mask a missing phone or high-density candidate in browser tests.
+    for (const image of document.querySelectorAll("img[srcset], source[srcset]")) {
+      const descriptors = new Set();
+      const byWidth = image.getAttribute("srcset").trim().endsWith("w");
+      if (byWidth) assert.ok(image.getAttribute("sizes")?.trim(), `Responsive image sizes: ${path}`);
+      for (const candidate of image.getAttribute("srcset").split(",")) {
+        const match = (byWidth ? /^(\S+)\s+([1-9]\d*)w$/ : /^(\S+)(?:\s+(\d+(?:\.\d+)?)x)?$/)
+          .exec(candidate.trim());
+        assert.ok(match, `Invalid responsive image: ${path} → ${candidate}`);
+        const size = Number(match[2] ?? 1);
+        assert.ok(size > 0 && !descriptors.has(size), `Invalid or repeated size: ${path} → ${candidate}`);
+        descriptors.add(size);
+        assets.push(match[1]);
+      }
+    }
+    for (const source of new Set(assets)) {
+      assert.ok(source, `Missing asset URL: ${path}`);
+      await access(resolve(dist, assetPath(new URL(source, base))));
     }
   }
 }
-for (const [path, document] of docs) {
+async function checkLinks(path, document) {
+  const base = requestUrl(path);
   for (const anchor of document.querySelectorAll("a[href]")) {
     const href = anchor.getAttribute("href");
-    const link = new URL(href, absolute(path));
+    const link = new URL(href, base);
     if (link.origin !== SITE.origin) continue;
     // WEB-17: sibling projects on the same github.io origin, exact casing only.
     if (moreProjects.some(([project]) => project === href)) continue;
@@ -158,7 +182,8 @@ for (const [path, document] of docs) {
       link.pathname.startsWith(SITE.base),
       `Base path retained: ${path} → ${href}`,
     );
-    const local = link.pathname.slice(SITE.base.length);
+    // A fragment like #content on the missing URL stays in this response.
+    const local = link.pathname === base.pathname ? path : link.pathname.slice(SITE.base.length);
     if (docs.has(local)) {
       if (link.hash)
         assert.ok(
@@ -168,27 +193,31 @@ for (const [path, document] of docs) {
           `Anchor exists: ${path} → ${href}`,
         );
     } else if (extname(local)) {
-      if (!remote) await access(resolve(dist, local));
+      if (!remote) await access(resolve(dist, assetPath(link)));
     } else assert.fail(`Missing internal page: ${path} → ${href}`);
   }
 }
-const sitemap = await read("sitemap.xml");
-const entries = [...sitemap.matchAll(/<loc>(.*?)<\/loc>/g)].map((m) => m[1]);
-assert.deepEqual(
-  entries.sort(),
-  paths.map(absolute).sort(),
-  "Sitemap matches every indexable page",
-);
-const lastmods = [...sitemap.matchAll(/<url>(.*?)<\/url>/g)].map(
-  (m) => /<lastmod>(\d{4}-\d{2}-\d{2})<\/lastmod>/.exec(m[1])?.[1],
-);
-assert.equal(lastmods.length, paths.length, "WEB-18: one <url> per page");
-for (const date of lastmods)
-  assert.ok(
-    date && date <= new Date().toISOString().slice(0, 10),
-    `WEB-18: every sitemap entry has a real lastmod (${date})`,
-  );
-for (const document of docs.values()) {
+export function checkSitemap(xml) {
+  // The generated format is one loc followed by one date per URL. Checking
+  // their totals separately lets one entry borrow its neighbour's location.
+  const today = new Date().toISOString().slice(0, 10);
+  const entries = [];
+  for (const [, row] of xml.matchAll(/<url>([\s\S]*?)<\/url>/g)) {
+    const fields = /^\s*<loc>([^<]+)<\/loc>\s*<lastmod>(\d{4}-\d{2}-\d{2})<\/lastmod>\s*$/.exec(row);
+    assert.ok(fields, "Expected one loc and one lastmod per sitemap URL");
+    const [, location, date] = fields;
+    const day = new Date(date + "T00:00:00Z");
+    assert.ok(
+      day.getUTCFullYear() > 0 && day.toISOString().slice(0, 10) === date && date <= today,
+      `Invalid sitemap lastmod for ${location}: ${date}`,
+    );
+    entries.push(location);
+  }
+  assert.equal(xml.match(/<loc>/g)?.length, entries.length, "Sitemap loc outside a URL");
+  assert.deepEqual(entries.sort(), paths.map(absolute).sort(), "Sitemap matches every indexable page");
+}
+
+function checkFooter(document) {
   const more = [...document.querySelectorAll(".footer-more a")].map((a) =>
     a.getAttribute("href"),
   );
@@ -198,86 +227,112 @@ for (const document of docs.values()) {
     "WEB-17: footer links to the other projects",
   );
 }
-const home = docs.get("");
-// WEB-28: the languages named to search engines are the ones the app ships.
-const app = [...home.querySelectorAll('script[type="application/ld+json"]')]
-  .flatMap((script) => JSON.parse(script.textContent)["@graph"])
-  .find((node) => node["@type"] === "SoftwareApplication");
-const locales = /LOCALES[^=]*= \[([^\]]+)\]/
-  .exec(
-    await readFile(
-      new URL("../../src/i18n/locale.ts", import.meta.url),
-      "utf8",
-    ),
-  )[1]
-  .match(/[\w-]+/g)
-  .map((code) => ({ "zh-CN": "zh-Hans", "zh-TW": "zh-Hant" })[code] ?? code);
-assert.deepEqual(app.inLanguage, locales, "App languages");
-// WEB-34: one idea per section, in this order.
-assert.deepEqual(
-  [...home.querySelectorAll("main > section")].map((section) => section.id),
-  ["top", "features", "editor", "new", "faq", "download"],
-);
-assert.equal(
-  home.querySelector("h1").textContent.replace(/\s+/g, " ").trim(),
-  "Just the page.",
-  "WEB-30: the falling marks stay out of the headline's text",
-);
-// WEB-35: the raw note and the finished page are the same words in the same order.
-// The scroll scene pairs them by position, so a mismatch would scramble it.
-const wordsIn = (selector) =>
-  [...home.querySelectorAll(selector)].map((word) => word.textContent);
-assert.ok(wordsIn("#features .raw .word").length > 20);
-assert.deepEqual(
-  wordsIn("#features .raw .word"),
-  wordsIn("#features .page .word"),
-);
-// WEB-24: keep the demo and its controls usable under the Pages base.
-for (const id of [
-  "demo",
-  "themes",
-  "note",
-  "preview",
-  "reset",
-  "compare",
-  "open-source",
-]) {
-  assert.ok(home.getElementById(id), `Missing story element: ${id}`);
+async function checkHome(home) {
+  // WEB-28: the languages named to search engines are the ones the app ships.
+  const app = [...home.querySelectorAll('script[type="application/ld+json"]')]
+    .flatMap((script) => JSON.parse(script.textContent)["@graph"])
+    .find((node) => node["@type"] === "SoftwareApplication");
+  const pkg = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
+  assert.ok(app, "Missing SoftwareApplication");
+  assert.equal(app.softwareVersion, pkg.version, "Published app version");
+  assert.equal(app.installUrl, absolute("download/"));
+  const screenshot = assetPath(new URL(app.screenshot));
+  if (!remote) await access(resolve(dist, screenshot));
+  assert.ok(!("downloadUrl" in app), "The release page is not a package download");
+  assert.equal(app.softwareHelp?.["@type"], "WebPage");
+  assert.equal(app.softwareHelp.url, absolute("guide/"));
+  const locales = /LOCALES[^=]*= \[([^\]]+)\]/
+    .exec(
+      await readFile(
+        new URL("../../src/i18n/locale.ts", import.meta.url),
+        "utf8",
+      ),
+    )[1]
+    .match(/[\w-]+/g)
+    .map((code) => ({ "zh-CN": "zh-Hans", "zh-TW": "zh-Hant" })[code] ?? code);
+  assert.deepEqual(app.inLanguage, locales, "App languages");
+  // WEB-34: one idea per section, in this order.
+  assert.deepEqual(
+    [...home.querySelectorAll("main > section")].map((section) => section.id),
+    ["top", "features", "editor", "new", "faq", "download"],
+  );
+  assert.equal(
+    home.querySelector("h1").textContent.replace(/\s+/g, " ").trim(),
+    "Just the page.",
+    "WEB-30: the falling marks stay out of the headline's text",
+  );
+  // WEB-35: the raw note and the finished page are the same words in the same order.
+  // The scroll scene pairs them by position, so a mismatch would scramble it.
+  const wordsIn = (selector) =>
+    [...home.querySelectorAll(selector)].map((word) => word.textContent);
+  assert.ok(wordsIn("#features .raw .word").length > 20);
+  assert.deepEqual(
+    wordsIn("#features .raw .word"),
+    wordsIn("#features .page .word"),
+  );
+  // WEB-24: keep the demo and its controls usable under the Pages base.
+  for (const id of [
+    "demo",
+    "themes",
+    "note",
+    "preview",
+    "reset",
+    "compare",
+    "open-source",
+  ]) {
+    assert.ok(home.getElementById(id), `Missing story element: ${id}`);
+  }
+  // Compare the Markdown a reader can copy. The serializer escapes the
+  // blockquote marker in innerHTML even when the text is identical.
+  assert.equal(
+    home.querySelector("#note").textContent.trim(),
+    docs.get("guide/").querySelector("pre code").textContent.trim(),
+  );
+  // WEB-36: every theme the app ships, and none it does not.
+  const shipped = [
+    ...(
+      await readFile(new URL("../../src/index.css", import.meta.url), "utf8")
+    ).matchAll(/^\[data-theme="(\w+)"\] \{/gm),
+  ].map(([, name]) => name);
+  assert.deepEqual(
+    [...home.querySelectorAll("#themes [data-theme]")]
+      .map((button) => button.dataset.theme.toLowerCase())
+      .sort(),
+    [...new Set(shipped)].sort(),
+  );
+  if (!remote) {
+    const card = await readFile(resolve(dist, "og.png"));
+    assert.equal(card.readUInt32BE(16), 1200, "Social card width");
+    assert.equal(card.readUInt32BE(20), 630, "Social card height");
+  }
+  const verification = "google0d979f7b74e3dae0.html";
+  assert.equal(
+    (await read(verification)).trim(),
+    `google-site-verification: ${verification}`,
+  );
 }
-// Compare the Markdown a reader can copy. The serializer escapes the
-// blockquote marker in innerHTML even when the text is identical.
-assert.equal(
-  home.querySelector("#note").textContent.trim(),
-  docs.get("guide/").querySelector("pre code").textContent.trim(),
-);
-// WEB-36: every theme the app ships, and none it does not.
-const shipped = [
-  ...(
-    await readFile(new URL("../../src/index.css", import.meta.url), "utf8")
-  ).matchAll(/^\[data-theme="(\w+)"\] \{/gm),
-].map(([, name]) => name);
-assert.deepEqual(
-  [...home.querySelectorAll("#themes [data-theme]")]
-    .map((button) => button.dataset.theme.toLowerCase())
-    .sort(),
-  [...new Set(shipped)].sort(),
-);
-if (!remote) {
-  const card = await readFile(resolve(dist, "og.png"));
-  assert.equal(card.readUInt32BE(16), 1200, "Social card width");
-  assert.equal(card.readUInt32BE(20), 630, "Social card height");
+
+function checkRobots(text, path) {
+  assert.ok(
+    text.split(/\r?\n/).some((line) => line.trim() === `Sitemap: ${absolute("sitemap.xml")}`),
+    `Missing Paperling sitemap in ${path}`,
+  );
 }
-const verification = "google0d979f7b74e3dae0.html";
-assert.equal(
-  (await read(verification)).trim(),
-  `google-site-verification: ${verification}`,
-);
-assert.ok(
-  (await read("robots.txt"))
-    .split(/\r?\n/)
-    .some((line) => line.trim() === `Sitemap: ${absolute("sitemap.xml")}`),
-  "Advertise the published sitemap to crawlers",
-);
-console.log(
-  `Verified ${docs.size} pages: metadata, canonicals, structured data, headings, links, anchors, sitemap, and search verification.`,
-);
+if (import.meta.main ?? process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { parseHTML } = await import("linkedom");
+  for (const path of [...paths, "404.html"]) await checkPage(path, parseHTML);
+  for (const [path, document] of docs) {
+    await checkLinks(path, document);
+    checkFooter(document);
+  }
+  checkSitemap(await read("sitemap.xml"));
+  await checkHome(docs.get(""));
+  checkRobots(await read("robots.txt"), SITE.base + "robots.txt");
+  // Only the host-root file controls crawling. It belongs to the separate
+  // GitHub Pages hub, so local previews and artifact checks stay offline.
+  if (remote && new URL(target).origin === SITE.origin)
+    checkRobots(await readRemote(new URL("/robots.txt", target)), "/robots.txt");
+  console.log(
+    `Verified ${docs.size} pages: metadata, canonicals, structured data, headings, links, anchors, sitemap, and search verification.`,
+  );
+}

@@ -10,6 +10,7 @@ import {
 import { comparisons } from "../src/lib/comparisons.ts";
 import { parseHTML } from "linkedom";
 import { renderNote, sample } from "../src/lib/note.ts";
+import { assetPath, checkSitemap, requestUrl } from "./verify-site.mjs";
 
 function preview(source) {
   const { document } = parseHTML("<html><body></body></html>");
@@ -72,6 +73,42 @@ test("WEB-01: preserve the homepage and resolve deep links under the GitHub proj
     url("https://github.com/Razee4315/Paperling"),
     "https://github.com/Razee4315/Paperling",
   );
+});
+test("WEB-01: canonical routes and the sitemap stay under the published project", () => {
+  // The generator and verifier share absolute(). Check its output against
+  // the deployed base independently, including case and trailing slashes.
+  const base = "https://razee4315.github.io/Paperling/";
+  assert.equal(absolute("sitemap.xml"), base + "sitemap.xml");
+  assert.equal(absolute("robots.txt"), base + "robots.txt");
+  for (const path of paths) {
+    assert.match(path, /^(?:[a-z0-9-]+\/)*$/);
+    assert.equal(absolute(path), base + path);
+  }
+});
+test("WEB-03: resolve 404 links at the requested depth and keep screenshots in this project", () => {
+  const missing = requestUrl("404.html");
+  assert.equal(new URL("#content", missing).href, missing.href + "#content");
+  assert.equal(new URL("../../guide/", missing).href, absolute("guide/"));
+  assert.notEqual(new URL("guide/", missing).href, absolute("guide/"));
+  const shot = "_astro/reader.webp";
+  assert.equal(assetPath(new URL(absolute(shot))), shot);
+  assert.notEqual(assetPath(new URL(shot, missing)), shot);
+  assert.throws(() => assetPath(new URL("/" + shot, missing)), /Asset base/);
+  assert.throws(() => assetPath(new URL("https://example.org/Paperling/" + shot)), /Self-hosted/);
+});
+test("WEB-18: every sitemap row owns one location and a genuine UTC calendar date", () => {
+  const locations = paths.map((path) => `<loc>${absolute(path)}</loc>`);
+  const sitemap = (rows) => "<urlset>" + rows.map((loc) =>
+    `<url>\n${loc}<lastmod>2024-02-29</lastmod>\n</url>`,
+  ).join("") + "</urlset>";
+  const valid = sitemap(locations);
+  checkSitemap(valid);
+  // Preserve both totals while moving the second location to the first URL.
+  const moved = [locations[0] + locations[1], "", ...locations.slice(2)];
+  assert.throws(() => checkSitemap(sitemap(moved)), /one loc/);
+  assert.throws(() => checkSitemap(valid.replace("<urlset>", "<urlset>" + locations[0])), /loc outside/);
+  for (const day of ["0000-01-01", "2023-02-29", "2024-04-31", "2024-13-01", "9999-12-31"])
+    assert.throws(() => checkSitemap(valid.replace("2024-02-29", day)), /Invalid sitemap lastmod/);
 });
 test("WEB-03: every comparison and feature is discoverable without indexing the 404", () => {
   assert.equal(new Set(paths).size, paths.length);

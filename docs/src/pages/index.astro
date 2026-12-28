@@ -8,6 +8,7 @@ import TryIt from "../components/TryIt.astro";
 import Release from "../components/Release.astro";
 import { getImage } from "astro:assets";
 import reader from "../assets/screenshots/reader-paper.png";
+import app from "../../../package.json";
 import { url, absolute, SITE, faqs } from "../lib/site";
 const screenshot = await getImage({ src: reader, width: 1280, format: "webp" });
 const schema = [
@@ -15,14 +16,14 @@ const schema = [
     "@type": "SoftwareApplication",
     "@id": absolute() + "#app",
     name: "Paperling",
+    softwareVersion: app.version,
     applicationCategory: "DeveloperApplication",
     operatingSystem: "Windows, macOS, Linux, Android",
     url: absolute(),
     image: absolute("og.png"),
     screenshot: new URL(screenshot.src, SITE.origin).href,
-    downloadUrl: SITE.releases,
     installUrl: absolute("download/"),
-    softwareHelp: absolute("guide/"),
+    softwareHelp: { "@type": "WebPage", url: absolute("guide/") },
     sameAs: SITE.repo,
     author: { "@type": "Person", name: "Saqlain Abbas" },
     license: SITE.repo + "/blob/main/LICENSE",
