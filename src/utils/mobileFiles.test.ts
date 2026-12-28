@@ -41,8 +41,14 @@ describe("joinNotesPath", () => {
         expect(joinNotesPath("/data/data/app/files/notes", "Hello")).toBe("/data/data/app/files/notes/Hello.md");
     });
 
-    it("tolerates a trailing separator on the dir", () => {
+    it("keeps POSIX separators and treats a backslash as part of a POSIX folder name", () => {
         expect(joinNotesPath("/notes/", "Hello")).toBe("/notes/Hello.md");
+        expect(joinNotesPath("/notes/drafts\\", "Hello")).toBe("/notes/drafts\\/Hello.md");
+    });
+
+    it("keeps the Windows Notes path intact for Copy path with or without a trailing separator", () => {
+        expect(joinNotesPath("C:\\Notes", "Phone draft")).toBe("C:\\Notes\\Phone draft.md");
+        expect(joinNotesPath("C:\\Notes\\", "Phone draft")).toBe("C:\\Notes\\Phone draft.md");
     });
 
     it("returns null without a directory (caller should keep the dialog closed)", () => {

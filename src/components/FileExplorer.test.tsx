@@ -320,6 +320,62 @@ async function renameRow(name: string, newName: string) {
     fireEvent.keyDown(input, { key: "Enter" });
 }
 
+describe("Explorer paths with literal POSIX backslashes (FILES-32)", () => {
+    const root = "/notes/drafts\\2026";
+
+    it("keeps new notes, duplicates and rename reservations in the selected folder", async () => {
+        const source = root + "/a.md";
+        const onFileSelect = vi.fn();
+        const onNotify = vi.fn();
+        vi.mocked(invoke).mockImplementation(async (cmd) => cmd === "save_file" ? 1234
+            : [{ name: "a.md", path: source, is_dir: false }]);
+        render(<FileExplorer isOpen currentFilePath={source} onClose={vi.fn()} onFileSelect={onFileSelect}
+            getOpenBuffer={(path) => path === source ? "draft" : null}
+            isPathInUse={(path) => path === root + "/pending.md"} onNotify={onNotify} />);
+        await screen.findByRole("button", { name: "a.md" });
+        fireEvent.click(screen.getByRole("button", { name: "New note in this folder" }));
+        const input = screen.getByRole("textbox", { name: "Note name" });
+        fireEvent.change(input, { target: { value: "new" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(onFileSelect).toHaveBeenCalledWith(root + "/new.md"));
+        expect(invoke).toHaveBeenCalledWith("save_file", expect.objectContaining({
+            path: root + "/new.md", content: "", createOnly: true,
+        }));
+
+        fireEvent.click(screen.getByRole("button", { name: "More actions for a.md" }));
+        fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate" }));
+        await waitFor(() => expect(onNotify).toHaveBeenCalledWith('Created "a (copy).md"', "success"));
+        expect(invoke).toHaveBeenCalledWith("save_file", expect.objectContaining({
+            path: root + "/a (copy).md", content: "draft", createOnly: true,
+        }));
+
+        await renameRow("a.md", "pending");
+        expect(onNotify).toHaveBeenCalledWith(expect.stringContaining("pending save"), "error");
+        expect(invoke).not.toHaveBeenCalledWith("rename_path", expect.anything());
+    });
+
+    it("preserves nested folder names when refreshing a renamed branch", async () => {
+        let parent = "sub";
+        const child = "archive\\old";
+        vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+            if (cmd === "rename_path") { parent = "work"; return root + "/work"; }
+            const { directory } = args as { directory: string };
+            const path = root + "/" + parent;
+            if (directory === root) return [{ name: parent, path, is_dir: true }];
+            if (directory === path) return [{ name: child, path: path + "/" + child, is_dir: true }];
+            return [];
+        });
+        render(<FileExplorer isOpen rootDirectory={root} currentFilePath={null} onClose={vi.fn()} onFileSelect={vi.fn()} />);
+        fireEvent.click(await screen.findByRole("button", { name: "Expand sub" }));
+        fireEvent.click(await screen.findByRole("button", { name: "Expand " + child }));
+        await screen.findByRole("button", { name: "Collapse " + child });
+        await renameRow("sub", "work");
+        await screen.findByRole("button", { name: "Collapse work" });
+        await screen.findByRole("button", { name: "Collapse " + child });
+        expect(invoke).toHaveBeenCalledWith("list_directory_files", { directory: root + "/work/" + child });
+    });
+});
+
 describe("Explorer path ownership (FILES-17/18)", () => {
     it.each([
         ["a.md", "b", "C:/notes/b.md", false],

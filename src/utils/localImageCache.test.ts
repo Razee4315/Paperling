@@ -186,6 +186,14 @@ describe("createLocalImageCache", () => {
     it("joins folder and relative path for the stat call", () => {
         expect(joinImagePath("/docs/", "img/a.svg")).toBe("/docs/img/a.svg");
         expect(joinImagePath("C:\\docs", "a.svg")).toBe("C:\\docs/a.svg");
+        expect(joinImagePath("\\\\server\\share\\", "a.svg")).toBe("\\\\server\\share/a.svg");
+    });
+
+    it("stats the same POSIX folder as the native read when its name ends in a backslash (IMG-10)", async () => {
+        const { get, deps } = setup();
+        await get("/docs/maps\\", "a.svg", "image/svg+xml");
+        expect(deps.stat).toHaveBeenCalledWith("/docs/maps\\/a.svg");
+        expect(deps.read).toHaveBeenCalledWith("/docs/maps\\", "a.svg");
     });
 
     it("keeps retained object URLs alive past eviction until released", async () => {

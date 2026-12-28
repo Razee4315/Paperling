@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { buildHtmlDocument, type HtmlAssetReader } from "../utils/htmlDocument";
 import { parentDirectory } from "../utils/documentPaths";
+import { joinPath } from "../utils/saveName";
 import { getRemoteImages } from "../utils/persistence";
 import { useI18n } from "../i18n";
 
@@ -17,11 +18,10 @@ interface HtmlPreviewProps {
 const assets: HtmlAssetReader = {
     readImage: (baseDir, relPath) => invoke<ArrayBuffer>("read_image_file", { baseDir, relPath }),
     readText: async (baseDir, relPath) => {
-        const sep = baseDir.includes("\\") ? "\\" : "/";
-        // HTML-08. The native reader also checks containment after resolving
-        // symlinks. The lexical checks in localAssetPath are only the first pass.
+        // HTML-09. Keep literal backslashes in POSIX folders. The native
+        // reader still checks containment after resolving symlinks (HTML-08).
         const data = await invoke<{ content: string }>("read_file", {
-            path: `${baseDir.replace(/[/\\]+$/, "")}${sep}${relPath}`,
+            path: joinPath(baseDir, relPath),
             stylesheetRoot: baseDir,
         });
         return data.content;

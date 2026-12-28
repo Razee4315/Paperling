@@ -59,11 +59,17 @@ describe("HtmlPreview (#295)", () => {
         }
     });
 
-    it("passes the document folder to the native stylesheet reader", async () => {
+    it.each([
+        ["/docs/page.html", "/docs"],
+        ["/docs/a\\b/page.html", "/docs/a\\b"],
+        ["/docs/maps\\/page.html", "/docs/maps\\"],
+        ["D:\\docs/maps\\page.html", "D:/docs/maps"],
+        ["\\\\server\\share\\page.html", "//server/share"],
+    ])("passes the document folder for %s to the native stylesheet reader (HTML-09)", async (filePath, stylesheetRoot) => {
         vi.mocked(invoke).mockResolvedValueOnce({ content: "p{color:green}" });
-        const { container } = render(<HtmlPreview content={'<link rel="stylesheet" href="style.css"><p>Text</p>'} fileName="page.html" filePath="/docs/page.html" />);
+        const { container } = render(<HtmlPreview content={'<link rel="stylesheet" href="style.css"><p>Text</p>'} fileName="page.html" filePath={filePath} />);
         await waitFor(() => expect(container.querySelector("iframe")?.srcdoc).toContain("color:green"));
         expect(invoke).toHaveBeenCalledTimes(1);
-        expect(invoke).toHaveBeenCalledWith("read_file", { path: "/docs/style.css", stylesheetRoot: "/docs" });
+        expect(invoke).toHaveBeenCalledWith("read_file", { path: `${stylesheetRoot}/style.css`, stylesheetRoot });
     });
 });

@@ -1,3 +1,5 @@
+import { pathSeparators } from "./tabsModel";
+
 /**
  * Cache of local preview images as object URLs, keyed by document folder +
  * relative path and validated against the file's mtime.
@@ -41,7 +43,10 @@ export interface LocalImageCacheDeps {
 
 /** Join a document folder and a validated relative path for a stat call. */
 export function joinImagePath(baseDir: string, relPath: string): string {
-    return `${baseDir.replace(/[/\\]+$/, "")}/${relPath}`;
+    // IMG-10. Locate trailing separators in the normalized path, then keep
+    // the original spelling for IPC. A POSIX folder can end in a backslash.
+    const end = pathSeparators(baseDir).replace(/\/+$/, "").length;
+    return `${baseDir.slice(0, end)}/${relPath}`;
 }
 
 export interface LocalImageCache {

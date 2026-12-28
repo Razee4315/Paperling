@@ -1,4 +1,5 @@
 import { isDocumentPath } from "./documentPaths";
+import { pathSeparators } from "./tabsModel";
 
 /** Strip URL metadata only for filesystem access. Do this before decoding
  * so %23 and %3F inside a filename stay part of its name. The original href
@@ -41,8 +42,10 @@ export function isRelativeNoteHref(href: string): boolean {
 export function resolveRelativePath(baseFilePath: string, href: string): string | null {
   const segments = relativeSegments(href);
   if (!baseFilePath || !segments) return null;
-  const sep = baseFilePath.includes("\\") ? "\\" : "/";
-  const base = baseFilePath.replace(/\\/g, "/");
+  // NAV-22. Only restore backslash separators if we actually normalized
+  // them. A POSIX name containing a backslash must keep its absolute root.
+  const base = pathSeparators(baseFilePath);
+  const sep = base === baseFilePath ? "/" : "\\";
   // NAV-21. The entire UNC server/share, including the extended
   // \\?\UNC\ prefix when present, is outside the stack. Treating "?"
   // as the server allowed ".." to select a different network share.

@@ -11,6 +11,7 @@ import { readTextFile, saveTextFile } from "../utils/fileIO";
 import { TabContextMenu } from "./TabContextMenu";
 import { pathSeparators, samePath } from "../utils/tabsModel";
 import { isDocumentPath, isPathWithin, parentDirectory } from "../utils/documentPaths";
+import { joinPath } from "../utils/saveName";
 import mascotCarry from "../assets/mascot/mascot-carry.png";
 import mascotShrug from "../assets/mascot/mascot-shrug.png";
 import { useI18n } from "../i18n";
@@ -95,9 +96,11 @@ function setTrashed(entry: TrashedEntry | null, changedPath?: string) {
 // real name inside .trash, when an ancestor is renamed. Counting components
 // also handles Windows slash aliases and different letter casing.
 function moveUnder(path: string, oldRoot: string, newRoot: string): string {
-    const depth = oldRoot.split(/[\\/]/).length;
-    const suffix = path.split(/[\\/]/).slice(depth);
-    return [newRoot, ...suffix].join(newRoot.includes("\\") ? "\\" : "/");
+    // FILES-32. Backslashes in a POSIX path are literal characters. Keep
+    // them inside their component when rebuilding expanded and Undo paths.
+    const depth = pathSeparators(oldRoot).split("/").length;
+    const suffix = pathSeparators(path).split("/").slice(depth);
+    return suffix.reduce(joinPath, newRoot);
 }
 
 function folderLabel(path: string): string {
@@ -306,11 +309,6 @@ function FileExplorerImpl({
         } finally {
             if (seq === loadSeqRef.current) setIsLoading(false);
         }
-    };
-
-    const joinPath = (dir: string, name: string) => {
-        const sep = dir.includes("\\") ? "\\" : "/";
-        return dir.endsWith(sep) ? `${dir}${name}` : `${dir}${sep}${name}`;
     };
 
     // FILES-17. A missing destination may still own an unsaved tab or

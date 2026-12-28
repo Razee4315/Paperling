@@ -1,5 +1,6 @@
 import { IS_MOBILE, initPlatformClass, isTauri } from "./platform";
 import { isDocumentPath } from "./documentPaths";
+import { joinPath } from "./saveName";
 
 /**
  * Pure helpers behind the mobile save-as flow. On the phone there is no OS
@@ -35,16 +36,14 @@ export function normalizeMarkdownFileName(raw: string): string {
 
 /**
  * Join a notes directory and a normalized file name into the save target.
- * Uses `/` — Android app-data paths are POSIX, and the backend treats both
- * separators equivalently. Guards the obvious hazards anyway (the backend
- * re-validates; defense in depth).
+ * MOB-08. Copy path uses the exact save target retained by the tab. Keep
+ * the directory's separator even when storage accepts mixed separators.
  */
 export function joinNotesPath(notesDir: string, fileName: string): string | null {
     const name = normalizeMarkdownFileName(fileName);
     const dir = (notesDir || "").trim();
     if (!dir) return null;
-    const sep = dir.endsWith("/") ? "" : "/";
-    return `${dir}${sep}${name}`;
+    return joinPath(dir, name);
 }
 
 /** Whether this session should offer the mobile save-as modal instead of the OS dialog. */

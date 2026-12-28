@@ -41,6 +41,7 @@ import { FIRST_STEP_CHARS, FIRST_WINDOW, RENDER_ALL_EVENT, WHOLE_NOTE, nextStepC
 import { createFenceTracker } from "../utils/codeFence";
 import { setShownTask } from "../utils/taskToggle";
 import { isUnsafeRelativePath } from "../utils/documentPaths";
+import { dirOf } from "../utils/saveName";
 import { isRelativeNoteHref, relativePathPart } from "../utils/resolveRelativePath";
 import { headingIdAllocator, slugify } from "../utils/outline";
 import { isTocMarker, tocMarkdown } from "../utils/tableOfContents";
@@ -1925,13 +1926,9 @@ function MarkdownPreviewImpl({
         };
     }, [zoomImage]);
 
-    // Get the directory containing the markdown file
-    const baseDir = useMemo(() => {
-        if (!filePath) return null;
-        const lastSep = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
-        if (lastSep === 0 || (lastSep === 2 && /^[A-Za-z]:/.test(filePath))) return filePath.slice(0, lastSep + 1);
-        return lastSep > 0 ? filePath.slice(0, lastSep) : null;
-    }, [filePath]);
+    // IMG-10. Rust checks containment against this folder. A literal backslash
+    // in a POSIX filename must never change the root supplied to that check.
+    const baseDir = useMemo(() => dirOf(filePath), [filePath]);
 
     // Toggle the task checkbox that starts on the given body-relative source
     // line — write back to the source markdown. Line-addressed via the AST

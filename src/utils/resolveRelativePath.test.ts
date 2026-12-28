@@ -15,6 +15,13 @@ describe("resolveRelativePath", () => {
     expect(resolveRelativePath("/notes/deep/a.md", "../../b.md")).toBe("/b.md");
   });
 
+  it("keeps literal POSIX backslashes in the base path without splitting names (NAV-22)", () => {
+    expect(resolveRelativePath("/notes/a\\b.md", "next.md")).toBe("/notes/next.md");
+    expect(resolveRelativePath("/notes/a\\b/page.md", "next.md")).toBe("/notes/a\\b/next.md");
+    expect(resolveRelativePath("/notes/a\\b/page.md", "../next.md")).toBe("/notes/next.md");
+    expect(resolveRelativePath("/notes/maps\\/page.md", "next.md")).toBe("/notes/maps\\/next.md");
+  });
+
   it("does not pop above the root", () => {
     expect(resolveRelativePath("/a.md", "../../../b.md")).toBe("/b.md");
   });
@@ -22,6 +29,8 @@ describe("resolveRelativePath", () => {
   it("keeps Windows backslash separators", () => {
     expect(resolveRelativePath("C:\\notes\\a.md", "sub\\b.md")).toBe("C:\\notes\\sub\\b.md");
     expect(resolveRelativePath("C:\\notes\\a.md", "b.md")).toBe("C:\\notes\\b.md");
+    expect(resolveRelativePath("C:/notes\\sub/a.md", "../b.md")).toBe("C:\\notes\\b.md");
+    expect(resolveRelativePath("\\\\server\\share/sub\\a.md", "../../b.md")).toBe("\\\\server\\share\\b.md");
   });
 
   it("drops a #fragment", () => {

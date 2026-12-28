@@ -864,6 +864,17 @@ describe("local images (IMG-04)", () => {
         expect(container.querySelector('[data-export-error="local-image"]')).toHaveTextContent("broken.png");
     });
 
+    it.each([
+        ["/notes/..\\report.md", "/notes"],
+        ["/notes/maps\\/report.md", "/notes/maps\\"],
+        ["D:/notes\\maps/report.md", "D:/notes\\maps"],
+        ["\\\\server\\share\\report.md", "\\\\server\\share"],
+    ])("uses the real document folder for image reads from %s (IMG-10)", async (filePath, baseDir) => {
+        const { container } = renderPreview("![Map](folder-check.png)", { filePath });
+        await renderAndSettle(container);
+        expect(imageRequests()).toEqual([{ baseDir, relPath: "folder-check.png" }]);
+    });
+
     it("asks for the DECODED path when the file name is Chinese", async () => {
         const { container } = renderPreview("![图示](第01章_化学计量_assets/solid.png)", {
             filePath: "D:\\notes\\chem\\chapter1.md",
