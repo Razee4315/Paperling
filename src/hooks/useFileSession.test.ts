@@ -1381,7 +1381,7 @@ describe("useFileSession Android write-back & dirty guard (#305, ANDR-02)", () =
   const CACHE_PATH = "/data/user/0/com.paperling/cache/open/deadbeef/tmp.md";
   const win = window as unknown as {
     PaperlingAndroid?: { syncToSource?: (path: string, text: string, id: string, expected: string) => void };
-    __paperlingOnSyncResult?: (ok: boolean, error: string | null, id: string) => boolean;
+    __paperlingOnSyncResult?: (ok: boolean, error: string | null, id: string, revision?: string) => boolean;
   };
 
   afterEach(() => {
@@ -1443,6 +1443,171 @@ describe("useFileSession Android write-back & dirty guard (#305, ANDR-02)", () =
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each(["manual", "active", "background", "retarget", "overlap"])("guards the owner of an Undo after a provider-only save (%s, ANDR-22)", async (source) => {
+    localStorage.clear();
+    vi.useFakeTimers();
+    const cache = "a".repeat(64);
+    const provider = "b".repeat(64);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    let writes = 0;
+    (invoke as Mock).mockReset().mockImplementation(async (command: string) => {
+      if (command === "read_file") {
+        return { path: CACHE_PATH, name: "tmp.md", content: "A", size: 1, line_count: 1, modified: 10, revision: cache };
+      }
+      if (command === "get_file_info") return { modified: 10 };
+      if (command === "encode_document") return null;
+      if (command === "save_file" && ++writes === 1) {
+        await pending;
+        throw new Error("Cache unavailable");
+      }
+      return { modified: 11, revision: cache, encoding: "utf-8" };
+    });
+    const sync = vi.fn((_path: string, text: string, id: string, _expected: string) => {
+      win.__paperlingOnSyncResult!(true, null, id, text === "B" ? provider : cache);
+    });
+    win.PaperlingAndroid = { syncToSource: sync };
+    const copy = "/data/user/0/com.paperling/notes/copy.md";
+    const settings = options({ autoSaveEnabled: source !== "manual", promptSavePath: async () => copy });
+    const { result } = renderHook(() => useFileSession(settings));
+    await act(() => result.current.loadFile(CACHE_PATH));
+    const owner = result.current.activeTabId!;
+    act(() => result.current.setContent("B"));
+    if (source === "background") act(() => result.current.handleNewFile());
+    let manual: Promise<void> | undefined;
+    if (source === "manual") act(() => { manual = result.current.handleSaveFile(); });
+    await pass(1500);
+    expect(writes).toBe(1);
+    expect(sync).toHaveBeenCalledWith(CACHE_PATH, "B", expect.any(String), cache);
+
+    // Undo cancels an autosave effect. The provider has already committed B.
+    if (source === "background") act(() => result.current.activateTab(owner));
+    if (source === "overlap") {
+      // Let the background batch start its stat behind the active write.
+      // Only the original write may warn. The tab still owns its last edit.
+      act(() => result.current.handleNewFile());
+      await pass(1500);
+      (settings.showToast as Mock).mockClear();
+      await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
+      expect(settings.showToast).toHaveBeenCalledTimes(1);
+      expect(sync).toHaveBeenCalledTimes(1);
+      expect(writes).toBe(1);
+      act(() => result.current.activateTab(owner));
+    }
+    act(() => result.current.setContent("A"));
+    if (source === "active") act(() => result.current.handleNewFile());
+    if (source === "retarget") await act(() => result.current.handleSaveAs());
+    if (source !== "overlap") await act(async () => { release(); await manual; await vi.advanceTimersByTimeAsync(0); });
+    if (source === "retarget") {
+      expect(result.current.filePath).toBe(copy);
+      expect(result.current.isDirty).toBe(false);
+      expect(result.current.collectDirtyTabs()).toEqual([]);
+      return;
+    }
+    expect(settings.showToast).toHaveBeenCalledWith(expect.stringContaining("Use Save As"), "error");
+    expect(result.current.isSaving()).toBe(false);
+    expect(result.current.collectDirtyTabs()).toEqual([{ id: owner, filePath: CACHE_PATH, fileName: "tmp.md", content: "A" }]);
+    await pass(800);
+    expect(loadBufferBackups()).toEqual([expect.objectContaining({ filePath: null, content: "A" })]);
+    if (source === "active") {
+      expect(result.current.isDirty).toBe(false);
+      act(() => result.current.handleTabMenuAction("closeOthers", result.current.activeTabId!));
+      expect(result.current.tabs).toHaveLength(2);
+      act(() => result.current.activateTab(owner));
+    }
+    expect(result.current.isDirty).toBe(true);
+    act(() => result.current.closeTab(owner));
+    expect(result.current.closeTabPrompt?.id).toBe(owner);
+    act(() => result.current.cancelCloseTab());
+    act(() => result.current.setContent("C"));
+    if (source === "background") act(() => result.current.handleNewFile());
+    await pass(2000);
+    expect(sync).toHaveBeenCalledTimes(1);
+    if (source === "background") act(() => result.current.activateTab(owner));
+    act(() => result.current.setContent("A"));
+    await act(() => result.current.handleSaveFile());
+    expect(sync).toHaveBeenLastCalledWith(CACHE_PATH, "A", expect.any(String), `${cache}:${provider}`);
+    expect(writes).toBe(2);
+    expect(result.current.isDirty).toBe(false);
+    expect(result.current.collectDirtyTabs()).toEqual([]);
+    await pass(800);
+    expect(loadBufferBackups()).toEqual([]);
+  });
+
+  it.each(["older", "A"])("preserves the Android Undo's recovery slot after a delayed boot read of %s (ANDR-22)", async (delayed) => {
+    vi.useFakeTimers();
+    __resetBootForTests();
+    localStorage.clear();
+    localStorage.setItem("paperling:session", JSON.stringify({ tabs: [{ path: "C:/a.md" }, { path: CACHE_PATH }], activeIndex: 0 }));
+    saveBufferBackups([{ filePath: CACHE_PATH, fileName: "tmp.md", content: "A", originalContent: "older" }]);
+    const cache = "a".repeat(64);
+    const provider = "b".repeat(64);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reads = 0;
+    let writes = 0;
+    (invoke as Mock).mockReset().mockImplementation(async (command: string, args?: { path?: string }) => {
+      if (command === "read_file" && args?.path) {
+        if (args.path !== CACHE_PATH) return files.get(args.path);
+        const live = { path: CACHE_PATH, name: "tmp.md", content: "A", size: 1, line_count: 1, modified: 10, revision: cache };
+        if (++reads > 1) return live;
+        await gate;
+        return { ...live, content: delayed, modified: 9, revision: "c".repeat(64) };
+      }
+      if (command === "get_file_info") return { modified: 10 };
+      if (command === "save_file") {
+        if (++writes === 1) throw new Error("Cache unavailable");
+        return { modified: 11, revision: cache, encoding: "utf-8" };
+      }
+      return null;
+    });
+    const sync = vi.fn((_path: string, text: string, id: string, _expected: string) => {
+      win.__paperlingOnSyncResult!(true, null, id, text === "B" ? provider : cache);
+    });
+    win.PaperlingAndroid = { syncToSource: sync };
+    const copy = "/data/user/0/com.paperling/notes/copy.md";
+    const settings = options({ restoreOnMount: true, promptSavePath: async () => copy });
+    const { result } = renderHook(() => useFileSession(settings));
+    await pass(0);
+    await pass(16);
+    expect(reads).toBe(1);
+    await act(() => result.current.loadFile(CACHE_PATH));
+    act(() => result.current.setContent("B"));
+    await act(() => result.current.handleSaveFile());
+    act(() => result.current.setContent("A"));
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current.booting).toBe(false);
+    expect(result.current.conflictPrompt).toBeNull();
+    expect(result.current.collectDirtyTabs()).toHaveLength(1);
+
+    // Only the older, smaller recovery row fits. It must follow this tab
+    // even though recovery now stores it as a detached draft.
+    const real = Storage.prototype.setItem;
+    const quota = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === "paperling.buffer-backup.v1" && value.length > 500) throw new DOMException("full", "QuotaExceededError");
+      real.call(this, key, value);
+    });
+    try {
+      act(() => result.current.setContent("C".repeat(1000)));
+      await pass(800);
+      expect(loadBufferBackups()).toEqual([expect.objectContaining({ content: "A", filePath: null })]);
+    } finally { quota.mockRestore(); }
+    act(() => result.current.setContent("A"));
+    if (delayed === "older") {
+      await act(() => result.current.handleSaveFile());
+      expect(sync).toHaveBeenLastCalledWith(CACHE_PATH, "A", expect.any(String), `${cache}:${provider}`);
+    } else {
+      act(() => { result.current.retargetPaths(CACHE_PATH, null); });
+      expect(result.current.filePath).toBeNull();
+      expect(result.current.tabs.find((tab) => tab.id === result.current.activeTabId)?.providerPending).toBeFalsy();
+      expect(result.current.isDirty).toBe(true);
+      await act(() => result.current.handleSaveAs());
+      expect(result.current.filePath).toBe(copy);
+      expect(sync).toHaveBeenCalledTimes(1);
+    }
+    expect(result.current.isDirty).toBe(false);
   });
 
   it("keeps the tab dirty and warns on close when Android write-back fails, and writes back when it succeeds", async () => {

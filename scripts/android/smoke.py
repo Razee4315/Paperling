@@ -14,6 +14,7 @@ import xml.etree.ElementTree as XML
 RESULTS = Path("android-results")
 SERIAL = "emulator-5554"
 DRAFT = "paperling731"
+DOWNLOAD_NAME = "paperling731.md"
 NAV = ("Files", "Outline", "Read")
 BASE = json.loads(Path("src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
 MOBILE = json.loads(Path("src-tauri/tauri.android.conf.json").read_text(encoding="utf-8"))
@@ -74,6 +75,11 @@ def settings_problem(root):
         return f"Controls still accessible behind Settings: {sorted(leaked)}"
 
 
+def keyboard_visible(full_view, view):
+    # Ignore a few pixels of variation at the gesture bar.
+    return full_view[3] - view[3] >= (full_view[3] - full_view[1]) // 8
+
+
 def note_problem(root, full_view, draft, keyboard):
     # The first WebView is the native view, padded above the IME by
     # MainActivity. Its virtual accessibility child rounds to CSS pixels.
@@ -89,9 +95,7 @@ def note_problem(root, full_view, draft, keyboard):
     if keyboard:
         if field.get("focused") != "true":
             return "Note editor did not receive focus"
-        # Compare with this device's unobstructed portrait viewport. A
-        # change of a few pixels at the gesture bar is not a keyboard.
-        if full_view[3] - view[3] < (full_view[3] - full_view[1]) // 8:
+        if not keyboard_visible(full_view, view):
             return f"WebView did not resize for the keyboard: {full_view} to {view}"
     elif view != full_view:
         return f"Back did not restore the full WebView: {view}, expected {full_view}"
@@ -159,7 +163,7 @@ def upgrade_with_preference(previous, apk):
     settings, view = screen("previous-settings", "Appearance")
     # 1.5.0 focuses the search box. Dismiss its keyboard if it opened
     # before looking up the language button in the unobstructed viewport.
-    if full[3] - view[3] >= (full[3] - full[1]) // 8:
+    if keyboard_visible(full, view):
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
         settings, _ = screen("previous-languages", "Appearance", "Deutsch")
     if "Deutsch" not in settings:
@@ -177,6 +181,31 @@ def upgrade_with_preference(previous, apk):
     adb("shell", "input", "tap", *settings["English"])
     screen("upgraded-english", "Appearance", "Close settings")
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
+
+
+def save_to_downloads(save_button, full_view):
+    # ANDR-23. The fixture's first line suggests this exact filename.
+    # Never take a shell path from the UI or reuse a previous download.
+    if adb("shell", "getprop", "ro.build.version.sdk").strip() != b"35":
+        raise RuntimeError("The Downloads check requires the Android 15 emulator")
+    path = f"/sdcard/Download/{DOWNLOAD_NAME}"
+    adb("shell", "test", "!", "-e", path)
+    adb("shell", "input", "tap", *save_button)
+    choices, view = screen("save-note", DOWNLOAD_NAME)
+    # The name field takes focus. Dismiss its keyboard before tapping the
+    # destination if it opened, then use the new button coordinates.
+    if keyboard_visible(full_view, view):
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        choices, _ = screen("save-destination", DOWNLOAD_NAME, "Save to Downloads")
+    if "Save to Downloads" not in choices:
+        raise RuntimeError("No visible Save to Downloads button")
+    adb("shell", "input", "tap", *choices["Save to Downloads"])
+    screen("download-saved", f"More actions for {DOWNLOAD_NAME}", "Saved", DRAFT,
+           absent=("Save to Downloads", "Choose where to save this note", "Unsaved changes"))
+    expected = DRAFT.encode("utf-8")
+    if adb("exec-out", "cat", path) != expected:
+        raise RuntimeError("Published Downloads file differs from the typed note")
+    print(f"Verified {path} matches all {len(expected)} typed bytes", flush=True)
 
 
 def main(directory, previous=None):
@@ -221,8 +250,9 @@ def main(directory, previous=None):
         screen("typed", *controls, "Unsaved changes", absent=NAV,
                validate=lambda root: note_problem(root, full_view, DRAFT, keyboard=True))
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
-        screen("keyboard-back", *controls, "Unsaved changes", *NAV,
-               validate=lambda root: note_problem(root, full_view, DRAFT, keyboard=False))
+        editor, _ = screen("keyboard-back", *controls, "Unsaved changes", *NAV,
+                           validate=lambda root: note_problem(root, full_view, DRAFT, keyboard=False))
+        save_to_downloads(editor[controls[0]], full_view)
     except Exception:
         try:
             screenshot("failure")

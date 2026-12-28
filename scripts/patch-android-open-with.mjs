@@ -497,6 +497,26 @@ const ACTIVITY_BODY = `\
     if (android.os.SystemClock.elapsedRealtime() - start > writeWindowMs) throw DocumentFailure("write-timeout")
   }
 
+  // ANDR-23. Conflict copies and HTML exports both skip the cache. Check
+  // the pending Downloads entry against the bytes we just wrote, even for
+  // standalone files larger than the import limit enforced by digestOf.
+  private fun verifyDownload(uri: Uri, expected: ByteArray) {
+    val input = contentResolver.openInputStream(uri) ?: throw DocumentFailure("source-unverified")
+    input.use { stream ->
+      val buffer = ByteArray(64 * 1024)
+      var offset = 0
+      while (offset < expected.size) {
+        val count = stream.read(buffer, 0, minOf(buffer.size, expected.size - offset))
+        if (count <= 0) throw DocumentFailure("source-unverified")
+        for (i in 0 until count) {
+          if (buffer[i] != expected[offset + i]) throw DocumentFailure("source-unverified")
+        }
+        offset += count
+      }
+      if (stream.read() != -1) throw DocumentFailure("source-unverified")
+    }
+  }
+
   private fun performSaveToDownloads(
     rawName: String, content: String, rawMime: String, requestId: String, start: Long, mirror: Boolean
   ) {
@@ -522,11 +542,7 @@ const ACTIVITY_BODY = `\
           out.write(bytes)
           out.flush()
         } ?: throw IllegalStateException("Could not open the Downloads entry for writing")
-        // ANDR-09: reading the cache alone only proves we wrote the mirror.
-        // Check the pending Downloads entry itself before publishing a note.
-        if (mirror && sourceRevision(uri) != digestOf(bytes.inputStream())) {
-          throw DocumentFailure("source-unverified")
-        }
+        verifyDownload(uri, bytes)
         actualName = safeLeaf(queryDisplayName(uri) ?: safe)
         // Exports are standalone. Don't retain a second copy and a write
         // grant for every exported HTML file or evict live note mappings.

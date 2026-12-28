@@ -52,6 +52,14 @@ const openedRevisions = new Map<string, string>();
 // to publish. Keep only digests and encoding, scoped to the open document.
 const providerReceipts = new Map<string, { cache: string; provider: string; encoding?: FileEncoding }>();
 
+// ANDR-22. The device accepted the write, but the local baseline is stale.
+// Even an Undo to the old cache text is now an unsaved edit.
+export class ProviderCacheError extends ReadyMadeError {
+    constructor() {
+        super(t("fileError.unverified"), true);
+    }
+}
+
 export interface OpenedVersion {
     revision?: string;
     encoding?: FileEncoding;
@@ -388,7 +396,7 @@ async function performWrite(
         // blindly or describe a stale cache as the authoritative original.
         // An explicit retry checks the provider digest and can just publish
         // the cache when the provider already matches.
-        if (providerWritten) throw new ReadyMadeError(t("fileError.unverified"), true);
+        if (providerWritten) throw new ProviderCacheError();
         throw error;
     }
     if (providerWritten) providerReceipts.delete(key);

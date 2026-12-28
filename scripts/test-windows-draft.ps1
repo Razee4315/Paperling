@@ -53,7 +53,40 @@ function Test-PaperlingMsi([string]$Path, $Arch, $Config) {
     Write-Host "Verified MSI $($Config.version) for $template"
 }
 
-function Get-PaperlingPortableHash($Path) {
+# Tauri's bundler patches one UNK marker for NSIS, then restores the
+# portable executable. Model just that change while hashing the ZIP stream.
+function Get-PaperlingNsisHash([IO.Stream]$Stream) {
+    $marker = "__TAURI_BUNDLE_TYPE_VAR_UNK"
+    $replacement = [Text.Encoding]::ASCII.GetBytes("__TAURI_BUNDLE_TYPE_VAR_NSS")
+    $buffer = [byte[]]::new(32768)
+    $carry = 0
+    $patched = $false
+    $hash = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+    try {
+        do {
+            $read = $Stream.Read($buffer, $carry, $buffer.Length - $carry)
+            $length = $carry + $read
+            # Latin-1 preserves byte offsets. Retain any possible partial
+            # marker across reads, and hash every other byte unchanged.
+            $block = [Text.Encoding]::Latin1.GetString($buffer, 0, $length)
+            $offset = $block.IndexOf($marker, [StringComparison]::Ordinal)
+            if ($offset -ge 0) {
+                if ($patched -or $offset -ne $block.LastIndexOf($marker, [StringComparison]::Ordinal)) {
+                    throw "Duplicate Tauri bundle marker in portable executable"
+                }
+                $replacement.CopyTo($buffer, $offset)
+                $patched = $true
+            }
+            $carry = if ($read) { [Math]::Min($length, $marker.Length - 1) } else { 0 }
+            $hash.AppendData($buffer, 0, $length - $carry)
+            [Array]::Copy($buffer, $length - $carry, $buffer, 0, $carry)
+        } while ($read)
+        if (-not $patched) { throw "Missing Tauri bundle marker in portable executable" }
+        [Convert]::ToHexString($hash.GetHashAndReset())
+    } finally { $hash.Dispose() }
+}
+
+function Get-ExpectedPaperlingNsisHash($Path) {
     $zip = [IO.Compression.ZipFile]::OpenRead($Path)
     try {
         $names = @{}
@@ -67,7 +100,7 @@ function Get-PaperlingPortableHash($Path) {
         }
         if (-not $names["paperling.exe"]) { throw "Missing portable paperling.exe" }
         $stream = $names["paperling.exe"].Open()
-        try { (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+        try { Get-PaperlingNsisHash $stream }
         finally { $stream.Dispose() }
     } finally { $zip.Dispose() }
 }
@@ -79,7 +112,7 @@ $msi = Get-Item -LiteralPath (Join-Path $Dir "${prefix}_en-US.msi")
 Test-PaperlingMsi $msi.FullName $Arch $config
 if ($Arch -eq "x64") {
     $portable = Get-Item -LiteralPath (Join-Path $Dir "$prefix-portable.zip")
-    $portableHash = Get-PaperlingPortableHash $portable.FullName
+    $expectedHash = Get-ExpectedPaperlingNsisHash $portable.FullName
 }
 
 # Recreate Tauri's sibling bundle directories without touching the downloads.
@@ -97,7 +130,7 @@ try {
     $expected = if ($Arch -eq "arm64") { "Arm64" } else { "Amd64" }
     if ($reader.PEHeaders.CoffHeader.Machine.ToString() -ne $expected) { throw "Wrong installed CPU for $Arch" }
 } finally { $reader.Dispose() }
-if ($Arch -eq "x64" -and (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $portableHash) {
-    throw "Portable and installed x64 executables differ"
+if ($Arch -eq "x64" -and (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expectedHash) {
+    throw "Installed x64 executable differs from the expected NSIS build of the portable executable"
 }
 Write-Host "Verified $prefix draft packages"

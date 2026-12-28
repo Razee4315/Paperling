@@ -184,6 +184,27 @@ test("WEB-40: only identical git logs share a result within one sitemap", async 
   await assert.rejects(noSiteLog("faq/"), /no committed history for docs\/src\/lib\/site\.ts/);
 });
 
+test("WEB-45: only pages showing the app version follow version changes", async () => {
+  const { createLastmod } = await import("../src/lib/lastmod.ts");
+  const { execFileSync } = await import("node:child_process");
+  const versionLogs = [];
+  const lastmod = createLastmod((...args) => {
+    if (args.at(-1) === "package.json") {
+      versionLogs.push(args);
+      return "2099-01-01";
+    }
+    return execFileSync("git", args, {
+      cwd: new URL("../../", import.meta.url), encoding: "utf8",
+    }).trim();
+  });
+  assert.equal(await lastmod(""), "2099-01-01");
+  assert.equal(await lastmod("download/"), "2099-01-01");
+  assert.notEqual(await lastmod("guide/"), "2099-01-01");
+  assert.equal(versionLogs.length, 1);
+  assert.ok(versionLogs[0].includes("-G"));
+  assert.ok(versionLogs[0].some((arg) => arg.includes('"version"')));
+});
+
 test("WEB-18: editing one feature's copy moves only that feature's slice", async () => {
   const { siteSlice } = await import("../src/lib/lastmod.ts");
   const before = structuredClone({ features, faqs: [] });

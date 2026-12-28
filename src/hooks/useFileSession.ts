@@ -3,7 +3,7 @@ import { useDocumentNavigation } from "./useDocumentNavigation";
 import { t } from "../i18n";
 import {
   adoptOpenedVersion, hasPendingSave, hasPendingSaveWithin, idleWriteToken, isRevisionConflict, prepareSaveTarget, readTextFile,
-  releaseClosedVersions, retargetEncodings, saveTextFile, statBeforeWrite, type FileEncoding,
+  ProviderCacheError, releaseClosedVersions, retargetEncodings, saveTextFile, statBeforeWrite, type FileEncoding,
 } from "../utils/fileIO";
 import { invoke } from "@tauri-apps/api/core";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
@@ -37,6 +37,7 @@ import {
   collectDirtyTabs as computeDirtyTabs,
   findReusableUntitledTab,
   findTabByPath,
+  isTabDirty,
   samePath,
   pathKey,
   moveTab,
@@ -445,18 +446,32 @@ export function useFileSession({
   }, []);
 
   // Derived state
-  const isDirty = content !== originalContent;
+  const providerPending = useMemo(() => tabs.some((tab) => tab.id === activeTabId && tab.providerPending), [tabs, activeTabId]);
+  const isDirty = providerPending || content !== originalContent;
   // "Has a buffer" — true once a file is opened OR a blank Untitled buffer is started.
   const hasFile = filePath !== null || fileName !== null;
 
   const commitTabs = useCallback((next: TabState[]) => {
     if (next.length !== tabsRef.current.length || next.some((tab, index) => {
       const previous = tabsRef.current[index];
-      return tab.id !== previous.id || tab.filePath !== previous.filePath || tab.content !== previous.content;
+      return tab.id !== previous.id || tab.filePath !== previous.filePath || tab.content !== previous.content ||
+        !!tab.providerPending !== !!previous.providerPending;
     })) editGeneration.current++;
     tabsRef.current = next;
     setTabs(next);
   }, []);
+  // ANDR-22. Only the originating tab may own a provider-only save.
+  // The cache text and timestamp remain the real baseline for the next
+  // manual revision check, even when the user undid the edit mid-write.
+  const reportProviderFailure = useCallback((id: string | null, path: string, error: ProviderCacheError) => {
+    if (!sessionMounted.current || !id) return;
+    const owner = tabsRef.current.find((tab) => tab.id === id);
+    if (!owner || !samePath(owner.filePath, path)) return;
+    if (!owner.providerPending) {
+      commitTabs(tabsRef.current.map((tab) => tab === owner ? { ...tab, providerPending: true } : tab));
+    }
+    showToast(error.message, "error");
+  }, [commitTabs, showToast]);
   const setActiveTab = useCallback((id: string | null) => {
     activeTabIdRef.current = id;
     setActiveTabId(id);
@@ -881,9 +896,7 @@ export function useFileSession({
         return;
       }
       const isActive = id === activeTabIdRef.current;
-      const dirty = isActive
-        ? liveRef.current.content !== liveRef.current.originalContent
-        : tab.content !== tab.originalContent;
+      const dirty = isTabDirty(tab, isActive ? liveRef.current : tab);
       if (dirty) {
         setCloseTabPrompt({
           id,
@@ -982,6 +995,7 @@ export function useFileSession({
               ...tab,
               filePath: savedPath,
               fileName: name,
+              providerPending: false,
               content: tabId === activeTabIdRef.current ? liveRef.current.content : tab.content,
               originalContent: savedContent,
               knownMtime: mtime,
@@ -1092,7 +1106,9 @@ export function useFileSession({
       committed = true;
       return true;
     } catch (error) {
-      if (same && isRevisionConflict(error)) {
+      if (same && error instanceof ProviderCacheError) {
+        reportProviderFailure(tabId, path, error);
+      } else if (same && isRevisionConflict(error)) {
         parkRejectedWrite(path);
       } else {
         toldSaveFailedRef.current = { key, at: Date.now() };
@@ -1103,7 +1119,7 @@ export function useFileSession({
       request.release(committed);
       if (!same) pendingTargets.current.delete(key);
     }
-  }, [checkTabDiskChanged, getTabSaveData, isReserved, markTabSaved, parkRejectedWrite, showToast]);
+  }, [checkTabDiskChanged, getTabSaveData, isReserved, markTabSaved, parkRejectedWrite, reportProviderFailure, showToast]);
 
   // Ask where an untitled buffer should live: the injected strategy when the
   // shell provides one (mobile name prompt), otherwise the OS save panel.
@@ -1574,13 +1590,22 @@ export function useFileSession({
     (path: string, prefetched?: FileData) => loadFileDirect(path, { keepEdits: true, prefetched }),
     [loadFileDirect],
   );
+  // A cache probe must not adopt a stale revision or release the provider
+  // receipt while a manual retry is pending. Check synchronously on switch.
+  const watchPaused = useMemo(() => ({
+    get current() {
+      return conflictPendingRef.current || tabsRef.current.some(
+        (tab) => tab.id === activeTabIdRef.current && tab.providerPending,
+      );
+    },
+  }), []);
   useExternalChangeWatcher({
     filePathRef,
     contentRef,
     originalContentRef,
     knownMtimeRef,
     isReviewActiveRef: reviewActiveRef,
-    conflictPendingRef,
+    conflictPendingRef: watchPaused,
     reload: reloadKeepingEdits,
     onReloaded: handleExternalReloaded,
     onConflict: handleExternalConflict,
@@ -1607,6 +1632,10 @@ export function useFileSession({
   const canRetrySave = useCallback((error: unknown) => !isRevisionConflict(error) && !needsTheUser(error), []);
   const handleAutosaveError = useCallback(
     (error: unknown, path: string) => {
+      if (error instanceof ProviderCacheError) {
+        reportProviderFailure(activeTabId, path, error);
+        return;
+      }
       if (isRevisionConflict(error)) {
         parkRejectedWrite(path);
         return;
@@ -1616,16 +1645,16 @@ export function useFileSession({
       const message = describeFileError(error, path, "save");
       showToast(canRetrySave(error) ? t("toast.autosaveRetry", { message }) : message, "error");
     },
-    [canRetrySave, parkRejectedWrite, showToast],
+    [activeTabId, canRetrySave, parkRejectedWrite, reportProviderFailure, showToast],
   );
   const activePause = useMemo(() => ({
     get current() {
       return resumed !== resumeGeneration.current || isAutosaveHeld(activeTabId) ||
-        conflictPendingRef.current || reviewActiveRef.current ||
+        watchPaused.current || reviewActiveRef.current ||
         activeTabIdRef.current !== activeTabId || filePathRef.current !== filePath || contentRef.current !== content ||
         (!!activeTabId && isReserved(activeTabId, filePath));
     },
-  }), [activeTabId, content, filePath, isAutosaveHeld, isReserved, resumed]);
+  }), [activeTabId, content, filePath, isAutosaveHeld, isReserved, resumed, watchPaused]);
   const autosaveBeforeWrite = useCallback(
     async (path: string, isCurrent: () => boolean): Promise<boolean> => {
       if (!isCurrent() || parkedAutosavePathsRef.current.has(pathKey(path)) || conflictPromptRef.current) return false;
@@ -1645,7 +1674,7 @@ export function useFileSession({
     [diskChangedSince, setConflictPrompt],
   );
   useAutosave({
-    enabled: autoSaveEnabled && closeTabPrompt?.id !== activeTabId,
+    enabled: autoSaveEnabled && !providerPending && closeTabPrompt?.id !== activeTabId,
     paused: activePause,
     filePath,
     content,
@@ -1676,7 +1705,7 @@ export function useFileSession({
     if (!autoSaveEnabled) return;
     const activeId = activeTabIdRef.current;
     const dirtyBackgroundTabs = tabs.filter(
-      (tab) => tab.id !== activeId && tab.filePath && tab.content !== tab.originalContent,
+      (tab) => tab.id !== activeId && tab.filePath && isTabDirty(tab),
     );
     // A path is only parked while a dirty tab still holds it: closing the tab
     // or reverting the buffer ends the parking.
@@ -1704,18 +1733,21 @@ export function useFileSession({
           const key = pathKey(path);
           if (isAutosaveHeld(tab.id) || isReserved(tab.id, path) || parkedAutosavePathsRef.current.has(key)) continue;
           const currentBefore = tabsRef.current.find((t) => t.id === tab.id);
-          if (!currentBefore || currentBefore.id === activeTabIdRef.current || currentBefore.content !== tab.content) {
+          if (!currentBefore || currentBefore.providerPending || currentBefore.id === activeTabIdRef.current || currentBefore.content !== tab.content) {
             continue;
           }
+          // ANDR-22. The active save may have reached the provider while this
+          // batch was waiting on its stat. Stop before React retires the batch.
+          const providerPaused = () => tabsRef.current.some((entry) => entry.id === tab.id && entry.providerPending);
           const currentBatch = () => !cancelled && resumed === resumeGeneration.current &&
-            !isAutosaveHeld(tab.id) && !isReserved(tab.id, path);
+            !isAutosaveHeld(tab.id) && !isReserved(tab.id, path) && !providerPaused();
           let passedGuard = false;
           try {
             const newer = await diskChangedSince(path, tab.knownMtime, tab.originalContent, currentBatch);
             if (cancelled || resumed !== resumeGeneration.current) return;
             if (isAutosaveHeld(tab.id) || isReserved(tab.id, path) || parkedAutosavePathsRef.current.has(key)) continue;
             const current = tabsRef.current.find((candidate) => candidate.id === tab.id);
-            if (!current || current.id === activeTabIdRef.current || !samePath(current.filePath, path)
+            if (!current || current.providerPending || current.id === activeTabIdRef.current || !samePath(current.filePath, path)
               || current.content !== tab.content || current.knownMtime !== tab.knownMtime) continue;
             if (newer !== null) {
               parkedAutosavePathsRef.current.set(key, newer);
@@ -1751,7 +1783,11 @@ export function useFileSession({
               ),
             );
           } catch (error) {
-            if (!passedGuard && !currentBatch()) continue;
+            if (error instanceof ProviderCacheError) {
+              reportProviderFailure(tab.id, path, error);
+              continue;
+            }
+            if (providerPaused() || (!passedGuard && !currentBatch())) continue;
             const latest = getTabSaveData(tab.id);
             if (!latest || !samePath(latest.filePath, path) || latest.content !== tab.content) continue;
             // SAVE-19. Another tab's retry can revisit a read-only note.
@@ -1781,7 +1817,7 @@ export function useFileSession({
       window.clearTimeout(timer);
       window.clearTimeout(retryId);
     };
-  }, [autoSaveEnabled, backgroundRetry, isAutosaveHeld, isReserved, resumed, canRetrySave, commitLive, commitTabs, diskChangedSince, getTabSaveData, handleAutosaveError, showToast, tabs]);
+  }, [autoSaveEnabled, backgroundRetry, isAutosaveHeld, isReserved, resumed, canRetrySave, commitLive, commitTabs, diskChangedSince, getTabSaveData, handleAutosaveError, reportProviderFailure, showToast, tabs]);
 
   // External-change detection for BACKGROUND tabs. The active tab is handled by
   // useExternalChangeWatcher; clean background tabs refresh silently, while a
@@ -1811,7 +1847,7 @@ export function useFileSession({
           // Re-read the tab: it may have been edited, reloaded or closed while
           // an earlier stat in this pass was in flight.
           const latest = tabsRef.current.find((current) => current.id === tab.id);
-          if (!latest || latest.id === activeTabIdRef.current || !samePath(latest.filePath, tab.filePath)) continue;
+          if (!latest || latest.providerPending || latest.id === activeTabIdRef.current || !samePath(latest.filePath, tab.filePath)) continue;
           const decision = decideDiskChange(latest.knownMtime, info.modified);
           if (decision.kind === "unchanged") continue;
           if (decision.kind === "compare" && !(info.modified > 0)) continue;
@@ -2074,8 +2110,8 @@ export function useFileSession({
     if (
       !booting &&
       !hadBackupsRef.current &&
-      content === originalContent &&
-      !tabs.some((tab) => tab.id !== activeTabIdRef.current && tab.content !== tab.originalContent)
+      !isDirty &&
+      !tabs.some((tab) => tab.id !== activeTabIdRef.current && isTabDirty(tab))
     ) {
       backupDueSince.current = null;
       return;
@@ -2094,7 +2130,7 @@ export function useFileSession({
     }, Math.max(0, Math.min(800, 5000 - (now - backupDueSince.current))));
     return () => window.clearTimeout(id);
     // An answered conflict changes the backup too, or it is asked again. EXT-23.
-  }, [backUpUnsaved, booting, tabs, content, originalContent, conflictPrompt]);
+  }, [backUpUnsaved, booting, tabs, content, originalContent, conflictPrompt, isDirty]);
 
   // Resolve the launch file once on app start. PULL model: ask the backend for
   // an OS-opened file when the UI is ready instead of racing a pushed event
@@ -2461,12 +2497,16 @@ export function useFileSession({
         const fresh = loaded.flatMap((tab) => {
           const existing = tab.filePath ? findTabByPath(tabsRef.current, tab.filePath) : undefined;
           if (!existing) return [tab];
-          if (existing.id === tab.id || tab.content === tab.originalContent) return [];
+          if (existing.id === tab.id) return [];
+          const recovered = isTabDirty(tab);
           if (tab.content === existing.content) {
             const backup = tab.filePath && backupByPath.get(pathKey(tab.filePath));
-            if (backup && existing.content !== existing.originalContent) {
+            // ANDR-22. Even an identical cache read can belong to a pending
+            // Undo. Keep its quota fallback, but never use that stale mirror
+            // to raise a conflict or supersede the device's save receipt.
+            if (backup && (recovered || existing.providerPending) && isTabDirty(existing)) {
               adoptBufferBackup(existing.id, backup);
-              if (existing.filePath && !matchesBackupOriginal(backup, existing.originalContent)) {
+              if (!existing.providerPending && existing.filePath && !matchesBackupOriginal(backup, existing.originalContent)) {
                 parkedAutosavePathsRef.current.set(pathKey(existing.filePath), tab.knownMtime);
                 if (existing.id === activeTabIdRef.current) {
                   setConflictPrompt({ fileName: existing.fileName, diskMtime: tab.knownMtime });
@@ -2475,6 +2515,7 @@ export function useFileSession({
             }
             return [];
           }
+          if (!recovered) return [];
           return [{ ...tab, filePath: null, fileName: `Recovered ${tab.fileName}`,
             originalContent: tab.content ? "" : "\0", knownMtime: 0 }];
         });
@@ -2553,10 +2594,7 @@ export function useFileSession({
       for (const id of ids) {
         const tab = tabsRef.current.find((entry) => entry.id === id);
         if (!tab) continue;
-        const dirty =
-          id === activeTabIdRef.current
-            ? liveRef.current.content !== liveRef.current.originalContent
-            : tab.content !== tab.originalContent;
+        const dirty = isTabDirty(tab, id === activeTabIdRef.current ? liveRef.current : tab);
         if (dirty || isSaving(id)) {
           keptDirty++;
           continue;
@@ -2668,16 +2706,14 @@ export function useFileSession({
           }
           if (parked !== undefined && mapped) parkedAutosavePathsRef.current.set(pathKey(mapped), parked);
         }
-        const dirty = isActive
-          ? liveRef.current.content !== liveRef.current.originalContent
-          : tab.content !== tab.originalContent;
+        const dirty = isTabDirty(tab, isActive ? liveRef.current : tab);
         if (mapped === null && !dirty) {
           toClose.push(tab.id);
           return tab;
         }
         if (mapped === null) orphaned += 1;
         const draft = isActive ? liveRef.current.content : tab.content;
-        const detached = mapped === null ? { content: draft, originalContent: draft ? "" : "\0", knownMtime: 0 } : {};
+        const detached = mapped === null ? { content: draft, originalContent: draft ? "" : "\0", knownMtime: 0, providerPending: false } : {};
         const updated = { ...tab, filePath: mapped, fileName: mapped ? baseName(mapped) : tab.fileName, ...detached };
         if (isActive) {
           if (!mapped) setConflictPrompt(null);

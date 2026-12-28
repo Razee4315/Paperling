@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { saveTextFile } from "../utils/fileIO";
+import { ProviderCacheError, saveTextFile } from "../utils/fileIO";
 import { pathKey } from "../utils/tabsModel";
 
 export interface UseAutosaveOptions {
@@ -119,6 +119,12 @@ export function useAutosave({
           failuresRef.current = 0;
         }
       } catch (err) {
+        // ANDR-22. An edit or tab switch can cancel the debounce after
+        // the provider has saved. The owning tab still needs this result.
+        if (err instanceof ProviderCacheError) {
+          onError(err, filePath);
+          return;
+        }
         if (declined || cancelled || (!write && paused?.current)) return;
         const now = Date.now();
         const last = lastErrorRef.current;

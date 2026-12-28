@@ -52,8 +52,9 @@ import { url } from "../lib/site";
         <h2>3. Find your favorite view</h2>
         <p>
           On desktop, Ctrl+E switches between Reader and Edit. Ctrl+backslash
-          opens Split to show the source and preview side by side. Use Cmd
-          on macOS. On Android, hide the keyboard to reveal the bottom bar.
+          opens Split to show the source and{" "}
+          <a href={url("features/live-preview/")}>live preview</a> side by side.
+          Use Cmd on macOS. On Android, hide the keyboard to reveal the bottom bar.
           Tap <strong>Read</strong> to see the result or{" "}
           <strong>Edit</strong> to change the source. Try ticking the
           second task in Reader, then check the Markdown in Edit.
@@ -70,6 +71,8 @@ import { url } from "../lib/site";
           On desktop, press Ctrl+S (Cmd+S on macOS). Choose a folder and
           name your file <code>flight-plan.md</code>. Use Ctrl+Shift+S
           (Cmd+Shift+S on macOS) to save a copy under a different name.
+          To see your other notes, choose <strong>Options → Open folder…</strong>{" "}
+          and <a href={url("features/local-files/")}>browse your local files</a>.
         </p>
         <p>
           On Android, choose Menu → Save for a new note or Menu → Save As for
@@ -99,11 +102,12 @@ import { url } from "../lib/site";
         </p>
         <h2>Taking your document elsewhere</h2>
         <p>
-          The original stays Markdown. On desktop, use the{" "}
-          <a href={url("features/export/")}>Export menu</a>. On Android 10 or
-          later, open a Markdown note and choose Menu → Export as HTML. Check
-          the exported document before sending it, especially when it includes
-          local images, equations or diagrams.
+          The original stays Markdown. On desktop, you can{" "}
+          <a href={url("features/export/")}>print or export to PDF, Word or HTML</a>.
+          On Android 10 or later, open a Markdown note and choose{" "}
+          <strong>Menu → Export as HTML…</strong>. Check the exported document
+          before sending it, especially when it includes local images,
+          equations or diagrams.
         </p>
         <p>
           <a href={url("shortcuts/")}>

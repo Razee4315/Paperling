@@ -12,6 +12,8 @@ export interface TabState {
   fileName: string;
   content: string;
   originalContent: string;
+  /** Android wrote the device file but couldn't update this tab's mirror. */
+  providerPending?: boolean;
   fileSize: number;
   /** Last-known on-disk mtime (ms), for external-change detection. */
   knownMtime: number;
@@ -21,8 +23,11 @@ export interface TabState {
 }
 
 /** A tab is dirty when its buffer differs from what's on disk. */
-export function isTabDirty(tab: Pick<TabState, "content" | "originalContent">): boolean {
-  return tab.content !== tab.originalContent;
+export function isTabDirty(
+  tab: Pick<TabState, "content" | "originalContent" | "providerPending">,
+  buffer: Pick<TabState, "content" | "originalContent"> = tab,
+): boolean {
+  return !!tab.providerPending || buffer.content !== buffer.originalContent;
 }
 
 /** The live editor buffer for the ACTIVE tab. Its stored snapshot in the tabs
@@ -59,14 +64,13 @@ export function collectDirtyTabs(
   const dirty: DirtyTab[] = [];
   for (const t of tabs) {
     const isActive = t.id === activeId;
-    const content = isActive ? live.content : t.content;
-    const originalContent = isActive ? live.originalContent : t.originalContent;
-    if (!isTabDirty({ content, originalContent })) continue;
+    const buffer = isActive ? live : t;
+    if (!isTabDirty(t, buffer)) continue;
     dirty.push({
       id: t.id,
       filePath: isActive ? live.filePath : t.filePath,
       fileName: isActive ? (live.fileName ?? "Untitled.md") : t.fileName,
-      content,
+      content: buffer.content,
     });
   }
   return dirty;
@@ -100,14 +104,16 @@ export function collectBufferBackups(
   const backups: BufferBackupEntry[] = [];
   for (const t of tabs) {
     const isActive = t.id === activeId;
-    const content = isActive ? live.content : t.content;
-    const originalContent = isActive ? live.originalContent : t.originalContent;
-    if (!isTabDirty({ content, originalContent })) continue;
+    const buffer = isActive ? live : t;
+    if (!isTabDirty(t, buffer)) continue;
+    // ANDR-22. The provider receipt is local to this session. Recover a
+    // separate draft so an identical stale mirror can't swallow an Undo
+    // or become the target of a later autosave.
     backups.push({
-      filePath: isActive ? live.filePath : t.filePath,
+      filePath: t.providerPending ? null : buffer.filePath,
       fileName: isActive ? (live.fileName ?? "Untitled.md") : t.fileName,
-      content,
-      originalContent,
+      content: buffer.content,
+      originalContent: t.providerPending ? "" : buffer.originalContent,
       cursorLine: isActive ? activeCursorLine : t.cursorLine,
     });
   }

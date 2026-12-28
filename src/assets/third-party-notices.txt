@@ -1290,7 +1290,7 @@ phf 0.14.0 (MIT)
     Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
 phf_shared 0.14.0 (MIT)
     Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
-pin-project-lite 0.2.17 (Apache-2.0 OR MIT)
+pin-project-lite 0.2.19 (Apache-2.0 OR MIT)
 piper 0.2.5 (MIT OR Apache-2.0)
     Authors: Stjepan Glavina, John Nunley
 plist 1.10.0 (MIT)

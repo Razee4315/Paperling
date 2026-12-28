@@ -211,6 +211,8 @@ Use `scoop update paperling` to update this installation.
 
 ### Nix (x86_64 Linux)
 
+This command runs development code from the default branch. For the current stable build, choose the [published Linux packages](https://github.com/Razee4315/Paperling/releases/latest).
+
 ```sh
 nix run github:Razee4315/Paperling
 ```

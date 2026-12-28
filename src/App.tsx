@@ -174,6 +174,7 @@ import { TabBar, type TabBarItem } from "./components/TabBar";
 import { TabContextMenu } from "./components/TabContextMenu";
 import {
   computeTabLabels,
+  isTabDirty,
   samePath,
 } from "./utils/tabsModel";
 import { createNavController, emptyNavHistory, navTargetLabel, type NavHistory } from "./utils/navHistory";
@@ -2615,7 +2616,7 @@ function AppContent() {
         id: t.id,
         fileName: active ? (fileName ?? "Untitled.md") : t.fileName,
         filePath: active ? filePath : t.filePath,
-        dirty: active ? isDirty : t.content !== t.originalContent,
+        dirty: active ? isDirty : isTabDirty(t),
       };
     });
     const labels = computeTabLabels(resolved);

@@ -771,6 +771,30 @@ async function tabs(page) {
     await focused(editor);
     await page.keyboard.insertText("!");
     await editorText(page, "# I!deas");
+
+    // TABS-05. Closing a dirty background tab must ask about that note
+    // and leave the foreground note selected when the user cancels.
+    const dirtyIdeas = tab("Ideas.md (unsaved changes)");
+    const closeIdeas = tab("Close Ideas.md");
+    await welcome.click();
+    await editorText(page, "title: Welcome");
+    await focused(editor);
+    assert.equal(await welcome.getAttribute("aria-current"), "page");
+    assert.equal(await dirtyIdeas.getAttribute("aria-current"), null);
+    await closeIdeas.click();
+    const prompt = page.getByRole("alertdialog", { name: "Unsaved Changes", exact: true });
+    await prompt.getByText("Ideas.md", { exact: true }).waitFor();
+    assert.doesNotMatch(await prompt.innerText(), /Welcome\.md/);
+    await capture(page, "tabs-inactive-unsaved");
+    await button(prompt, "Cancel").click();
+    await prompt.waitFor({ state: "hidden" });
+    await focused(closeIdeas);
+    assert.equal(await welcome.getAttribute("aria-current"), "page");
+    assert.equal(await dirtyIdeas.getAttribute("aria-current"), null);
+    await verifyDisk(page, ideas, original);
+    await dirtyIdeas.click();
+    await editorText(page, "# I!deas");
+    await focused(editor);
     await button(page, saveNow).press("Enter");
     await button(page, "Saved").waitFor();
     await focused(button(page, "Saved"));

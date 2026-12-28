@@ -65,7 +65,7 @@ export const features = [
   },
   {
     slug: "focused-writing",
-    title: "A little room to think.",
+    title: "Typewriter and Zen modes",
     name: "Focused writing",
     pageTitle: "Focused Markdown Writing: Typewriter & Zen Mode",
     description:
@@ -73,8 +73,12 @@ export const features = [
     intro: "A comfortable page, with the tools close by.",
     sections: [
       [
-        "Find your writing rhythm",
-        "Typewriter mode centers the line as you type. Zen mode hides toolbars and panels.",
+        "Keep your place while typing",
+        "Typewriter mode keeps the line you’re typing near the middle of the window. On desktop, turn it on in Settings → Editor. On Android, open Menu → All commands… and search for Typewriter.",
+      ],
+      [
+        "Hide the toolbars and panels",
+        "Turn on Zen mode in Settings → Editor. On desktop, F9 switches it on and off. On Android, tap Normal at the top to leave Zen mode.",
       ],
       [
         "Make structure feel natural",
@@ -119,7 +123,7 @@ export const features = [
   },
   {
     slug: "local-files",
-    title: "Your files. In your folders.",
+    title: "Open local Markdown files",
     name: "Local files",
     pageTitle: "Open Local Markdown Files Without a Vault",
     description:
@@ -128,7 +132,7 @@ export const features = [
     sections: [
       [
         "Start with one file",
-        "Open a .md file or browse a folder on desktop. New profiles have autosave on. Use Save As before changing a file you want to keep, or turn off Autosave in Settings → Editor first.",
+        "Open a .md file on desktop. To browse related notes, choose Options → Open folder… and select their folder. Autosave is on for new users. To keep the original unchanged, choose Save As before editing. For manual saves, turn off Autosave in Settings → Editor.",
       ],
       [
         "Find an earlier version",
@@ -154,7 +158,7 @@ export const features = [
   },
   {
     slug: "export",
-    title: "From your page to theirs.",
+    title: "Export Markdown to PDF, Word or HTML",
     name: "Export & sharing",
     pageTitle: "Export Markdown to PDF, Word & HTML",
     description:
@@ -162,16 +166,20 @@ export const features = [
     intro: "Keep the Markdown original. Share a copy in another format.",
     sections: [
       [
-        "HTML for a rendered document",
-        "Choose HTML on desktop or Menu → Export as HTML on Android 10 and later. Open the copy to check images and diagrams. Online images can still contact their hosts when the recipient opens the page.",
+        "Save a PDF",
+        "Choose Export → PDF in the desktop title bar. On Windows or macOS, choose a filename and save location. On Linux, select a PDF destination in the print dialog. Open the PDF to check page breaks.",
       ],
       [
-        "PDF for a finished page",
-        "Windows and macOS use native PDF export. On Linux, choose a PDF destination in the print dialog. Review page breaks before sharing.",
+        "Make an editable Word document",
+        "On desktop, choose Export → Word (.docx) and save the file. Open it in your word processor to check equations, diagrams and tables. Their formatting can change during conversion.",
       ],
       [
-        "Word when the workflow needs it",
-        "Choose Word (.docx) on desktop. Check equations, diagrams and tables in your word processor, as complex formatting can change during conversion.",
+        "Share an HTML page",
+        "On desktop, choose Export → HTML and save the page. On Android 10 or later, choose Menu → Export as HTML… to save it in Downloads. Online images can still contact their hosts when the recipient opens the page.",
+      ],
+      [
+        "Print a paper copy",
+        "On desktop, open Options (…) → Print… and choose a printer. If printing is unavailable, export a PDF and print it from your PDF viewer.",
       ],
     ],
   },

@@ -152,6 +152,14 @@ async function compute(path: string, history: typeof git): Promise<string> {
     if (!existsSync(posix.join(top!, file)))
       throw new Error(`WEB-18: missing source ${file}`);
   const dates = [history("-1", UTC_DAY, "--format=%cd", "--", ...files)];
+  // WEB-45. The homepage schema and download instructions use the app
+  // version. Dependency and script edits in package.json don't change it.
+  if (path === "" || path === "download/") {
+    dates.push(history(
+      "-1", UTC_DAY, "--format=%cd",
+      "-G", '^[[:space:]]*"version"[[:space:]]*:', "--", "package.json",
+    ));
+  }
   const slice = siteSlice(path);
   if (slice) dates.push(await sliceDate(slice, history));
   for (const date of dates)

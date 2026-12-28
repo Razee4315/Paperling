@@ -193,11 +193,30 @@ describe("Android generated activity (#252/#253/#254)", () => {
             expect(activity).toContain('openOutputStream(uri, "wt")');
             expect(activity).toContain("__paperlingOnSyncResult");
             expectOrder(activity, "window.__paperlingOnSyncResult(false,error,id))return", "window.__paperlingOnLateSyncFailure(error)");
+            // ANDR-23. Partial reads can span several chunks. Reject truncation,
+            // changed bytes and trailing data, including for an empty note.
+            const readBack = activity.slice(activity.indexOf("private fun verifyDownload("), activity.indexOf("private fun performSaveToDownloads("));
+            expectOrder(readBack,
+                'contentResolver.openInputStream(uri) ?: throw DocumentFailure("source-unverified")',
+                "input.use { stream ->", "var offset = 0", "while (offset < expected.size)",
+                "val count = stream.read(buffer, 0, minOf(buffer.size, expected.size - offset))",
+                'if (count <= 0) throw DocumentFailure("source-unverified")', "for (i in 0 until count)",
+                'if (buffer[i] != expected[offset + i]) throw DocumentFailure("source-unverified")', "offset += count",
+                'if (stream.read() != -1) throw DocumentFailure("source-unverified")',
+            );
+            expect(readBack).not.toMatch(/maxImportBytes|digestOf\(|sourceRevision\(|readBytes\(/);
             const download = activity.slice(activity.indexOf("private fun performSaveToDownloads("), activity.indexOf("override fun onActivityResult("));
+            // HTML conflict copies use the same MIME type as exports. Neither
+            // MIME type nor the choice to keep a mirror can bypass verification.
+            expect(download.match(/maxImportBytes/g)).toHaveLength(1);
+            expect(download.slice(download.indexOf("val uri ="), download.indexOf("verifyDownload(uri, bytes)")))
+                .not.toMatch(/\b(?:mirror|mime|rawMime)\b/);
             expectOrder(download,
-                "MediaColumns.IS_PENDING, 1", "if (mirror && sourceRevision(uri) != digestOf(bytes.inputStream()))",
+                "if (mirror && bytes.size > maxImportBytes)", "MediaColumns.IS_PENDING, 1",
+                "contentResolver.openOutputStream(uri)", "out.write(bytes)", "out.flush()", "verifyDownload(uri, bytes)",
+                "if (mirror) {", "workingDirFor(uri)",
                 "Os.link(tmpCache.absolutePath, destination.absolutePath)", "cache = destination", "MediaColumns.IS_PENDING, 0",
-                "if (contentResolver.update(uri, done, null, null) != 1)", "published = true",
+                "requireCurrent(start)", "if (contentResolver.update(uri, done, null, null) != 1)", "published = true",
                 "cache?.let { rememberSourceUri(it, uri, true) }", "cache?.delete()",
                 "if (!published || sourceRevision(uri) == digestOf(bytes.inputStream()))", "contentResolver.delete(uri, null, null)",
             );
