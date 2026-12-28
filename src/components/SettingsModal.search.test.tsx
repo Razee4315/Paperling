@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { ConflictDialog } from "./ConflictDialog";
 import { SettingsModal } from "./SettingsModal";
 import { ThemeProvider } from "../context/ThemeContext";
 import en from "../i18n/en";
@@ -417,6 +418,45 @@ describe("settings opened for a reason (SET-12)", () => {
         render(<ThemeProvider><SettingsModal isOpen onClose={vi.fn()} initialSection="ai" /></ThemeProvider>);
         expect(screen.getByRole("heading", { name: "AI" })).toBeInTheDocument();
     });
+});
+
+it("captures the Settings opener before making it inert, even when a disk conflict opens first", () => {
+    render(<button>Open preferences</button>);
+    const opener = screen.getByRole("button", { name: "Open preferences" });
+    opener.focus();
+    const onReady = () => {
+        opener.setAttribute("inert", "");
+        // jsdom doesn't blur a focused trigger when it becomes inert.
+        opener.blur();
+    };
+    const close = vi.fn();
+    const resolve = vi.fn();
+    const layers = (covered: boolean) => (
+        <ThemeProvider>
+            <ConflictDialog isOpen={covered} fileName="draft.md" onClose={resolve}
+                onKeepMine={resolve} onLoadFromDisk={resolve} onSaveCopy={resolve} />
+            <SettingsModal isOpen coveredByConflict={covered} onReady={onReady} onClose={close} />
+        </ThemeProvider>
+    );
+    const { rerender, unmount } = render(layers(true));
+    expect(screen.getByRole("alertdialog")).toHaveFocus();
+    expect(opener).not.toHaveAttribute("inert");
+
+    rerender(layers(false));
+    const input = screen.getByRole("searchbox");
+    expect(input).toHaveFocus();
+    expect(opener).toHaveAttribute("inert");
+    input.blur();
+    rerender(layers(true));
+    expect(screen.getByRole("alertdialog")).toHaveFocus();
+    rerender(layers(false));
+    expect(input).toHaveFocus();
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(close).toHaveBeenCalled();
+    opener.removeAttribute("inert");
+    unmount();
+    expect(opener).toHaveFocus();
 });
 
 it("keeps a disk conflict above phone Settings and resumes the interrupted field and its original opener (DLG-07)", async () => {

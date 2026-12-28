@@ -152,6 +152,21 @@ async function focused(locator) {
     await locator.and(locator.page().locator(":focus")).waitFor();
 }
 
+// DLG-08. A visual backdrop and aria-modal alone left the covered
+// controls in Android's accessibility tree. Try focusing the live DOM
+// nodes we captured before opening the dialog.
+async function checkCovered(page, controls) {
+    for (const control of controls) {
+        await page.waitForFunction((el) => el.isConnected && !!el.closest("[inert]"), control);
+        assert.ok(await control.evaluate((el) => {
+            const previous = document.activeElement;
+            el.focus();
+            return previous === document.activeElement && !!previous?.closest('[role="dialog"]');
+        }), "An underlying control stole focus from the dialog");
+        await control.dispose();
+    }
+}
+
 // CSS visibility alone doesn't catch overflow:hidden clipping, neighboring
 // buttons covering each other or a popover extending beyond the viewport.
 async function bounds(locator, { parent, minimum = 1, hit = true } = {}) {
@@ -779,9 +794,13 @@ async function settings(page) {
         assert.equal(rows, 1, "Keep the English Appearance label on one line");
     }
     await page.goto(base + query);
-    await button(page, "Reader mode").waitFor();
+    const reader = button(page, "Reader mode");
+    await reader.focus();
+    const behind = [await reader.elementHandle(), await button(page, "Settings").elementHandle()];
     await page.keyboard.press("ControlOrMeta+,");
     const search = page.getByLabel("Search settings", { exact: true });
+    await focused(search);
+    await checkCovered(page, behind);
     await search.fill("autosave");
     await page.getByRole("switch", { name: "Autosave", exact: true }).waitFor();
     await checkAppearance();
@@ -801,6 +820,7 @@ async function settings(page) {
     await capture(page, "settings-minimum");
     await page.keyboard.press("Escape");
     await search.waitFor({ state: "hidden" });
+    await focused(reader);
 }
 
 async function compact(page, mac) {
@@ -1025,10 +1045,12 @@ async function phoneLayers(page) {
     await text("Search in files").waitFor();
     await back();
     await absent(text("Search in files"));
+    const behind = [await menu.elementHandle(), await button(page, "New").elementHandle()];
     await command("Settings");
     const settings = page.getByRole("dialog", { name: "Settings", exact: true });
     const field = settings.getByRole("searchbox", { name: "Search settings" });
     await bounds(field, { minimum: 44 });
+    await checkCovered(page, behind);
     await button(settings, "Editor").tap();
     // This scenario starts with empty storage. The other fixtures pin
     // manual save and Reader before loading the app.
@@ -1056,6 +1078,7 @@ async function phoneLayers(page) {
     await capture(page, "phone-settings-back");
     await back();
     await absent(settings);
+    await focused(menu);
 
     await command("Open notes");
     await button(sheet, "Projects").tap();
@@ -1426,12 +1449,13 @@ async function reviewAI(page, split = false) {
         editor.getClientRects().length && editor.innerText.includes("Build a better") &&
         !editor.innerText.includes(proposal)), proposal);
     await button(page, "Saved").waitFor();
+    const editor = pane.locator(".cm-content:visible");
+    await focused(editor);
     await capture(page, prefix + "-rejected", { bytes: await verifyDisk(page, ideas, original) });
 
     if (!split) return;
     // Keep the full-panel rejection above and exercise native keyboard
     // activation separately. Each review must leave the file untouched.
-    const editor = pane.locator(".cm-content:visible");
     for (const action of ["reject", "accept"]) {
         await panel.getByRole("textbox", { name: "Describe the change…" }).fill(prompt);
         await button(panel, "Send").click();

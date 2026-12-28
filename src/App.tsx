@@ -244,6 +244,10 @@ function AppContent() {
   // Markdown files next to the open one, for the palette's quick switcher.
   const [folderFiles, setFolderFiles] = useState<{ name: string; path: string }[]>([]);
   const [showSettings, setShowSettings] = useState(false);
+  // DLG-08. The lazy dialog must remember the opener before inert can
+  // blur it. Release the workspace in the same render that closes Settings.
+  const [settingsReady, setSettingsReady] = useState(false);
+  const handleSettingsReady = useCallback(() => setSettingsReady(true), []);
   const [settingsSection, setSettingsSection] = useState<"ai" | undefined>(undefined);
   const [showTour, setShowTour] = useState(false);
   const [showStats, setShowStats] = useState(false);
@@ -416,6 +420,7 @@ function AppContent() {
   const closeSettings = useCallback(() => {
     setSettingsSection(undefined);
     setShowSettings(false);
+    setSettingsReady(false);
     setAiConfigState(getAIConfig());
   }, []);
 
@@ -2625,6 +2630,7 @@ function AppContent() {
   const handingOff = windowClose?.phase === "handoff";
   return (
     <div inert={handingOff} data-mobile-welcome={IS_MOBILE && !hasFile ? "" : undefined} className="app-shell h-screen flex flex-col bg-[var(--bg-primary)] overflow-hidden transition-colors">
+      <div className="contents" inert={showSettings && settingsReady}>
       {/* Zen mode hides the top chrome on BOTH shells: the desktop title bar
           and the phone's top bar. Above the canvas only the zen top bar
           remains (desktop hover bar / touch "Normal" chip). ZEN-01. */}
@@ -3118,6 +3124,7 @@ function AppContent() {
       )}
 
       </WorkspaceContent>
+      </div>
 
       {/* Unsaved-changes dialog for window close — fed by the Tauri
           close-requested interception above, so it covers Alt+F4 and the
@@ -3256,6 +3263,7 @@ function AppContent() {
         <Suspense fallback={null}>
           <SettingsModal
             isOpen={showSettings}
+            onReady={handleSettingsReady}
             coveredByConflict={!!conflictPrompt}
             onClose={closeSettings}
             initialSection={settingsSection}

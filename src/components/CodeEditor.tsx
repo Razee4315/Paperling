@@ -1780,14 +1780,18 @@ function CodeEditorImpl({
         });
     }, [reviewDoc, finishReview]);
 
-    const acceptAllChanges = useCallback(() => {
+    function finishRemaining(action: "accept" | "reject", button: HTMLButtonElement) {
         const view = viewRef.current;
-        if (view && reviewReadyRef.current) finishReview(view.state.doc.toString());
-    }, [finishReview]);
-
-    const rejectAllChanges = useCallback(() => {
-        if (reviewReadyRef.current) finishReview(lastEmittedRef.current);
-    }, [finishReview]);
+        if (!view || !reviewReadyRef.current) return;
+        const focused = document.activeElement === button;
+        finishReview(action === "accept" ? view.state.doc.toString() : lastEmittedRef.current);
+        // AI-44. Give the editor focus before React removes the review bar.
+        // A resolver may already have moved focus to a dialog or another control.
+        if (focused && document.activeElement === button && visibleRef.current && viewRef.current === view &&
+            !view.dom.closest("[inert], [hidden]") && !document.querySelector('[aria-modal="true"]:not([hidden])')) {
+            view.focus();
+        }
+    }
 
     // Scroll-fraction sync (rAF-throttled — PREVIEW-04) + imperative scroller.
     const scrollRafRef = useRef(0);
@@ -2397,8 +2401,8 @@ function CodeEditorImpl({
             <span className="min-w-0 [overflow-wrap:anywhere] text-[var(--text-primary)] font-medium">{tr("editor.reviewTitle")}</span>
             <span className="min-w-0 truncate text-[var(--text-muted)] hidden sm:inline">{tr("editor.reviewHint")}</span>
             <div className="ml-auto flex flex-wrap justify-end min-w-0 items-center gap-1.5">
-                <button type="button" onClick={rejectAllChanges} className="min-h-8 sm:min-h-7 max-w-full [overflow-wrap:anywhere] px-2.5 py-1 rounded-[var(--radius-sm)] font-medium text-[var(--danger)] hover:bg-[var(--danger)]/10 transition-colors">{tr("editor.rejectAll")}</button>
-                <button type="button" onClick={acceptAllChanges} className="min-h-8 sm:min-h-7 max-w-full [overflow-wrap:anywhere] px-2.5 py-1 rounded-[var(--radius-sm)] font-medium bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 transition-colors">{tr("editor.acceptAll")}</button>
+                <button type="button" onClick={(event) => finishRemaining("reject", event.currentTarget)} className="min-h-8 sm:min-h-7 max-w-full [overflow-wrap:anywhere] px-2.5 py-1 rounded-[var(--radius-sm)] font-medium text-[var(--danger)] hover:bg-[var(--danger)]/10 transition-colors">{tr("editor.rejectAll")}</button>
+                <button type="button" onClick={(event) => finishRemaining("accept", event.currentTarget)} className="min-h-8 sm:min-h-7 max-w-full [overflow-wrap:anywhere] px-2.5 py-1 rounded-[var(--radius-sm)] font-medium bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 transition-colors">{tr("editor.acceptAll")}</button>
             </div>
         </div>
     );

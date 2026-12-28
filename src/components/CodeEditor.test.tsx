@@ -366,15 +366,17 @@ describe("AI review editing boundaries", () => {
         document.body.append(host);
         const props = { content: "mine", onChange: vi.fn(), reviewDoc: "proposed", onReviewResolve: vi.fn() };
         try {
-            const { rerender } = render(<CodeEditor {...props} />);
+            const { container, rerender } = render(<CodeEditor {...props} />);
             const reject = { name: /^Reject (all|remaining)/i };
             await screen.findByRole("button", reject);
             rerender(<CodeEditor {...props} reviewHost={host} />);
             const action = screen.getByRole("button", reject);
             expect(host).toContainElement(action);
-            fireEvent.click(action);
+            act(() => { action.focus(); });
+            fireEvent.click(action, { detail: 1 });
             expect(props.onReviewResolve).toHaveBeenCalledExactlyOnceWith("mine");
             expect(host).toBeEmptyDOMElement();
+            expect(mountedEditor(container).contentDOM).toHaveFocus();
         } finally {
             host.remove();
         }
@@ -388,13 +390,32 @@ describe("AI review editing boundaries", () => {
             <CodeEditor content="mine" reviewDoc="accepted" onChange={onChange} onReviewResolve={onReviewResolve} />,
         );
         const view = mountedEditor(container);
-        fireEvent.click(await screen.findByRole("button", { name: /^Accept (all|remaining)/i }));
+        const accept = await screen.findByRole("button", { name: /^Accept (all|remaining)/i });
+        act(() => { accept.focus(); });
+        fireEvent.click(accept, { detail: 0 });
+        expect(view.contentDOM).toHaveFocus();
         expect(onReviewResolve).toHaveBeenCalledWith("accepted");
         expect(onChange).toHaveBeenCalledExactlyOnceWith("accepted");
         expect(view.state.doc.toString()).toBe("accepted");
         act(() => { expect(undo(view)).toBe(true); });
         expect(view.state.doc.toString()).toBe("mine");
         expect(undo(view)).toBe(false);
+    });
+
+    it.each(["elsewhere", "redirected", "hidden", "modal"])("does not take focus after bulk review (%s, AI-44)", async (reason) => {
+        const { container } = render(<>
+            <button type="button">Other</button>
+            {reason === "modal" && <div role="dialog" aria-modal="true" />}
+            <CodeEditor content="mine" reviewDoc="proposed" visible={reason !== "hidden"} onChange={vi.fn()}
+                onReviewResolve={() => { if (reason === "redirected") other.focus(); }} />
+        </>);
+        const other = screen.getByRole("button", { name: "Other" });
+        const reject = await screen.findByRole("button", { name: /^Reject (all|remaining)/i });
+        act(() => { (reason === "elsewhere" ? other : reject).focus(); });
+        fireEvent.click(reject);
+        expect(reject).not.toBeInTheDocument();
+        expect(mountedEditor(container).contentDOM).not.toHaveFocus();
+        if (reason === "elsewhere" || reason === "redirected") expect(other).toHaveFocus();
     });
 
     it("resolves only the clicked change and accepts keyboard activation (AI-43)", async () => {

@@ -65,6 +65,8 @@ import {
 interface SettingsModalProps {
     isOpen: boolean;
     onClose: () => void;
+    /** The focus trap remembers the opener. The shell may now become inert. */
+    onReady?: () => void;
     /** The disk conflict owns Back. Keep this form mounted until it is resolved. */
     coveredByConflict?: boolean;
     /** Section to show first: an AI error's "Open settings" goes to AI. SET-12. */
@@ -608,7 +610,7 @@ function LanguageRow({ value, onChange }: { value: LocalePreference; onChange: (
     );
 }
 
-export function SettingsModal({ isOpen, onClose, coveredByConflict = false, initialSection = "appearance" }: SettingsModalProps) {
+export function SettingsModal({ isOpen, onClose, onReady, coveredByConflict = false, initialSection = "appearance" }: SettingsModalProps) {
     const dialogRef = useRef<HTMLDivElement>(null);
     const cancelClear = useRef<(() => void) | null>(null);
     const onAppearanceKey = useAppearanceKeys();
@@ -811,8 +813,9 @@ export function SettingsModal({ isOpen, onClose, coveredByConflict = false, init
         // doesn't raise the keyboard over the controls.
         const initial = IS_MOBILE ? "button[aria-current]" : "input[data-settings-search]";
         if (!dialog.contains(document.activeElement)) dialog.querySelector<HTMLElement>(initial)?.focus();
+        onReady?.();
         return () => document.removeEventListener("keydown", onKey);
-    }, [isOpen, coveredByConflict]);
+    }, [isOpen, coveredByConflict, onReady]);
 
     // Resolve the app version once the modal is first opened (#148). Lazily
     // imported so a plain browser session, where the Tauri IPC doesn't exist,
