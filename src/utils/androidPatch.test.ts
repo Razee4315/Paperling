@@ -78,6 +78,15 @@ function checkBackHandler(activity: string) {
 }
 
 describe("Android generated activity (#252/#253/#254)", () => {
+    it("keeps Tauri from adding a browsable filter after the Android patch (ANDR-20)", () => {
+        // tauri-build rewrites the manifest during compilation, after the
+        // template is checked. Android owns its local Open with filters.
+        const desktop = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
+        const mobile = JSON.parse(readFileSync("src-tauri/tauri.android.conf.json", "utf8"));
+        expect(desktop.bundle.fileAssociations).toContainEqual(expect.objectContaining({ mimeType: "text/markdown" }));
+        expect(mobile.bundle.fileAssociations).toEqual([]);
+    });
+
     it("keeps each early file and error until the app registers handlers, in delivery order", () => {
         const html = readFileSync("index.html", "utf8");
         const bridge = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find(([, code]) => code.includes("__paperlingOpenFile"));

@@ -92,7 +92,8 @@ def validate_manifest(root, apk=None):
         schemes = {d.get(ANDROID + "scheme") for d in intent.findall("data")} - {None}
         check("android.intent.category.DEFAULT" in categories
               and "android.intent.category.BROWSABLE" not in categories
-              and schemes <= {"content", "file"}, "Unexpected VIEW filter")
+              and schemes <= {"content", "file"},
+              f"Unexpected VIEW filter: categories={categories!r}, schemes={schemes!r}, types={types!r}")
         if types & {"text/html", "application/xhtml+xml"}:
             check(schemes == {"content", "file"}, "HTML must be restricted to local files")
         supported.update(types)
@@ -324,18 +325,30 @@ def validate_apk(apk):
                       f"- APK SHA-256 `{digest}`\n- Debug certificate SHA-256 `{fingerprint}`\n\n")
 
 
+def is_release_apk_name(name):
+    # ANDR-REL-02. Both workflows require a visible filename with a distinct
+    # release token. A substring also matched "prerelease" and "unreleased".
+    return re.fullmatch(r"(?:[\w-][\w.-]*[-_.])?release(?:[-_.][\w.-]+)?\.apk", name) is not None
+
+
 def select_release(apks):
     # Never pick one of several outputs by filesystem traversal order.
-    if len(apks) != 1 or not re.fullmatch(r"(?:[\w.-]+[-_.])?release(?:[-_.][\w.-]+)?\.apk", apks[0].name):
+    if len(apks) != 1 or not is_release_apk_name(apks[0].name):
         return None
     return apks[0]
 
 
 def test_release_guards():
     universal = Path("app-universal-release.apk")
-    check(select_release([universal]) == universal, "Valid release APK rejected")
-    for invalid in ([], [Path("app-debug.apk")], [Path("app-prerelease.apk")],
-                    [universal, Path("app-arm64-release.apk")], [universal, Path("app-debug.apk")]):
+    arm64 = Path("app-arm64-release.apk")
+    for apk in (universal, arm64, Path("release.apk"), Path("app_release.arm64.apk")):
+        check(is_release_apk_name(apk.name) and select_release([apk]) == apk,
+              f"Valid release APK rejected: {apk}")
+    for name in ("app-debug.apk", "app-prerelease.apk", "app-unreleased.apk", "app-release2.apk",
+                 ".app-release.apk", "app release.apk", "app-release.apk.bak"):
+        check(not is_release_apk_name(name) and select_release([Path(name)]) is None,
+              f"Invalid release APK accepted: {name}")
+    for invalid in ([], [universal, arm64], [universal, Path("app-debug.apk")]):
         check(select_release(invalid) is None, "Ambiguous or wrong release output accepted")
 
     lib = f"lib/arm64-v8a/lib{LIBRARY}.so"
@@ -395,8 +408,7 @@ def stage_apks():
     for source in apks:
         check(source.is_file() and not source.is_symlink() and source.stat().st_size,
               "Expected a nonempty APK file")
-        check(re.fullmatch(r"[\w-][\w.-]*\.apk", source.name) and "release" in source.name.lower(),
-              "Expected a release-profile test APK")
+        check(is_release_apk_name(source.name), "Expected a release-profile test APK")
         target = destination / source.name
         check(not target.exists(), "Duplicate APK filename")
         shutil.copyfile(source, target)

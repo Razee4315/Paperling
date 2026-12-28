@@ -189,6 +189,23 @@ jobs:
       - name: Build universal macOS bundle
         run: bun run tauri build --config src-tauri/tauri.test.conf.json --target universal-apple-darwin
 
+      # INST-03: check the executable inside the image people download.
+      - name: Verify the DMG contains both Intel and Apple Silicon code
+        shell: bash
+        run: |
+          set -euo pipefail
+          images=(src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          [[ ${#images[@]} == 1 && -s "${images[0]}" ]] || { echo "Expected one nonempty DMG"; exit 1; }
+          mountpoint="$(mktemp -d "$RUNNER_TEMP/paperling-dmg.XXXXXX")"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "${images[0]}"
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          contents="$mountpoint/Paperling.app/Contents"
+          name="$(plutil -extract CFBundleExecutable raw -o - "$contents/Info.plist")"
+          binary="$contents/MacOS/$name"
+          test -x "$binary"
+          lipo -archs "$binary"
+          lipo "$binary" -verify_arch arm64 x86_64
+
       - name: Upload macOS bundle as run artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

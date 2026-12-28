@@ -5,6 +5,11 @@ name: Android Test Build
 # production signing credentials out of the test job.
 on:
   workflow_dispatch:
+    inputs:
+      emulator:
+        description: "Install and open the verified ARM64 APK on an Android 15 emulator"
+        type: boolean
+        default: false
   push:
     branches:
       - android-app
@@ -156,9 +161,12 @@ jobs:
         # insets applied as padding (the WebView reports env() insets as 0).
         run: node scripts/patch-android-open-with.mjs src-tauri/gen/android
 
-      - name: Validate the generated Activity, manifest, backup rules and repeat patch
-        # Check the real Tauri template and SDK tools before cross-compiling.
-        run: python3 -I scripts/android/verify.py project
+      - name: Validate generated Android project and release guard fixtures
+        # ANDR-REL-03. Only the local fixtures run here. No release, GitHub
+        # credentials or private signing configuration is needed.
+        run: |
+          python3 -I scripts/android/upload_target.py test
+          python3 -I scripts/android/verify.py project
 
       - name: Build APK (release profile, aarch64, test signature)
         run: bun run tauri android build --target aarch64 --apk
@@ -173,5 +181,96 @@ jobs:
         with:
           name: paperling-android-aarch64-test-apk
           path: ${{ runner.temp }}/paperling-android-apks/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  # ANDR-21. Test the exact APK from this run on a fresh runner. Google APIs
+  # images can translate ARM64 native libraries on an accelerated x86_64 guest.
+  emulator:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.emulator }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Download verified ARM64 test APK
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: paperling-android-aarch64-test-apk
+          path: ${{ runner.temp }}/paperling-apk
+          digest-mismatch: error
+
+      - name: Prepare an Android 15 Google APIs device
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p android-results
+          echo "Testing the ARM64 APK from $GITHUB_SHA" > android-results/build.txt
+          [[ -c /dev/kvm ]] || { echo "::error::Runner lacks /dev/kvm"; exit 1; }
+          # Grant only the hosted runner user access to hardware acceleration.
+          sudo chown "$(id -u)" /dev/kvm
+          sudo chmod u+rw /dev/kvm
+          image='system-images;android-35;google_apis;x86_64'
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$tools/sdkmanager" --install emulator "$image"
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd --name paperling --device pixel_5 --package "$image"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Boot emulator and test the downloaded APK
+        timeout-minutes: 12
+        env:
+          ANDROID_SERIAL: emulator-5554
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/emulator.log"
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd paperling -port 5554 -accel on \
+            -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader > "$log" 2>&1 &
+          pid=$!
+          cleanup() {
+            if (( $? != 0 )); then
+              grep -Ei 'KVM|accel|ERROR|FATAL|PANIC|failed' "$log" | tail -n 40 | tee android-results/boot.txt || true
+              timeout 5s adb devices -l || true
+            fi
+            timeout 5s adb emu kill || kill "$pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          deadline=$((SECONDS + 240))
+          until [[ "$(timeout 5s adb shell getprop sys.boot_completed 2>/dev/null)" == 1 ]]; do
+            if ! kill -0 "$pid" 2>/dev/null || (( SECONDS >= deadline )); then
+              echo "::error::Android 15 emulator exited or failed to boot within four minutes"
+              exit 1
+            fi
+            sleep 2
+          done
+          abis="$(adb shell getprop ro.product.cpu.abilist)"
+          locale="$(adb shell getprop persist.sys.locale)"
+          if [[ -z "$locale" ]]; then locale="$(adb shell getprop ro.product.locale)"; fi
+          echo "Device ABIs: $abis. Locale: $locale." | tee android-results/device.txt
+          [[ ",$abis," == *,arm64-v8a,* ]] || { echo "::error::Emulator lacks ARM64 translation"; exit 1; }
+          [[ "$locale" == en || "$locale" == en-* ]] || { echo "::error::Expected an English device"; exit 1; }
+          adb shell wm dismiss-keyguard
+          for setting in window_animation_scale transition_animation_scale animator_duration_scale; do
+            adb shell settings put global "$setting" 0
+          done
+          python3 -I scripts/android/smoke.py "$RUNNER_TEMP/paperling-apk"
+
+      - name: Upload Android screenshots and diagnostics
+        if: ${{ !cancelled() && hashFiles('android-results/build.txt') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-results
+          path: android-results/
           if-no-files-found: error
           retention-days: 14

@@ -13,7 +13,8 @@ param(
 $ErrorActionPreference = "Stop"
 if (-not $env:CI) { throw "This installs Paperling for real. It is meant for CI runners only." }
 
-$setup = @(Get-ChildItem $Dir -Recurse -Filter "*-setup.exe")
+# Only the wrong-PC test searches an unpacked artifact with nested paths.
+$setup = @(Get-ChildItem -LiteralPath $Dir -File -Filter "*-setup.exe" -Recurse:($Expect -eq "Refuses"))
 if ($setup.Count -ne 1) { throw "Expected one *-setup.exe in $Dir, found $($setup.Count)" }
 
 $exe = Join-Path $env:LOCALAPPDATA "Paperling\paperling.exe"
@@ -33,6 +34,18 @@ if ($Expect -eq "Refuses") {
     Write-Host "OK: refused, nothing installed"
     exit 0
 }
+
+# INST-03: the combined upload can succeed with just one installer. Check
+# both native filenames here because the NSIS launcher itself is always x86.
+$config = Get-Content -LiteralPath (Join-Path $PSScriptRoot "../src-tauri/tauri.conf.json") -Raw | ConvertFrom-Json
+$arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+$prefix = "$($config.productName)_$($config.version)_$arch"
+$msi = @(Get-ChildItem -LiteralPath (Join-Path $setup[0].Directory.Parent.FullName "msi") -File -Filter "*.msi")
+if ($setup[0].Name -cne "$prefix-setup.exe" -or $setup[0].Length -eq 0 -or
+    $msi.Count -ne 1 -or $msi[0].Name -cne "${prefix}_en-US.msi" -or $msi[0].Length -eq 0) {
+    throw "Expected nonempty NSIS and MSI installers for $prefix"
+}
+Write-Host "Verified $($setup[0].Name) and $($msi[0].Name)"
 
 # Second run: what an update over an existing install looks like.
 foreach ($arguments in "/S", "/S /UPDATE") {

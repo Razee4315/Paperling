@@ -150,6 +150,21 @@
             chmod -R u+w ../dist
           '';
 
+          # PKG-02. A dev-mode binary still installs but needs a Vite server.
+          # Tauri keeps asset paths uncompressed. Check this build's entry
+          # before wrapGAppsHook3 replaces the executable with a launcher.
+          postInstall = ''
+            entry=$(sed -nE "s@.*<script [^>]*src=['\"](/assets/[^'\"]+\.js)['\"].*@\1@p" ${frontend}/index.html)
+            if [ -z "$entry" ] || [ ! -s "${frontend}$entry" ]; then
+              echo "Missing Vite entry module in the frontend output" >&2
+              exit 1
+            fi
+            if ! LC_ALL=C grep -aFq -- "$entry" "$out/bin/paperling"; then
+              echo "Paperling did not embed $entry" >&2
+              exit 1
+            fi
+          '';
+
           doCheck = false;
 
           meta = with pkgs.lib; {
