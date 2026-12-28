@@ -48,6 +48,14 @@ describe("suggestFileName (SAVE-05)", () => {
 });
 
 describe("dirOf / joinPath", () => {
+    it("retains absolute roots and a literal backslash on Unix", () => {
+        expect(dirOf("/a.md")).toBe("/");
+        expect(dirOf("C:\\a.md")).toBe("C:\\");
+        expect(dirOf("D:/a.md")).toBe("D:/");
+        expect(dirOf("/a/sub\\note.md")).toBe("/a");
+        expect(joinPath("/a/b\\", "c.md")).toBe("/a/b\\/c.md");
+        expect(joinPath("C:/one\\two\\", "a.md")).toBe("C:/one\\two\\a.md");
+    });
     it("handles both separators", () => {
         expect(dirOf("C:\\Notes\\a.md")).toBe("C:\\Notes");
         expect(dirOf("/home/u/a.md")).toBe("/home/u");

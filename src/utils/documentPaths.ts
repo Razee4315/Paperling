@@ -1,4 +1,4 @@
-import { pathKey } from "./tabsModel";
+import { pathKey, pathSeparators } from "./tabsModel";
 
 /** Every extension the app opens: Markdown under its common names, plain-text
  * notes, and HTML pages (shown rendered, see HtmlPreview). The Open dialog,
@@ -35,12 +35,15 @@ export function isUnsafeRelativePath(p: string): boolean {
  * '/home' belongs to '/', and 'C:/child' belongs to 'C:/', not drive-relative C:. */
 export function parentDirectory(path: string | null): string | null {
     if (!path) return null;
-    const normalized = path.replace(/\\/g, "/").replace(/\/+$/, "");
-    if (!normalized || /^[a-z]:$/i.test(normalized)) return null;
+    const normalized = pathSeparators(path).replace(/\/+$/, "");
+    if (!normalized || /^(?:\/\/\?\/)?[a-z]:$/i.test(normalized)) return null;
+    // A share is a root. There is no browsable parent "//server".
+    if (/^\/\/(?:\?\/UNC\/)?[^/]+(?:\/[^/]+)?$/i.test(normalized)) return null;
     const slash = normalized.lastIndexOf("/");
     if (slash === 0) return "/";
-    if (slash === 2 && /^[a-z]:\//i.test(normalized)) return normalized.slice(0, 3);
-    return slash > 0 ? normalized.slice(0, slash) : null;
+    const parent = normalized.slice(0, slash);
+    if (/^(?:\/\/\?\/)?[a-z]:$/i.test(parent)) return parent + "/";
+    return slash > 0 ? parent : null;
 }
 
 export const isPathWithin = (path: string, root: string): boolean => {

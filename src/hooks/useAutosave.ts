@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { saveTextFile } from "../utils/fileIO";
+import { pathKey } from "../utils/tabsModel";
 
 export interface UseAutosaveOptions {
   /** Master toggle (Settings → Editor). */
@@ -31,10 +32,12 @@ export interface UseAutosaveOptions {
    * dirty flag and external-change detection. TABS-08.
    */
   onSaved: (mtime: number, content: string, savedPath: string) => void;
-  /** Called when a write fails (already throttled to at most once per 30s). */
+  /** Repeated transient failures are throttled. Terminal failures always reach the owner. */
   onError: (error: unknown, path: string) => void;
   /** False when a repeat can't succeed without the user, so none is tried. */
   canRetry?: (error: unknown) => boolean;
+  /** Immediately pause even before effect cleanup runs (updater safety). */
+  paused?: { readonly current: boolean };
   /**
    * Optional pre-write guard (must be stable). Resolve false to skip this
    * write — used to stat the file first so a change made by another program
@@ -76,49 +79,61 @@ export function useAutosave({
   onError,
   beforeWrite,
   canRetry,
+  paused,
 }: UseAutosaveOptions): void {
   const lastErrorRef = useRef({ at: 0, path: "", content: "" });
   const failuresRef = useRef(0);
   const [retry, setRetry] = useState(0);
-  const inFlightRef = useRef<Promise<void>>(Promise.resolve());
+  // A blocked preflight on a network share must not stall saves to another note.
+  const inFlightRef = useRef(new Map<string, Promise<void>>());
 
   useEffect(() => {
     if (!enabled || !filePath || content === originalContent || isReviewActive || conflictPending) return;
     let cancelled = false;
     let retryId = 0;
     const id = window.setTimeout(() => {
+      const key = pathKey(filePath);
       const run = (async () => {
         try {
-          await inFlightRef.current.catch(() => {});
+          await inFlightRef.current.get(key)?.catch(() => {});
           if (cancelled) return;
           if (beforeWrite && !(await beforeWrite(filePath))) return;
-          if (cancelled) return;
-          const mtime = await saveTextFile(filePath, content, { background: true, openDocument: true });
+          if (cancelled || paused?.current) return;
+          const mtime = await saveTextFile(filePath, content, {
+            background: true, openDocument: true, isCurrent: () => !cancelled && !paused?.current,
+          });
           onSaved(mtime, content, filePath);
-          lastErrorRef.current.at = 0;
-          failuresRef.current = 0;
+          if (lastErrorRef.current.path === filePath) {
+            lastErrorRef.current.at = 0;
+            failuresRef.current = 0;
+          }
         } catch (err) {
           if (cancelled) return;
           const now = Date.now();
           const last = lastErrorRef.current;
-          // Another file's failure is news; the same text failing again in a
-          // quiet repeat is not.
+          // SAVE-17. A retry can fail differently, including a revision
+          // conflict. The session has to park that file even inside the
+          // notification cooldown.
+          const terminal = canRetry && !canRetry(err);
           if (last.path !== filePath) failuresRef.current = 0;
-          if (last.at === 0 || last.path !== filePath || (last.content !== content && now - last.at > ERROR_THROTTLE_MS)) {
+          if (terminal || last.at === 0 || last.path !== filePath || (last.content !== content && now - last.at > ERROR_THROTTLE_MS)) {
             lastErrorRef.current = { at: now, path: filePath, content };
             onError(err, filePath);
           }
-          if (canRetry && !canRetry(err)) return;
+          if (terminal) return;
           failuresRef.current += 1;
           retryId = window.setTimeout(() => setRetry((n) => n + 1), autosaveRetryDelay(failuresRef.current));
         }
       })();
-      inFlightRef.current = run;
+      const pending = inFlightRef.current;
+      pending.set(key, run);
+      const done = () => { if (pending.get(key) === run) pending.delete(key); };
+      void run.then(done, done);
     }, AUTOSAVE_DELAY_MS);
     return () => {
       cancelled = true;
       window.clearTimeout(id);
       window.clearTimeout(retryId);
     };
-  }, [enabled, filePath, content, originalContent, isReviewActive, conflictPending, onSaved, onError, beforeWrite, canRetry, retry]);
+  }, [enabled, filePath, content, originalContent, isReviewActive, conflictPending, onSaved, onError, beforeWrite, canRetry, paused, retry]);
 }

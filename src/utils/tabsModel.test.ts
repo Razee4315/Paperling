@@ -17,6 +17,13 @@ const tab = (id: string, filePath: string | null, content = "x", originalContent
   content, originalContent, fileSize: 0, knownMtime: 0,
 });
 
+it("does not share an open tab between a literal Unix backslash and a subfolder", () => {
+  const note = tab("1", "/notes/a\\b.md");
+  expect(findTabByPath([note], "/notes/a/b.md")).toBeUndefined();
+  expect(findTabByPath([note], "/notes/a\\b.md")).toBe(note);
+  expect(findTabByPath([tab("1", "C:\\notes\\a.md")], "c:/NOTES/a.md")?.id).toBe("1");
+});
+
 describe("isTabDirty", () => {
   it("is dirty only when content diverges from the saved original", () => {
     expect(isTabDirty({ content: "a", originalContent: "a" })).toBe(false);

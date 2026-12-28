@@ -2,9 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { errMessage } from "./errors";
 import { pathKey } from "./tabsModel";
+import { isPathWithin } from "./documentPaths";
 import { fileHistory } from "./fileHistory";
 import { IS_MOBILE } from "./platform";
-import { isAndroidCachePath, syncToSource, syncToSourceAvailable } from "./nativePicker";
+import { isAndroidCachePath, syncToSource, syncToSourceAvailable, updateOpenMirrors } from "./nativePicker";
 import { t } from "../i18n";
 import { ReadyMadeError } from "./fileErrors";
 
@@ -43,10 +44,54 @@ const ENCODING_NAMES: Record<FileEncoding, string> = {
 };
 
 const encodings = new Map<string, FileEncoding>();
+// Only a read adopted by a tab (or its own successful write) establishes
+// that tab's baseline. Watching the disk, searching and probing another
+// version must not authorize overwriting it. EXT-25.
+const openedRevisions = new Map<string, string>();
+// ANDR-18. A provider can acknowledge a save that the local mirror failed
+// to publish. Keep only digests and encoding, scoped to the open document.
+const providerReceipts = new Map<string, { cache: string; provider: string; encoding?: FileEncoding }>();
+
+export interface OpenedVersion {
+    revision?: string;
+    encoding?: FileEncoding;
+    hadBom?: boolean;
+}
+
+export function adoptOpenedVersion(path: string, version: OpenedVersion, keepEncoding = false): void {
+    const key = pathKey(path);
+    providerReceipts.delete(key);
+    if (version.revision) openedRevisions.set(key, version.revision);
+    else openedRevisions.delete(key);
+    if (!keepEncoding) {
+        rememberEncoding(key, version.encoding);
+        trackBom(key, version.hadBom ?? version.encoding === "utf-8-bom");
+    }
+}
+
+export function releaseClosedVersions(paths: readonly string[]): void {
+    updateOpenMirrors(paths);
+    const keep = new Set(paths.map(pathKey));
+    for (const key of openedRevisions.keys()) if (!keep.has(key)) openedRevisions.delete(key);
+    for (const key of providerReceipts.keys()) if (!keep.has(key)) providerReceipts.delete(key);
+    trimClosedEntries(encodings);
+    trimClosedEntries(bomPaths);
+}
+
 const encodingListeners = new Set<() => void>();
 
 function notifyEncodingChange(): void {
     for (const listener of encodingListeners) listener();
+}
+
+// Never evict the original encoding or BOM of a live tab. A large
+// restored session can legitimately be bigger than our lookup cache.
+function trimClosedEntries(cache: Set<string> | Map<string, FileEncoding>): void {
+    if (cache.size <= MAX_TRACKED_PATHS) return;
+    for (const key of cache.keys()) {
+        if (!openedRevisions.has(key)) cache.delete(key);
+        if (cache.size <= MAX_TRACKED_PATHS) return;
+    }
 }
 
 function rememberEncoding(key: string, encoding: FileEncoding | undefined): void {
@@ -54,11 +99,7 @@ function rememberEncoding(key: string, encoding: FileEncoding | undefined): void
     if (encoding) {
         encodings.delete(key);
         encodings.set(key, encoding);
-        while (encodings.size > MAX_TRACKED_PATHS) {
-            const oldest = encodings.keys().next().value;
-            if (oldest !== undefined) encodings.delete(oldest);
-            else break;
-        }
+        trimClosedEntries(encodings);
     } else {
         encodings.delete(key);
     }
@@ -69,11 +110,7 @@ function trackBom(key: string, hasBom: boolean): void {
     bomPaths.delete(key);
     if (!hasBom) return;
     bomPaths.add(key);
-    while (bomPaths.size > MAX_TRACKED_PATHS) {
-        const oldest = bomPaths.values().next().value;
-        if (oldest !== undefined) bomPaths.delete(oldest);
-        else break;
-    }
+    trimClosedEntries(bomPaths);
 }
 
 /** Run `listener` whenever a remembered encoding changes. ENC-05. */
@@ -98,6 +135,30 @@ export function retargetEncodings(oldPath: string, newPath: string | null): void
     const oldKey = pathKey(oldPath);
     const newKey = newPath === null ? null : pathKey(newPath);
     let changed = false;
+    // A name vacated by a deleted note may retain positive BOM/encoding
+    // entries. Absence on the source is meaningful too. Clear the destination
+    // subtree first, except for a case-only rename with the same path key.
+    if (newKey !== null && newKey !== oldKey) {
+        for (const table of [openedRevisions, ownMtimes, encodings, bomPaths]) {
+            for (const key of [...table.keys()]) {
+                if (key !== newKey && !key.startsWith(`${newKey}/`)) continue;
+                table.delete(key);
+                if (table === encodings) changed = true;
+            }
+        }
+    }
+    for (const table of [openedRevisions, ownMtimes] as const) {
+        for (const key of [...table.keys()]) {
+            if (key !== oldKey && !key.startsWith(`${oldKey}/`)) continue;
+            const mapped = newKey === null ? null : newKey + key.slice(oldKey.length);
+            // Move each map without weakening its value type.
+            if (mapped !== null) {
+                if (table === ownMtimes) ownMtimes.set(mapped, ownMtimes.get(key)!);
+                else openedRevisions.set(mapped, openedRevisions.get(key)!);
+            }
+            if (mapped !== key) table.delete(key);
+        }
+    }
     for (const [key, encoding] of [...encodings]) {
         if (key !== oldKey && !key.startsWith(`${oldKey}/`)) continue;
         encodings.delete(key);
@@ -120,6 +181,8 @@ export function hadBom(path: string): boolean {
 export interface ReadOptions {
     /** Record initial snapshot into local File History (disable for internal fallback probes). */
     recordHistory?: boolean;
+    /** The tab will adopt the result separately, only if it is still current. */
+    probe?: boolean;
 }
 
 /** Read a document, BOM stripped (and remembered for the save side). */
@@ -130,17 +193,15 @@ export async function readTextFile<T extends { content: string; path?: string; e
     const recordHistory = opts?.recordHistory !== false;
     const data = await invoke<T>("read_file", { path });
     const key = pathKey(data?.path ?? path);
-    if (data) rememberEncoding(key, data.encoding);
-    if (data && typeof data.content === "string" && data.content.startsWith(BOM)) {
-        trackBom(key, true);
-        const stripped = data.content.slice(BOM.length);
-        if (recordHistory) void fileHistory.record(path, stripped, "opened");
-        return { ...data, content: stripped };
+    if (!data || typeof data.content !== "string") throw new Error("Invalid file response");
+    const hadBom = data.content.startsWith(BOM);
+    const content = hadBom ? data.content.slice(BOM.length) : data.content;
+    if (!opts?.probe && recordHistory && !openedRevisions.has(key)) {
+        rememberEncoding(key, data.encoding);
+        trackBom(key, hadBom);
     }
-    trackBom(pathKey(path), false);
-    if (key !== pathKey(path)) trackBom(key, false);
-    if (recordHistory && data && typeof data.content === "string") void fileHistory.record(path, data.content, "opened");
-    return data;
+    if (recordHistory) void fileHistory.record(path, content, "opened");
+    return hadBom ? { ...data, hadBom, content } : data;
 }
 
 /**
@@ -191,6 +252,8 @@ function rememberOwnMtime(key: string, mtime: number): void {
     }
 }
 
+const inspecting = new Map<string, { readers: number }>();
+
 /**
  * Stat a document before writing it. `ours` is true when the file on disk is
  * exactly what Paperling last wrote, so nothing external can be lost. Rejects
@@ -199,23 +262,47 @@ function rememberOwnMtime(key: string, mtime: number): void {
 export async function statBeforeWrite(path: string): Promise<{ modified: number; ours: boolean }> {
     const key = pathKey(path);
     for (;;) {
-        await runningWrites.get(key)?.catch(() => {});
-        const info = await invoke<{ modified: number }>("get_file_info", { path });
-        // A write that started during the stat may have been seen half-done.
-        if (runningWrites.has(key)) continue;
-        const modified = info?.modified ?? 0;
-        return { modified, ours: modified > 0 && modified === ownMtimes.get(key) };
+        const writing = runningWrites.get(key);
+        if (writing) {
+            await writing.catch(() => {});
+            continue;
+        }
+        // A write may start AND finish before the stat returns. Invalidate
+        // all concurrent readers of this path, even for identical mtimes.
+        const token = inspecting.get(key) ?? { readers: 0 };
+        token.readers++;
+        inspecting.set(key, token);
+        try {
+            const info = await invoke<{ modified: number }>("get_file_info", { path });
+            if (token !== inspecting.get(key)) continue;
+            const modified = info?.modified ?? 0;
+            return { modified, ours: modified > 0 && modified === ownMtimes.get(key) };
+        } finally {
+            if (--token.readers === 0 && inspecting.get(key) === token) inspecting.delete(key);
+        }
     }
 }
 
+type WriteArgs = {
+    path: string;
+    content: string;
+    encoding?: FileEncoding;
+    createOnly?: boolean;
+    expectedRevision?: string;
+};
+
+type SaveReceipt = { modified: number; revision: string; encoding: FileEncoding };
+
 async function writeDocument(
-    args: { path: string; content: string; encoding?: FileEncoding },
-    { skipExternalSync = false, openDocument = false }: Pick<SaveOptions, "skipExternalSync" | "openDocument"> = {},
+    args: WriteArgs,
+    { skipExternalSync = false, openDocument = false, background = false, isCurrent, onSavedRevision }: SaveOptions = {},
+    useTabEncoding = false,
 ): Promise<number> {
     const key = pathKey(args.path);
     writesInFlight++;
     writeEpoch++;
-    const run = performWrite(args, skipExternalSync, openDocument, runningWrites.get(key));
+    inspecting.delete(key);
+    const run = performWrite(args, skipExternalSync, openDocument, runningWrites.get(key), useTabEncoding, background, isCurrent, onSavedRevision);
     runningWrites.set(key, run);
     try {
         return await run;
@@ -227,30 +314,80 @@ async function writeDocument(
 }
 
 async function performWrite(
-    args: { path: string; content: string; encoding?: FileEncoding },
+    args: WriteArgs,
     skipExternalSync: boolean,
     openDocument: boolean,
     previous: Promise<number> | undefined,
+    useTabEncoding: boolean,
+    background: boolean,
+    isCurrent?: () => boolean,
+    onSavedRevision?: (revision: string) => void,
 ): Promise<number> {
     // Only wait when there is something to wait for: a lone save starts at once.
     if (previous) await previous.catch(() => {});
+    if (isCurrent && !isCurrent()) throw new ReadyMadeError(t("toast.editedDuringSave"), true);
+    const key = pathKey(args.path);
+    // A previous write may have converted the document while we waited.
+    // Decide encoding, BOM and revision together, after its receipt. A retry
+    // explicitly converted by the user skips this step. ENC-06.
+    if (useTabEncoding) {
+        const encoding = encodings.get(key);
+        if (encoding) args.encoding = encoding;
+        if (hadBom(args.path) && !args.content.startsWith(BOM)) args.content = BOM + args.content;
+    }
+    if (openDocument && !args.createOnly && !args.expectedRevision) {
+        const revision = openedRevisions.get(key);
+        // Keep the first attempt's revision on this private request object.
+        // A conversion retry may wait behind a newer write. SAVE-14.
+        if (revision) args.expectedRevision = revision;
+    }
     // ANDR-02 (#305): imported SAF / Open-With / Downloads notes edit a
     // cache copy because std::fs cannot write content:// URIs. Sync back to
     // the original URI BEFORE updating the cache copy so a write failure or
     // read-only source never clears isDirty or leaves cache ahead of disk.
+    let providerWritten = false;
     if (!skipExternalSync && (IS_MOBILE || syncToSourceAvailable()) && isAndroidCachePath(args.path)) {
+        if (args.createOnly) throw new ReadyMadeError(t("fileError.writeBackUnavailable"), true);
+        const receipt = providerReceipts.get(key);
+        if (receipt && (background || !openDocument || receipt.cache !== args.expectedRevision)) {
+            throw new ReadyMadeError(t("fileError.unverified"), true);
+        }
+        // A verified provider write may have included an approved conversion.
+        if (receipt?.encoding && useTabEncoding) args.encoding = receipt.encoding;
+        const expected = receipt ? `${receipt.cache}:${receipt.provider}` : args.expectedRevision;
         // Refused here (a letter its encoding can't hold, too large), the original
         // is still whole. It used to be emptied and rewritten first. ENC-05.
         const bytes = await invoke<number[] | null>("encode_document", args);
-        const synced = await syncToSource(args.path, args.content, Array.isArray(bytes) ? bytes : null);
+        if (isCurrent && !isCurrent()) throw new ReadyMadeError(t("toast.editedDuringSave"), true);
+        const synced = await syncToSource(args.path, args.content, Array.isArray(bytes) ? bytes : null, expected);
         if (!synced.ok) {
-            if (!synced.error || synced.error === "not-available") throw new ReadyMadeError(t("fileError.writeBackUnavailable"));
-            throw synced.readyMade ? new ReadyMadeError(synced.error) : new Error(synced.error);
+            if (!synced.error || synced.error === "not-available") throw new ReadyMadeError(t("fileError.writeBackUnavailable"), true);
+            throw synced.readyMade ? new ReadyMadeError(synced.error, true) : new Error(synced.error);
+        }
+        providerWritten = true;
+        if (openDocument && args.expectedRevision && synced.revision) {
+            providerReceipts.set(key, { cache: args.expectedRevision, provider: synced.revision, encoding: args.encoding });
         }
     }
-    const mtime = await invoke<number>("save_file", args);
-    if (openDocument) rememberOwnMtime(pathKey(args.path), mtime);
-    else ownMtimes.delete(pathKey(args.path));
+    // Test doubles and older native shells return just the stamp.
+    let result: SaveReceipt | number;
+    try {
+        result = await invoke<SaveReceipt | number>("save_file", args);
+    } catch (error) {
+        // The provider may already hold the new bytes. Never autosave
+        // blindly or describe a stale cache as the authoritative original.
+        // An explicit retry checks the provider digest and can just publish
+        // the cache when the provider already matches.
+        if (providerWritten) throw new ReadyMadeError(t("fileError.unverified"), true);
+        throw error;
+    }
+    if (providerWritten) providerReceipts.delete(key);
+    const mtime = typeof result === "number" ? result : result.modified;
+    if (openDocument) {
+        rememberOwnMtime(key, mtime);
+        if (typeof result !== "number") adoptOpenedVersion(args.path, result);
+    } else ownMtimes.delete(key);
+    if (typeof result !== "number" && result.revision) onSavedRevision?.(result.revision);
     return mtime;
 }
 
@@ -261,10 +398,61 @@ export interface SaveOptions {
     skipExternalSync?: boolean;
     /** The open tab's own text goes to the tab's own file (Save, autosave). EXT-17. */
     openDocument?: boolean;
+    /** Never replace an existing file, even if it appeared during the save. */
+    createOnly?: boolean;
+    /** Exact bytes the user reviewed before approving this write. */
+    expectedRevision?: string;
+    /** Save As may target a path whose previously remembered encoding is stale. */
+    newTarget?: boolean;
+    /** Revalidate the originating buffer after time in the queue and any encoding prompt. */
+    isCurrent?: () => boolean;
+    /** Raw bytes actually published, including any approved conversion, for guarded Undo. */
+    onSavedRevision?: (revision: string) => void;
 }
 
-/** save_file's refusal; pinned by a Rust test. ENC-04. */
+export function checkExportTarget(path: string): void {
+    if (openedRevisions.has(pathKey(path)) || hasPendingSave(path)) {
+        const name = path.replace(/\\/g, "/").split("/").pop() || path;
+        throw new ReadyMadeError(t("toast.targetOpen", { name }), true);
+    }
+}
+
+/** Only a definite missing-file response permits a create. A cancelled or
+ * failed overwrite question never falls into that branch. SAVE-13. */
+export async function prepareSaveTarget(path: string, forExport = false): Promise<SaveOptions | null> {
+    const name = path.replace(/\\/g, "/").split("/").pop() || path;
+    const ensureAvailable = () => { if (forExport) checkExportTarget(path); };
+    ensureAvailable();
+    let info: { revision?: string };
+    try {
+        info = await invoke("get_file_info", { path, withRevision: true, ...(forExport ? { forExport } : {}) });
+    } catch (error) {
+        if (!/^File not found\b/i.test(errMessage(error))) throw error;
+        ensureAvailable();
+        return { createOnly: true, newTarget: true };
+    }
+    ensureAvailable();
+    // A legacy shell with no revision may only try an exclusive create.
+    if (!info?.revision) {
+        if (forExport) throw new Error("Missing export destination revision");
+        return { createOnly: true, newTarget: true };
+    }
+    // The OS picker can confirm an earlier version, before the stat. Bind
+    // the user's decision to the bytes we actually checked on every OS.
+    if (!(await ask(t("dialog.replaceNoteBody", { name }), {
+        title: forExport ? name : t("dialog.replaceNoteTitle"), kind: "warning",
+    }))) return null;
+    ensureAvailable();
+    return { expectedRevision: info.revision, newTarget: true };
+}
+
+export function isRevisionConflict(error: unknown): boolean {
+    return /^File changed:/i.test(errMessage(error));
+}
+
+/** save_file's refusals, pinned by a Rust test. ENC-04/06. */
 const UNREPRESENTABLE = /^Unrepresentable text: (\S+) cannot store U\+([0-9A-F]+)$/;
+const AMBIGUOUS = /^Ambiguous encoding: (\S+)$/;
 
 const diskMtime = (path: string): Promise<number | undefined> =>
     invoke<{ modified: number }>("get_file_info", { path }).then(
@@ -285,27 +473,41 @@ const diskMtime = (path: string): Promise<number | undefined> =>
  * while it is, and another program's write in that time cancels the save: the
  * conflict check ran before the dialog opened and cannot see it.
  */
-async function convertToUtf8(path: string, content: string, refusal: RegExpExecArray, background: boolean, openDocument: boolean): Promise<number> {
+async function convertToUtf8(args: WriteArgs, refusal: RegExpExecArray, options: SaveOptions): Promise<number> {
+    const { path } = args;
+    const { background } = options;
     const name = path.replace(/\\/g, "/").split("/").pop() || path;
     const stored = ENCODING_NAMES[refusal[1] as FileEncoding] ?? refusal[1];
-    const character = `"${String.fromCodePoint(parseInt(refusal[2], 16))}" (U+${refusal[2]})`;
-    const problem = t("encoding.notSaved", { name, stored, character });
-    if (background) throw new ReadyMadeError(t("encoding.saveYourself", { problem }), true);
+    const character = refusal[2] ? `"${String.fromCodePoint(parseInt(refusal[2], 16))}" (U+${refusal[2]})` : null;
+    const problem = character
+        ? t("encoding.notSaved", { name, stored, character })
+        : t("toast.encodingAmbiguous", { encoding: stored });
+    if (background) throw new ReadyMadeError(character ? t("encoding.saveYourself", { problem }) : problem, true);
 
     const seenMtime = await diskMtime(path);
-    const convert = await ask(t("encoding.question", { name, stored, character }), {
+    const convert = await ask(character ? t("encoding.question", { name, stored, character }) : problem, {
         title: t("encoding.title"),
         kind: "warning",
         okLabel: t("encoding.convert"),
         cancelLabel: t("encoding.dontSave"),
     });
-    if (!convert) throw new ReadyMadeError(t("encoding.refused", { problem }), true);
-    if ((await diskMtime(path)) !== seenMtime) {
+    if (!convert) throw new ReadyMadeError(character ? t("encoding.refused", { problem }) : problem, true);
+    if (seenMtime === undefined || (await diskMtime(path)) !== seenMtime) {
         throw new ReadyMadeError(t("encoding.changedWhileAsking", { name }), true);
     }
-    const mtime = await writeDocument({ path, content, encoding: "utf-8" }, { openDocument });
-    rememberEncoding(pathKey(path), "utf-8");
+    const mtime = await writeDocument({ ...args, encoding: "utf-8" }, options);
+    if (options.openDocument || !openedRevisions.has(pathKey(path))) rememberEncoding(pathKey(path), "utf-8");
     return mtime;
+}
+
+const pendingSaves = new Map<string, number>();
+export function hasPendingSave(path?: string | null): boolean {
+    return path === undefined ? pendingSaves.size !== 0 : !!path && pendingSaves.has(pathKey(path));
+}
+
+export function hasPendingSaveWithin(root: string): boolean {
+    for (const key of pendingSaves.keys()) if (isPathWithin(key, root)) return true;
+    return false;
 }
 
 /**
@@ -316,17 +518,54 @@ async function convertToUtf8(path: string, content: string, refusal: RegExpExecA
 export async function saveTextFile(
     path: string,
     content: string,
-    { background = false, skipExternalSync = false, openDocument = false }: SaveOptions = {},
+    options: SaveOptions = {},
 ): Promise<number> {
-    const out = hadBom(path) && !content.startsWith(BOM) ? BOM + content : content;
-    const encoding = encodings.get(pathKey(path));
+    // CLOSE-06. An undo can make this tab appear clean while a previous
+    // save is still replacing its baseline. Count until the whole save,
+    // including any conversion question, has finished.
+    const key = pathKey(path);
+    pendingSaves.set(key, (pendingSaves.get(key) ?? 0) + 1);
+    try {
+        return await saveTextFileInner(path, content, options);
+    } finally {
+        const count = (pendingSaves.get(key) ?? 1) - 1;
+        if (count) pendingSaves.set(key, count);
+        else pendingSaves.delete(key);
+    }
+}
+
+async function saveTextFileInner(path: string, content: string, options: SaveOptions): Promise<number> {
+    // ANDR-08: Downloads already created the URI and its private mirror from
+    // these bytes. Adopt that copy after verifying it, without another write.
+    if (options.openDocument && options.skipExternalSync && isAndroidCachePath(path)) {
+        const saved = await readTextFile<OpenedVersion & { content: string; modified: number }>(path, {
+            recordHistory: false, probe: true,
+        });
+        if (!saved.revision || saved.content !== content.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "")) {
+            throw new ReadyMadeError(t("fileError.unverified"), true);
+        }
+        adoptOpenedVersion(path, saved);
+        options.onSavedRevision?.(saved.revision);
+        rememberOwnMtime(pathKey(path), saved.modified);
+        void fileHistory.record(path, content, "saved");
+        return saved.modified;
+    }
+    const { newTarget, createOnly, expectedRevision } = options;
+    // Folder operations use the verified file's on-disk encoding. A stale
+    // cache entry from a closed tab must never change another document.
+    const preserve = !newTarget && !createOnly && (!expectedRevision || !!options.openDocument);
+    const args: WriteArgs = {
+        path, content,
+        ...(createOnly ? { createOnly } : {}),
+        ...(expectedRevision ? { expectedRevision } : {}),
+    };
     let mtime: number;
     try {
-        mtime = await writeDocument({ path, content: out, ...(encoding ? { encoding } : {}) }, { skipExternalSync, openDocument });
+        mtime = await writeDocument(args, options, preserve);
     } catch (error) {
-        const refusal = UNREPRESENTABLE.exec(errMessage(error));
+        const refusal = UNREPRESENTABLE.exec(errMessage(error)) ?? AMBIGUOUS.exec(errMessage(error));
         if (!refusal) throw error;
-        mtime = await convertToUtf8(path, out, refusal, background, openDocument);
+        mtime = await convertToUtf8(args, refusal, options);
     }
     // Only after a write landed: a refused attempt saved nothing to remember.
     void fileHistory.record(path, content, "saved");

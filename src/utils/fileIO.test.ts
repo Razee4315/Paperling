@@ -4,6 +4,12 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { fileHistory } from "./fileHistory";
 import { needsTheUser } from "./fileErrors";
 import {
+  adoptOpenedVersion,
+  checkExportTarget,
+  hasPendingSave,
+  hasPendingSaveWithin,
+  prepareSaveTarget,
+  releaseClosedVersions,
   encodingLabel,
   idleWriteToken,
   readTextFile,
@@ -19,6 +25,7 @@ vi.mock("./fileHistory", () => ({ fileHistory: { record: vi.fn() } }));
 
 /** save_file's refusal, as pinned by refused_encodings_never_touch_the_file. */
 const REFUSED = "Unrepresentable text: windows-1252 cannot store U+4E2D";
+const AMBIGUOUS = "Ambiguous encoding: windows-1252";
 
 /**
  * A disk holding one encoding. save_file refuses like Rust does, and each
@@ -32,15 +39,168 @@ function backend(encoding: FileEncoding, mtimes: (number | Error)[] = [1, 1]): v
       if (next instanceof Error) throw next;
       return { modified: next };
     }
-    if (args.encoding === "windows-1252" && args.content.includes("中")) throw REFUSED;
+    // A closed-file edit omits encoding so Rust infers it from the checked bytes.
+    if ((args.encoding ?? encoding) === "windows-1252" && args.content.includes("中")) throw REFUSED;
     return 7;
   });
 }
 
 const saves = () => (invoke as Mock).mock.calls.filter(([cmd]) => cmd === "save_file").map(([, args]) => args);
 
+describe("document revisions and creation (EXT-25)", () => {
+  afterEach(() => releaseClosedVersions([]));
+
+  it("keeps the tab's encoding and reviewed version across probes and subsequent saves", async () => {
+    const path = "/notes/mine.md";
+    adoptOpenedVersion(path, { encoding: "utf-16be", revision: "one" });
+    (invoke as Mock).mockReset().mockImplementation(async (command: string) => {
+      if (command === "read_file") return { path, content: "\uFEFFother", encoding: "utf-8-bom", revision: "other" };
+      return { modified: 17, encoding: "utf-16be", revision: "two" };
+    });
+    await readTextFile(path, { recordHistory: false });
+    expect(encodingLabel(path)).toBe("UTF-16 BE");
+    await saveTextFile(path, "own", { openDocument: true });
+    await saveTextFile(path, "new", { openDocument: true });
+    expect(saves()).toEqual([
+      { path, content: "own", encoding: "utf-16be", expectedRevision: "one" },
+      { path, content: "new", encoding: "utf-16be", expectedRevision: "two" },
+    ]);
+  });
+
+    it("pins open encodings and the BOM across more than 500 incidental reads", async () => {
+        const live = "/bulk/live.md";
+        const other = "/bulk/legacy.md";
+        backend("utf-8-bom");
+        adoptOpenedVersion(live, { encoding: "utf-8-bom", revision: "bom" });
+        adoptOpenedVersion(other, { encoding: "windows-1252", revision: "legacy" });
+        try {
+            for (let i = 0; i <= 500; i++) await readTextFile(`/bulk/${i}.md`);
+            expect(encodingLabel(live)).toBe("UTF-8 BOM");
+            expect(encodingLabel(other)).toBe("Windows-1252");
+            expect(encodingLabel("/bulk/0.md")).toBeNull();
+            await saveTextFile(live, "still open", { openDocument: true });
+            await saveTextFile(other, "also open", { openDocument: true });
+            expect(saves()).toEqual([
+                { path: live, content: "\uFEFFstill open", encoding: "utf-8-bom", expectedRevision: "bom" },
+                { path: other, content: "also open", encoding: "windows-1252", expectedRevision: "legacy" },
+            ]);
+        } finally {
+            retargetEncodings("/bulk", null);
+        }
+    });
+
+  it("does not let a failed stat authorize a save or a stale encoding leak into a new file", async () => {
+    const path = "/work/renamed.md";
+    (invoke as Mock).mockReset().mockRejectedValueOnce("Failed to read file: permission denied")
+      .mockRejectedValueOnce("File not found: renamed.md").mockResolvedValue(3);
+    await expect(prepareSaveTarget(path)).rejects.toMatch(/permission denied/);
+    expect(saves()).toHaveLength(0);
+    const target = await prepareSaveTarget(path);
+    adoptOpenedVersion(path, { encoding: "utf-8-bom", revision: "old" });
+    await saveTextFile(path, "new", target!);
+    expect(saves()).toEqual([{ path, content: "new", createOnly: true }]);
+  });
+
+    it.each([".md", "/sub/note.md"])("drops stale destination metadata on rename after a tab closes (%s)", async (suffix) => {
+        const from = "/rename/source";
+        const to = "/rename/destination";
+        const path = to + suffix;
+        const neighbor = to + "-other.md";
+        backend("utf-8");
+        adoptOpenedVersion(path, { encoding: "utf-8-bom", revision: "closed" });
+        adoptOpenedVersion(neighbor, { encoding: "utf-16be", revision: "other" });
+        adoptOpenedVersion(from + suffix, { revision: "current" });
+        releaseClosedVersions([from + suffix, neighbor]);
+        expect(encodingLabel(path)).toBe("UTF-8 BOM");
+        if (suffix === ".md") retargetEncodings(from + suffix, path);
+        else retargetEncodings(from, to);
+        expect(encodingLabel(neighbor)).toBe("UTF-16 BE");
+        expect(encodingLabel(path)).toBeNull();
+        await saveTextFile(path, "no BOM", { openDocument: true });
+        expect(saves()).toEqual([{ path, content: "no BOM", expectedRevision: "current" }]);
+    });
+
+  it("uses the verified disk encoding for folder edits, ignoring a closed tab's stale BOM", async () => {
+    const path = "/folder/replaced.md";
+    adoptOpenedVersion(path, { revision: "old", encoding: "utf-8-bom" });
+    releaseClosedVersions([]);
+    backend("windows-1252");
+    await saveTextFile(path, "changed", { expectedRevision: "on-disk" });
+    expect(saves()).toEqual([{ path, content: "changed", expectedRevision: "on-disk" }]);
+  });
+
+  it("keeps the byte precondition across a conversion prompt", async () => {
+    backend("windows-1252");
+    (ask as Mock).mockResolvedValue(true);
+    const path = "/folder/convert.md";
+    await readTextFile(path);
+    await saveTextFile(path, "中", { expectedRevision: "original" });
+    expect(saves()).toEqual([
+      { path, content: "中", expectedRevision: "original" },
+      { path, content: "中", expectedRevision: "original", encoding: "utf-8" },
+    ]);
+  });
+});
+
+describe("export targets (SAVE-13)", () => {
+  const path = "C:/Notes/Report.html";
+  const alias = "c:\\notes\\report.html";
+
+  beforeEach(() => {
+    vi.mocked(ask).mockReset();
+    vi.mocked(invoke).mockReset();
+  });
+  afterEach(() => releaseClosedVersions([]));
+
+  it("blocks open and currently saving paths before even checking the disk", async () => {
+    adoptOpenedVersion(path, { revision: "open" });
+    await expect(prepareSaveTarget(alias, true)).rejects.toMatchObject({ needsUser: true });
+    expect(invoke).not.toHaveBeenCalled();
+    releaseClosedVersions([]);
+    let release!: (value: number) => void;
+    vi.mocked(invoke).mockImplementationOnce(() => new Promise<number>((resolve) => { release = resolve; }));
+    const saving = saveTextFile(path, "text");
+    try {
+      expect(hasPendingSaveWithin("c:\\notes")).toBe(true);
+      expect(hasPendingSaveWithin("C:/Note")).toBe(false);
+      await expect(prepareSaveTarget(alias, true)).rejects.toMatchObject({ needsUser: true });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(ask).not.toHaveBeenCalled();
+    } finally {
+      release(7);
+      await saving;
+    }
+    expect(hasPendingSaveWithin("C:/Notes")).toBe(false);
+    expect(() => checkExportTarget(alias)).not.toThrow();
+  });
+
+  it.each(["missing", "existing", "confirm"])("rechecks after the %s destination becomes an open note", async (when) => {
+    const open = () => adoptOpenedVersion(alias, { revision: "open" });
+    vi.mocked(invoke).mockImplementationOnce(async () => {
+      if (when !== "confirm") open();
+      if (when === "missing") throw "File not found: Report.html";
+      return { revision: "disk" };
+    });
+    vi.mocked(ask).mockImplementation(async () => { open(); return true; });
+    await expect(prepareSaveTarget(path, true)).rejects.toMatchObject({ needsUser: true });
+    expect(invoke).toHaveBeenCalledWith("get_file_info", { path, withRevision: true, forExport: true });
+    expect(ask).toHaveBeenCalledTimes(when === "confirm" ? 1 : 0);
+  });
+
+  it("requires an explicit choice and revision, and guards again before publishing", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({ modified: 1 }).mockResolvedValue({ revision: "export" });
+    vi.mocked(ask).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await expect(prepareSaveTarget(path, true)).rejects.toThrow(/revision/);
+    expect(ask).not.toHaveBeenCalled();
+    await expect(prepareSaveTarget(path, true)).resolves.toBeNull();
+    await expect(prepareSaveTarget(path, true)).resolves.toEqual({ expectedRevision: "export", newTarget: true });
+    adoptOpenedVersion(alias, { revision: "opened-during-export" });
+    expect(() => checkExportTarget(path)).toThrow(/Report\.html/);
+  });
+});
+
 describe("fileIO encodings (ENC-03)", () => {
-  beforeEach(() => (ask as Mock).mockReset());
+  beforeEach(() => { (ask as Mock).mockReset(); });
 
   it("saves in the encoding the file was read with, whatever the path's case", async () => {
     backend("utf-16le");
@@ -116,8 +276,79 @@ describe("fileIO encodings (ENC-03)", () => {
   });
 });
 
+describe("queued saves (SAVE-14)", () => {
+  afterEach(() => releaseClosedVersions([]));
+
+  it("uses the preceding receipt when dequeued but never replaces an explicit revision", async () => {
+    const path = "C:/queue/revisions.md";
+    const alias = "c:\\QUEUE\\Revisions.md";
+    adoptOpenedVersion(path, { revision: "opened", encoding: "utf-8" });
+    let release!: () => void;
+    vi.mocked(invoke).mockReset()
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        release = () => resolve({ modified: 1, revision: "first", encoding: "utf-8" });
+      }))
+      .mockResolvedValueOnce({ modified: 2, revision: "second", encoding: "utf-8" })
+      .mockRejectedValueOnce("File changed: stale approval");
+    const first = saveTextFile(path, "first", { openDocument: true });
+    const second = saveTextFile(alias, "second", { openDocument: true });
+    const stale = saveTextFile(path, "stale", { openDocument: true, expectedRevision: "approved" });
+    const outcome = Promise.all([first, second, stale.catch((error) => error)]);
+    expect(saves()).toHaveLength(1);
+    release();
+    expect(await outcome).toEqual([1, 2, "File changed: stale approval"]);
+    expect(saves().map((args) => args.expectedRevision)).toEqual(["opened", "first", "approved"]);
+    expect(hasPendingSave(alias)).toBe(false);
+  });
+
+  it.each([
+    ["windows-1252", "utf-8", "next"],
+    ["utf-8-bom", "utf-8", "next"],
+    ["utf-8", "utf-8-bom", "\uFEFFnext"],
+  ] as const)("uses the new encoding and BOM after %s becomes %s in flight", async (from, to, expected) => {
+    const path = "C:/queue/encoding.md";
+    adoptOpenedVersion(path, { revision: "initial", encoding: from });
+    let release!: () => void;
+    vi.mocked(invoke).mockReset()
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        release = () => resolve({ modified: 1, revision: "converted", encoding: to });
+      }))
+      .mockResolvedValueOnce({ modified: 2, revision: "edited", encoding: to });
+    const first = saveTextFile(path, "first", { openDocument: true });
+    const queued = saveTextFile(path, "next", { openDocument: true });
+    release();
+    await Promise.all([first, queued]);
+    expect(saves()[1]).toEqual({ path, content: expected, encoding: to, expectedRevision: "converted" });
+  });
+
+  it("re-checks the tab after an older write releases the path", async () => {
+    let release!: (value: number) => void;
+    (invoke as Mock).mockReset().mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    const first = saveTextFile("C:/queue.md", "started");
+    let current = true;
+    const second = saveTextFile("C:/queue.md", "stale", { isCurrent: () => current });
+    current = false;
+    release(7);
+    await first;
+    await expect(second).rejects.toThrow(/changed while saving/);
+    expect(saves()).toHaveLength(1);
+  });
+
+  it("pins the original revision even if another save finishes while choosing UTF-8", async () => {
+    const path = "C:/question.md";
+    backend("windows-1252");
+    adoptOpenedVersion(path, { revision: "first", encoding: "windows-1252" });
+    (ask as Mock).mockImplementationOnce(async () => {
+      adoptOpenedVersion(path, { revision: "later", encoding: "windows-1252" });
+      return true;
+    });
+    await saveTextFile(path, "中", { openDocument: true });
+    expect(saves().map((args) => args.expectedRevision)).toEqual(["first", "first"]);
+  });
+});
+
 describe("fileIO text an encoding can't hold (ENC-04)", () => {
-  beforeEach(() => (ask as Mock).mockReset());
+  beforeEach(() => { (ask as Mock).mockReset(); });
 
   it("writes representable text without asking", async () => {
     backend("windows-1252");
@@ -234,6 +465,84 @@ describe("fileIO text an encoding can't hold (ENC-04)", () => {
   });
 });
 
+describe("ambiguous legacy bytes (ENC-06)", () => {
+  const path = "C:/conv/ambiguous.md";
+  // Windows-1252 bytes C2 A3 are also valid UTF-8 for a different character.
+  const text = "Â£";
+  beforeEach(() => {
+    adoptOpenedVersion(path, { revision: "legacy", encoding: "windows-1252" });
+    vi.mocked(ask).mockReset();
+    vi.mocked(fileHistory.record).mockClear();
+    vi.mocked(invoke).mockReset().mockImplementation(async (cmd, args) => {
+      if (cmd === "get_file_info") return { modified: 7 };
+      const save = args as { encoding: string; content: string };
+      if (save.encoding === "windows-1252" && save.content === text) throw AMBIGUOUS;
+      return save.encoding === "windows-1252"
+        ? { modified: 7, encoding: save.encoding, revision: "newer" }
+        : { modified: 8, encoding: save.encoding, revision: "converted" };
+    });
+  });
+  afterEach(() => releaseClosedVersions([]));
+
+  it("only converts with consent and adopts the successful receipt", async () => {
+    let reserved = false;
+    vi.mocked(ask).mockImplementationOnce(async () => {
+      reserved = hasPendingSave(path) && idleWriteToken() !== null;
+      return true;
+    });
+        const onSavedRevision = vi.fn();
+        await expect(saveTextFile(path, text, { openDocument: true, onSavedRevision })).resolves.toBe(8);
+        expect(onSavedRevision).toHaveBeenCalledOnce();
+        expect(onSavedRevision).toHaveBeenCalledWith("converted");
+    expect(reserved).toBe(true);
+    expect(ask).toHaveBeenCalledWith(expect.stringMatching(/Windows-1252.*UTF-8/), expect.objectContaining({
+      kind: "warning", okLabel: "Convert to UTF-8", cancelLabel: "Don't save",
+    }));
+    expect(fileHistory.record).toHaveBeenCalledTimes(1);
+    expect(encodingLabel(path)).toBeNull();
+    await saveTextFile(path, "later", { openDocument: true });
+    expect(saves()).toEqual([
+      { path, content: text, encoding: "windows-1252", expectedRevision: "legacy" },
+      { path, content: text, encoding: "utf-8", expectedRevision: "legacy" },
+      { path, content: "later", encoding: "utf-8", expectedRevision: "converted" },
+    ]);
+  });
+
+  it.each(["background", "decline", "edited"])("leaves the original untouched on %s", async (reason) => {
+    let current = true;
+    vi.mocked(ask).mockImplementationOnce(async () => {
+      if (reason === "edited") current = false;
+      return reason !== "decline";
+    });
+        const onSavedRevision = vi.fn();
+        const error = await saveTextFile(path, text, {
+            openDocument: true, background: reason === "background", isCurrent: () => current, onSavedRevision,
+    }).catch((error) => error);
+        expect(onSavedRevision).not.toHaveBeenCalled();
+    expect(needsTheUser(error)).toBe(true);
+    expect(ask).toHaveBeenCalledTimes(reason === "background" ? 0 : 1);
+    expect(saves()).toHaveLength(1);
+    expect(fileHistory.record).not.toHaveBeenCalled();
+    expect(encodingLabel(path)).toBe("Windows-1252");
+    expect(hasPendingSave(path)).toBe(false);
+  });
+
+  it("rejects an older conversion approval after a complete same-time save", async () => {
+    vi.mocked(ask).mockImplementationOnce(async () => {
+      await saveTextFile(path, "new decision", { openDocument: true });
+      // Even when the stat reports the same timestamp, Rust rejects the
+      // conversion with the old revision. Never adopt a failed retry.
+      vi.mocked(invoke).mockResolvedValueOnce({ modified: 7 }).mockRejectedValueOnce("File changed: retry");
+      return true;
+    });
+    await expect(saveTextFile(path, text, { openDocument: true })).rejects.toBe("File changed: retry");
+    expect(saves().map((args) => args.expectedRevision)).toEqual(["legacy", "legacy", "legacy"]);
+    expect(encodingLabel(path)).toBe("Windows-1252");
+    expect(fileHistory.record).toHaveBeenCalledTimes(1);
+    expect(fileHistory.record).toHaveBeenCalledWith(path, "new decision", "saved");
+  });
+});
+
 describe("fileIO BOM round-trip (ENC-01)", () => {
   it("strips a UTF-8 BOM on read and restores it on save; BOM-less files stay BOM-less", async () => {
     (invoke as Mock).mockImplementation((cmd: string, args: { path: string }) =>
@@ -325,6 +634,24 @@ describe("our own writes and the pre-write check (EXT-17)", () => {
     expect(await statBeforeWrite("C:/own/a.md")).toEqual({ modified: 300, ours: false });
   });
 
+  it("rechecks when an entire save happened while the first stat was pending", async () => {
+    const path = "C:/own/late.md";
+    let finish!: (result: { modified: number }) => void;
+    let reads = 0;
+    (invoke as Mock).mockReset().mockImplementation(async (cmd: string) => {
+      if (cmd === "get_file_info") {
+        if (++reads === 1) return new Promise((resolve) => { finish = resolve; });
+        return { modified: 201 };
+      }
+      return 201;
+    });
+    const checking = statBeforeWrite(path);
+    await saveTextFile(path, "latest", { openDocument: true });
+    finish({ modified: 100 });
+    expect(await checking).toEqual({ modified: 201, ours: true });
+    expect(reads).toBe(2);
+  });
+
   it("does not claim a write that did not come from the open document", async () => {
     let mtime = 100;
     (invoke as Mock).mockReset().mockImplementation(async (cmd: string) =>
@@ -344,15 +671,20 @@ describe("our own writes and the pre-write check (EXT-17)", () => {
 
 describe("fileIO Android source write-back (#305, ANDR-02)", () => {
   const CACHE_PATH = "/data/user/0/com.paperling/cache/open/a1b2c3d4/tmp.md";
-  const NOTES_PATH = "/data/user/0/com.paperling/files/notes/tmp.md";
+  const NOTES_PATH = "/data/user/0/com.paperling/notes/tmp.md";
+  type Sync = (path: string, text: string, id: string, expected: string) => void;
   const win = window as unknown as {
-    PaperlingAndroid?: Record<"syncToSource" | "syncBytesToSource", (path: string, text: string, id: string) => void> | { syncToSource?: (path: string, text: string, id: string) => void };
-    __paperlingOnSyncResult?: (ok: boolean, error: string | null, id: string) => void;
+    PaperlingAndroid?: { syncToSource?: Sync; syncBytesToSource?: Sync };
+    __paperlingOnLateSyncFailure?: (error: string) => void;
+    __paperlingOnSyncResult?: (ok: boolean, error: string | null, id: string, revision?: string) => boolean;
   };
 
   afterEach(() => {
     delete win.PaperlingAndroid;
     delete win.__paperlingOnSyncResult;
+    delete win.__paperlingOnLateSyncFailure;
+    releaseClosedVersions([]);
+    retargetEncodings(CACHE_PATH, null);
     vi.doUnmock("./platform");
     vi.resetModules();
   });
@@ -381,8 +713,8 @@ describe("fileIO Android source write-back (#305, ANDR-02)", () => {
     const syncBytesToSource = vi.fn((_path: string, _bytes: string, id: string) => win.__paperlingOnSyncResult!(true, null, id));
     win.PaperlingAndroid = { syncToSource, syncBytesToSource };
     (invoke as Mock).mockReset().mockImplementation(async (cmd: string) => (cmd === "encode_document" ? [0x63, 0xe9] : 42));
-    await saveTextFile(CACHE_PATH, "cé");
-    expect(syncBytesToSource).toHaveBeenCalledWith(CACHE_PATH, btoa("c\xe9"), expect.any(String));
+    await saveTextFile(CACHE_PATH, "cé", { expectedRevision: "opened-raw-bytes" });
+    expect(syncBytesToSource).toHaveBeenCalledWith(CACHE_PATH, btoa("c\xe9"), expect.any(String), "opened-raw-bytes");
 
     syncBytesToSource.mockClear();
     (invoke as Mock).mockReset().mockRejectedValue("the file is broken");
@@ -407,6 +739,92 @@ describe("fileIO Android source write-back (#305, ANDR-02)", () => {
     expect(idleWriteToken()).not.toBe(before);
   });
 
+  it("never issues a cache write or counts a stale provider version as saved", async () => {
+    (invoke as Mock).mockReset().mockResolvedValue(null);
+    win.PaperlingAndroid = {
+      syncToSource: (_path, _text, id) => win.__paperlingOnSyncResult!(false, "source-changed", id),
+    };
+    await expect(saveTextFile(CACHE_PATH, "mine", { expectedRevision: "a" })).rejects.toMatchObject({ needsUser: true });
+    expect(invoke).not.toHaveBeenCalledWith("save_file", expect.anything());
+  });
+
+  it("requires user intervention if the provider succeeds but the cache write fails", async () => {
+    adoptOpenedVersion(CACHE_PATH, { revision: "original", encoding: "utf-8" });
+    vi.mocked(fileHistory.record).mockClear();
+    const sync = vi.fn((_path: string, _text: string, id: string, _expected: string) =>
+      win.__paperlingOnSyncResult!(true, null, id));
+    win.PaperlingAndroid = { syncToSource: sync };
+    vi.mocked(invoke).mockReset()
+      .mockResolvedValueOnce(null) // encode_document
+      .mockRejectedValueOnce("File changed: private cache")
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ modified: 42, revision: "updated", encoding: "utf-8" });
+
+    const failed = await saveTextFile(CACHE_PATH, "new", { openDocument: true, background: true }).catch((e) => e);
+    expect(needsTheUser(failed)).toBe(true);
+    expect(failed.message).toContain("Use Save As");
+    expect(sync).toHaveBeenCalledWith(CACHE_PATH, "new", expect.any(String), "original");
+    expect(fileHistory.record).not.toHaveBeenCalled();
+    expect(hasPendingSave(CACHE_PATH)).toBe(false);
+    expect(idleWriteToken()).not.toBeNull();
+
+    await expect(saveTextFile(CACHE_PATH, "new", { openDocument: true })).resolves.toBe(42);
+    expect(sync.mock.calls.map((call) => call[3])).toEqual(["original", "original"]);
+    expect(saves().map((args) => args.expectedRevision)).toEqual(["original", "original"]);
+    expect(fileHistory.record).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("checks both revisions after a provider-only save (external change: %s)", async (external) => {
+    const cache = "a".repeat(64);
+    const provider = "b".repeat(64);
+    const fresh = "c".repeat(64);
+    adoptOpenedVersion(CACHE_PATH, { revision: cache, encoding: "utf-8" });
+    const sync = vi.fn((_path: string, text: string, id: string, expected: string) => {
+      if (text === "B") win.__paperlingOnSyncResult!(true, null, id, provider);
+      else if (external || expected !== `${cache}:${provider}`) win.__paperlingOnSyncResult!(false, "source-changed", id);
+      else win.__paperlingOnSyncResult!(true, null, id, fresh);
+    });
+    win.PaperlingAndroid = { syncToSource: sync };
+    let writes = 0;
+    (invoke as Mock).mockReset().mockImplementation(async (cmd: string) => {
+      if (cmd === "encode_document") return null;
+      if (writes++ === 0) throw new Error("local mirror unavailable");
+      return { modified: 14, revision: fresh, encoding: "utf-8" };
+    });
+    const save = (text: string, background = false) => saveTextFile(CACHE_PATH, text, { openDocument: true, background });
+    await expect(save("B")).rejects.toThrow();
+    await expect(save("C", true)).rejects.toThrow();
+    expect(sync).toHaveBeenCalledTimes(1);
+    if (external) await expect(save("C")).rejects.toThrow();
+    else await expect(save("C")).resolves.toBe(14);
+    expect(sync.mock.calls.map(call => call[3])).toEqual([cache, `${cache}:${provider}`]);
+    expect(writes).toBe(external ? 1 : 2);
+    expect(saves().every(args => args.expectedRevision === cache)).toBe(true);
+  });
+
+  it.each(["verified", "missing revision", "wrong content"])("adopts a Downloads mirror only after readback (%s)", async (result) => {
+    const sync = vi.fn();
+    win.PaperlingAndroid = { syncToSource: sync };
+    vi.mocked(fileHistory.record).mockClear();
+    vi.mocked(invoke).mockReset().mockResolvedValue({
+      content: result === "wrong content" ? "stale" : "hello\nworld",
+      revision: result === "missing revision" ? undefined : "published",
+      modified: 123, encoding: "utf-8",
+    });
+    const save = saveTextFile(CACHE_PATH, "hello\r\nworld", { openDocument: true, skipExternalSync: true });
+    if (result === "verified") {
+      await expect(save).resolves.toBe(123);
+      expect(fileHistory.record).toHaveBeenCalledTimes(1);
+      expect(() => checkExportTarget(CACHE_PATH)).toThrow();
+    } else {
+      await expect(save).rejects.toMatchObject({ needsUser: true });
+      expect(fileHistory.record).not.toHaveBeenCalled();
+      expect(() => checkExportTarget(CACHE_PATH)).not.toThrow();
+    }
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("read_file", { path: CACHE_PATH });
+    expect(sync).not.toHaveBeenCalled();
+  });
+
   it("skips syncToSource for private notes files or when skipExternalSync is set", async () => {
     const syncSpy = vi.fn((_p: string, _c: string, id: string) => win.__paperlingOnSyncResult!(true, null, id));
     win.PaperlingAndroid = { syncToSource: syncSpy };
@@ -428,12 +846,14 @@ describe("fileIO Android source write-back (#305, ANDR-02)", () => {
   });
 
   it("retargets BOM tracking on rename/trash and allows skipping fileHistory for internal probes", async () => {
-    const { hadBom, retargetEncodings, readTextFile: rtf } = await import("./fileIO");
+    const { adoptOpenedVersion, hadBom, retargetEncodings, readTextFile: rtf } = await import("./fileIO");
     (fileHistory.record as Mock).mockClear();
     (invoke as Mock).mockReset().mockResolvedValue({ path: "C:/BomOld.md", content: "\uFEFFhello", encoding: "utf-8-bom" });
 
-    await rtf("C:/BomOld.md", { recordHistory: false });
+    const probe = await rtf("C:/BomOld.md", { recordHistory: false });
     expect(fileHistory.record).not.toHaveBeenCalled();
+    expect(hadBom("C:/BomOld.md")).toBe(false);
+    adoptOpenedVersion("C:/BomOld.md", probe);
     expect(hadBom("C:/BomOld.md")).toBe(true);
 
     retargetEncodings("C:/BomOld.md", "C:/BomNew.md");

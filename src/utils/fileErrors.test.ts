@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { describeExportError, describeFileError, fileErrorKind, needsTheUser, ReadyMadeError } from "./fileErrors";
+import { describeDeviceError, describeExportError, describeFileError, fileErrorKind, needsTheUser, ReadyMadeError } from "./fileErrors";
+import { changeLocale, ensureLocaleLoaded, getLocalePreference, t } from "../i18n";
 
 describe("fileErrorKind (ERR-01)", () => {
     it("reads the operating system's number, which differs per system", () => {
@@ -41,10 +42,29 @@ describe("describeFileError (ERR-01)", () => {
         // A copy back that failed is shown as it is, and may still be retried.
         expect(describeFileError(new ReadyMadeError(message), "a.md", "save")).toBe(message);
         expect(needsTheUser(new ReadyMadeError(message))).toBe(false);
-        const native = "Could not save back to the original file";
-        expect(describeFileError(native, "a.md", "save")).toBe(native);
+        expect(needsTheUser(new ReadyMadeError("Speichern von read-only.md fehlgeschlagen"))).toBe(false);
+        const native = "Could not save back to the original file content://private";
+        expect(describeFileError(native, "a.md", "save")).toBe(t("fileError.writeBackFailed"));
         expect(needsTheUser("Failed to write file: the file is read-only")).toBe(true);
         expect(needsTheUser("Failed to write file: busy")).toBe(false);
+    });
+
+    it("localizes bridge codes in the active language and never passes through exception data (ANDR-15)", async () => {
+        const preference = getLocalePreference();
+        await ensureLocaleLoaded("zh-CN");
+        try {
+            changeLocale("zh-CN");
+            expect(describeDeviceError("source-read-only", "sync")).toContain("只读");
+            expect(describeDeviceError("file-too-large", "open")).toContain("50 MB");
+            expect(describeDeviceError("source-recovered:Recovered-41.md", "sync")).toContain("Recovered-41.md");
+            expect(describeDeviceError("source-recovered:../../private.md", "sync")).toBe(t("fileError.writeBackFailed"));
+            expect(describeDeviceError("content://private", "open")).toBe(t("toast.deviceFileOpenError"));
+            expect(describeDeviceError("write-timeout", "downloads")).toBe(t("fileError.downloadsTimeout"));
+            expect(describeDeviceError("content://private", "downloads")).toBe(t("fileError.downloadsFailed"));
+            expect(needsTheUser(new ReadyMadeError(describeDeviceError("source-read-only", "sync"), true))).toBe(true);
+        } finally {
+            changeLocale(preference);
+        }
     });
 
     it("explains an export over a file that is open elsewhere", () => {

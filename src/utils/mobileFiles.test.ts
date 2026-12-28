@@ -2,10 +2,12 @@ import { describe, it, expect } from "vitest";
 import { normalizeMarkdownFileName, joinNotesPath } from "./mobileFiles";
 
 describe("normalizeMarkdownFileName", () => {
-    it("passes clean names through and guarantees .md", () => {
+    it("keeps openable extensions and adds .md for a plain name", () => {
         expect(normalizeMarkdownFileName("My Note")).toBe("My Note.md");
         expect(normalizeMarkdownFileName("My Note.md")).toBe("My Note.md");
-        expect(normalizeMarkdownFileName("note.markdown")).toBe("note.markdown.md"); // .md is the contract
+        for (const ext of ["markdown", "mdown", "mkd", "mdx", "txt", "text", "htm", "html"]) {
+            expect(normalizeMarkdownFileName(`note.${ext}`)).toBe(`note.${ext}`);
+        }
         expect(normalizeMarkdownFileName("UPPER.MD")).toBe("UPPER.MD");
     });
 
@@ -18,6 +20,8 @@ describe("normalizeMarkdownFileName", () => {
     it("trims whitespace and leading dots", () => {
         expect(normalizeMarkdownFileName("  spaced  ")).toBe("spaced.md");
         expect(normalizeMarkdownFileName("..hidden")).toBe("hidden.md");
+        expect(normalizeMarkdownFileName("- .note.md . -")).toBe("note.md");
+        expect(normalizeMarkdownFileName(" . - . ")).toBe("Untitled.md");
     });
 
     it("falls back to Untitled.md for unusable input", () => {

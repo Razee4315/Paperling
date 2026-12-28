@@ -101,17 +101,26 @@
          the picked file into app-private storage and calls this with the real
          path (std::fs cannot read content:// URIs). Defined inline so it
          exists the moment the webview is up — the native side retries until
-         it sees it, then fires once. If React isn't mounted yet the payload
-         waits in __paperlingPendingOpen and App picks it up on mount. -->
+         it sees it, then fires once. Keep each delivery in order until App
+         can handle it, including errors delivered during a cold start. -->
     <script>
-      window.__paperlingOpenFile = function (path, name) {
-        var payload = { path: path, name: name };
+      window.__paperlingPendingOpens = [];
+      window.__paperlingPendingErrors = [];
+      window.__paperlingOpenFile = function (path, name, token) {
+        var payload = { path: path, name: name, token: token };
         if (window.__paperlingOnOpenFile) {
-          try { window.__paperlingOnOpenFile(payload); } catch (e) { /* app not ready to open */ }
-        } else {
-          window.__paperlingPendingOpen = payload;
+          try { window.__paperlingOnOpenFile(payload); return; } catch (e) { /* remounting */ }
         }
+        window.__paperlingPendingOpens.push(payload);
       };
+      window.addEventListener("paperling:device-file-error", function (event) {
+        var message = event.detail && event.detail.message;
+        var payload = typeof message === "string" ? { message: message } : {};
+        if (window.__paperlingOnDeviceError) {
+          try { window.__paperlingOnDeviceError(payload); return; } catch (e) { /* remounting */ }
+        }
+        window.__paperlingPendingErrors.push(payload);
+      });
     </script>
     <!-- Fonts and Material Symbols are bundled locally via src/fonts.ts so the
          app renders identically with or without an internet connection. -->

@@ -202,4 +202,22 @@ describe("useAutosave pre-write guard (EXT-06)", () => {
     expect(invoke).not.toHaveBeenCalledWith("save_file", expect.anything());
     expect(onSaved).not.toHaveBeenCalled();
   });
+
+  it("checks a local note while a previous network preflight is still waiting", async () => {
+    let release!: (allowed: boolean) => void;
+    const slow = new Promise<boolean>((resolve) => { release = resolve; });
+    const beforeWrite = vi.fn((path: string) => path === "N:/slow.md" ? slow : Promise.resolve(true));
+    const { rerender } = renderHook((p: UseAutosaveOptions) => useAutosave(p), {
+      initialProps: base({ filePath: "N:/slow.md", beforeWrite }),
+    });
+    await vi.advanceTimersByTimeAsync(1500);
+    rerender(base({ filePath: "C:/fast.md", beforeWrite }));
+    await vi.advanceTimersByTimeAsync(1500);
+    const whilePending = beforeWrite.mock.calls.map(([path]) => path);
+    release(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(whilePending).toEqual(["N:/slow.md", "C:/fast.md"]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("save_file", expect.objectContaining({ path: "C:/fast.md" }));
+  });
 });

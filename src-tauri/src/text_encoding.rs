@@ -143,6 +143,18 @@ fn encode_windows_1252(text: &str) -> Result<Vec<u8>, char> {
     Err(first.unwrap_or('\u{FFFD}'))
 }
 
+/// Latin text can accidentally become the signature of another encoding.
+/// For example, Windows-1252 "Â£" becomes C2 A3, which reopens as "£".
+/// A leading U+0000 in UTF-16LE also collides with UTF-32LE. ENC-06.
+pub fn ambiguous_encoding(encoding: TextEncoding, bytes: &[u8]) -> bool {
+    if encoding == TextEncoding::Utf16Le { return bytes.starts_with(&UTF_32LE_BOM); }
+    if encoding != TextEncoding::Windows1252 { return false; }
+    bytes.starts_with(&UTF_16LE_BOM)
+        || bytes.starts_with(&UTF_16BE_BOM)
+        || bytes.starts_with(&UTF_8_BOM)
+        || (!bytes.is_ascii() && (bytes.contains(&0) || std::str::from_utf8(bytes).is_ok()))
+}
+
 /// Does the first line break in a file's opening bytes use CRLF? UTF-16 is
 /// scanned by code unit: its `\n` is preceded by a zero byte, and a 0x0A byte
 /// can be half of an unrelated character, so a byte scan got both wrong and a
@@ -155,6 +167,26 @@ pub fn first_newline_is_crlf(head: &[u8]) -> bool {
         return crlf_at_first_newline(utf16_units(body, u16::from_be_bytes));
     }
     crlf_at_first_newline(head.iter().map(|&b| u16::from(b)))
+}
+
+/// Preserve older Mac files containing only bare CR. Mixed files continue to
+/// follow the first LF or CRLF, as before.
+pub fn only_cr_breaks(bytes: &[u8]) -> bool {
+    fn scan(units: impl Iterator<Item = u16>) -> bool {
+        let mut found = false;
+        for unit in units {
+            if unit == 10 { return false; }
+            found |= unit == 13;
+        }
+        found
+    }
+    if let Some(body) = bytes.strip_prefix(&UTF_16LE_BOM) {
+        scan(utf16_units(body, u16::from_le_bytes))
+    } else if let Some(body) = bytes.strip_prefix(&UTF_16BE_BOM) {
+        scan(utf16_units(body, u16::from_be_bytes))
+    } else {
+        bytes.contains(&13) && !bytes.contains(&10)
+    }
 }
 
 /// Whole code units only: the opening chunk can end halfway through one.

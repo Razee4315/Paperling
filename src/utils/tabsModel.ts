@@ -114,6 +114,12 @@ export function collectBufferBackups(
   return backups;
 }
 
+/** On POSIX a backslash belongs to the name. Treating it as a separator
+ * would merge distinct open tabs and their saved revisions. PATH-02. */
+export function pathSeparators(path: string): string {
+  return path.startsWith("/") && !path.startsWith("//") ? path : path.replace(/\\/g, "/");
+}
+
 /**
  * Comparison key for a file path. The same file reaches the app spelled
  * differently — dialog paths use `\`, wikilink/relative resolution may use
@@ -122,7 +128,7 @@ export function collectBufferBackups(
  * UNC paths are Windows paths, so only those are case-folded. TABS-18.
  */
 export function pathKey(path: string): string {
-  const slashed = path.replace(/\\/g, "/");
+  const slashed = pathSeparators(path);
   const isWindows = /^[a-zA-Z]:\//.test(slashed) || slashed.startsWith("//");
   return isWindows ? slashed.toLowerCase() : slashed;
 }
@@ -179,7 +185,7 @@ export function findReusableUntitledTab(tabs: TabState[]): TabState | undefined 
  *  ["a","b","c"]. Handles both `/` and `\` separators. Null → []. */
 function parentSegments(filePath: string | null): string[] {
   if (!filePath) return [];
-  const parts = filePath.replace(/\\/g, "/").split("/").filter(Boolean);
+  const parts = pathSeparators(filePath).split("/").filter(Boolean);
   return parts.slice(0, -1); // drop the file name itself
 }
 

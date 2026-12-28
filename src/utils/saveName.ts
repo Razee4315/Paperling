@@ -1,3 +1,5 @@
+import { parentDirectory } from "./documentPaths";
+
 /**
  * Where, and under what name, a never-saved note is offered in the Save
  * dialog. SAVE-05.
@@ -97,12 +99,13 @@ export function lastUsedDirectory(recent: { path: string; openedAt: number }[]):
 /** Directory part of a path (either separator), or null for a bare name. */
 export function dirOf(path: string | null | undefined): string | null {
     if (!path) return null;
-    const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-    return i > 0 ? path.slice(0, i) : null;
+    const parent = parentDirectory(path);
+    return parent === null ? null : path.slice(0, parent.length);
 }
 
 /** Join a directory and a file name with the directory's own separator. */
 export function joinPath(dir: string, name: string): string {
-    const sep = dir.includes("\\") && !dir.includes("/") ? "\\" : "/";
-    return dir.endsWith(sep) ? `${dir}${name}` : `${dir}${sep}${name}`;
+    const posix = dir.startsWith("/") && !dir.startsWith("//");
+    const sep = !posix && dir.lastIndexOf("\\") > dir.lastIndexOf("/") ? "\\" : "/";
+    return dir.endsWith("/") || (!posix && dir.endsWith("\\")) ? `${dir}${name}` : `${dir}${sep}${name}`;
 }

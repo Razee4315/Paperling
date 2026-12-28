@@ -54,6 +54,18 @@ describe("useFileSession", () => {
     expect(result.current.activeTabId).toBe(result.current.tabs[0].id);
   });
 
+  it("unlocks Save As after a synchronous picker error", async () => {
+    const picker = vi.fn().mockImplementationOnce(() => { throw new Error("offline"); }).mockResolvedValue(null);
+    const showToast = vi.fn();
+    const { result } = renderHook(() => useFileSession(options({ promptSavePath: picker, showToast })));
+    await act(() => result.current.loadFile("C:/a.md"));
+    await act(() => result.current.handleSaveAs());
+    expect(showToast).toHaveBeenCalledWith(expect.any(String), "error");
+    await act(() => result.current.handleSaveAs());
+    expect(picker).toHaveBeenCalledTimes(2);
+    expect(result.current.filePath).toBe("C:/a.md");
+  });
+
   it("preserves edits while switching between tabs", async () => {
     const { result } = renderHook(() => useFileSession(options()));
     await act(() => result.current.loadFile("C:/a.md"));
@@ -213,7 +225,10 @@ describe("useFileSession", () => {
   it("a save that finds the file changed on disk raises the conflict, and leaving the tab parks it (EXT-04/06)", async () => {
     let diskMtime = 20;
     (invoke as Mock).mockImplementation((command: string, args?: { path?: string }) => {
-      if (command === "read_file" && args?.path) return Promise.resolve(files.get(args.path));
+      if (command === "read_file" && args?.path) {
+        const data = files.get(args.path);
+        return Promise.resolve(args.path === "C:/b.md" ? { ...data, modified: diskMtime } : data);
+      }
       if (command === "get_file_info") return Promise.resolve({ modified: diskMtime });
       return Promise.resolve(30);
     });
@@ -236,7 +251,8 @@ describe("useFileSession", () => {
     expect(result.current.conflictPrompt?.fileName).toBe("b.md");
 
     // Keep mine absorbs the change, so the next save goes through.
-    act(() => result.current.handleConflictKeepMine());
+    (ask as Mock).mockResolvedValueOnce(true); // storage unavailable in jsdom
+    await act(() => result.current.handleConflictKeepMine());
     await act(() => result.current.handleSaveFile());
     expect(invoke).toHaveBeenCalledWith("save_file", { path: "C:/b.md", content: "my bravo edits" });
   });
@@ -280,7 +296,8 @@ describe("useFileSession", () => {
 
     // Keep mine on an mtime-less file grants one write; a later external
     // change would ask again (the grant is consumed, not permanent).
-    act(() => result.current.handleConflictKeepMine());
+    (ask as Mock).mockResolvedValueOnce(true); // storage unavailable in jsdom
+    await act(() => result.current.handleConflictKeepMine());
     await act(() => result.current.handleSaveFile());
     expect(invoke).toHaveBeenCalledWith("save_file", { path: "C:/m.md", content: "my edits v2" });
   });
@@ -416,6 +433,48 @@ describe("useFileSession crash recovery (HOT-02/04)", () => {
       return Promise.resolve(30);
     });
   });
+  it("preserves both drafts from legacy duplicate-path recovery records", async () => {
+    saveBufferBackups(["one", "two"].map((content) =>
+      ({ filePath: "C:/a.md", fileName: "a.md", content, originalContent: "alpha" })));
+    const { result } = renderHook(() => useFileSession(options({ restoreOnMount: true })));
+    await waitFor(() => expect(result.current.booting).toBe(false));
+    expect(result.current.collectDirtyTabs().map((tab) => tab.content).sort()).toEqual(["one", "two"]);
+    expect(result.current.tabs.filter((tab) => tab.filePath)).toHaveLength(1);
+  });
+
+
+  it.each([{ conflict: true }, { originalContent: "a different baseline" }])(
+    "keeps conflict evidence when legacy duplicate records have the same text (%o)", async (overrides) => {
+      const draft = { filePath: "C:/a.md", fileName: "a.md", content: "one", originalContent: "alpha" };
+      saveBufferBackups([draft, { ...draft, ...overrides }]);
+      const { result } = renderHook(() => useFileSession(options({ restoreOnMount: true })));
+      await waitFor(() => expect(result.current.booting).toBe(false));
+      expect(result.current.tabs).toHaveLength(1);
+      expect(result.current.conflictPrompt?.fileName).toBe("a.md");
+      act(() => result.current.backUpUnsaved());
+      expect(loadBufferBackups()[0].conflict).toBe(true);
+    },
+  );
+
+  it("keeps a trashed draft unsaved even when editing it back to the old disk text", async () => {
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile("C:/a.md"));
+    act(() => result.current.setContent("changed"));
+    act(() => { result.current.retargetPaths("C:/a.md", null); });
+    act(() => result.current.setContent("alpha"));
+    expect(result.current.filePath).toBeNull();
+    expect(result.current.isDirty).toBe(true);
+    act(() => result.current.backUpUnsaved());
+    expect(loadBufferBackups()[0]).toMatchObject({ content: "alpha", filePath: null });
+  });
+
+  it("ignores Close Others from a menu whose tab has already gone away", async () => {
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile("C:/a.md"));
+    await act(() => result.current.loadFile("C:/b.md"));
+    act(() => result.current.handleTabMenuAction("closeOthers", "stale"));
+    expect(result.current.tabs).toHaveLength(2);
+  });
 
   const seedBackup = (originalContent: string) =>
     localStorage.setItem(
@@ -512,6 +571,59 @@ describe("useFileSession crash recovery (HOT-02/04)", () => {
     await waitFor(() => expect(result.current.booting).toBe(false));
     expect(result.current.content).toBe("edited during restore");
     expect(result.current.tabs.map((t) => t.filePath)).toEqual(["C:/a.md", "C:/b.md"]);
+  });
+
+  it("preserves a live tab reorder and protects background reads before recording history on demand", async () => {
+    localStorage.setItem("paperling:session", JSON.stringify({
+      tabs: [{ path: "C:/a.md" }, { path: "C:/b.md" }], activeIndex: 0,
+    }));
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    (invoke as Mock).mockImplementation(async (command: string, args?: { path?: string }) => {
+      if (command !== "read_file" || !args?.path) return null;
+      if (args.path === "C:/b.md") await wait;
+      return files.get(args.path);
+    });
+    const record = vi.spyOn(fileHistory, "record").mockResolvedValue(true);
+    const restoreTabMode = vi.fn();
+    try {
+      const { result } = renderHook(() => useFileSession(options({ restoreOnMount: true, restoreTabMode })));
+      await waitFor(() => expect(result.current.content).toBe("alpha"));
+      expect(result.current.isPathInUse("C:/b.md", false)).toBe(true);
+      expect(result.current.isPathInUse("C:/b", false)).toBe(false);
+      act(() => result.current.handleNewFile());
+      const draftId = result.current.activeTabId;
+      act(() => result.current.setContent("keep"));
+      act(() => result.current.handleReorderTab(1, 0));
+      await act(async () => { release(); });
+      await waitFor(() => expect(result.current.booting).toBe(false));
+      expect(result.current.tabs.map(t => t.filePath)).toEqual([null, "C:/a.md", "C:/b.md"]);
+      expect(result.current.activeTabId).toBe(draftId);
+      expect(result.current.content).toBe("keep");
+      expect(result.current.isPathInUse("C:/b.md", false)).toBe(false);
+      expect(result.current.isPathInUse("C:/b.md", true)).toBe(true);
+      expect(record).not.toHaveBeenCalledWith("C:/b.md", "bravo", "opened");
+      const other = result.current.tabs[2].id;
+      act(() => result.current.activateTab(other));
+      expect(restoreTabMode).toHaveBeenLastCalledWith(other);
+      expect(record).toHaveBeenCalledWith("C:/b.md", "bravo", "opened");
+    } finally { release(); record.mockRestore(); }
+  });
+
+  it("recomputes the active index after dropping an expired tab of an offline session", async () => {
+    localStorage.setItem("paperling:session", JSON.stringify({
+      tabs: [{ path: "N:/expired.md", misses: 5 }, { path: "N:/active.md" }, { path: "N:/other.md" }],
+      activeIndex: 1,
+    }));
+    (invoke as Mock).mockImplementation(async (command: string) => {
+      if (command === "read_file") throw new Error("device offline");
+      return null;
+    });
+    const { result } = renderHook(() => useFileSession(options({ restoreOnMount: true })));
+    await waitFor(() => expect(result.current.booting).toBe(false));
+    const saved = getSession();
+    expect(saved?.tabs.map(tab => tab.path)).toEqual(["N:/active.md", "N:/other.md"]);
+    expect(saved?.tabs[saved.activeIndex].path).toBe("N:/active.md");
   });
 
   it("keeps the saved tabs when none of them can be read at launch, e.g. an offline drive (BOOT-05)", async () => {
@@ -776,8 +888,8 @@ describe("useFileSession crash recovery (HOT-02/04)", () => {
 describe("useFileSession Android write-back & dirty guard (#305, ANDR-02)", () => {
   const CACHE_PATH = "/data/user/0/com.paperling/cache/open/deadbeef/tmp.md";
   const win = window as unknown as {
-    PaperlingAndroid?: { syncToSource?: (path: string, text: string, id: string) => void };
-    __paperlingOnSyncResult?: (ok: boolean, error: string | null, id: string) => void;
+    PaperlingAndroid?: { syncToSource?: (path: string, text: string, id: string, expected: string) => void };
+    __paperlingOnSyncResult?: (ok: boolean, error: string | null, id: string) => boolean;
   };
 
   afterEach(() => {
@@ -814,7 +926,7 @@ describe("useFileSession Android write-back & dirty guard (#305, ANDR-02)", () =
 
     // Failed autosave must NOT update cache or clear isDirty; closing the tab warns.
     await waitFor(
-      () => expect(showToast).toHaveBeenCalledWith(expect.stringContaining("Could not write back to device file"), "error"),
+      () => expect(showToast).toHaveBeenCalledWith(expect.stringContaining("Could not save back to the original file"), "error"),
       { timeout: 3000 },
     );
     expect(invoke).not.toHaveBeenCalledWith("save_file", expect.anything());
@@ -879,11 +991,33 @@ describe("useFileSession Android write-back & dirty guard (#305, ANDR-02)", () =
     expect(result.current.conflictPrompt?.diskMtime).toBe(999);
   });
 
+  it("does not publish an obsolete Downloads snapshot after a delayed filename prompt", async () => {
+    const bridge = { saveToDownloads: vi.fn() };
+    const win = window as unknown as { PaperlingAndroid?: typeof bridge };
+    win.PaperlingAndroid = bridge;
+    try {
+      let resolve!: (value: string) => void;
+      const promptSavePath = () => new Promise<string>((answer) => { resolve = answer; });
+      const { result } = renderHook(() => useFileSession(options({ promptSavePath })));
+      act(() => result.current.handleNewFile());
+      act(() => result.current.setContent("old"));
+      let save!: Promise<void>;
+      act(() => { save = result.current.handleSaveAs(); });
+      act(() => result.current.setContent("current"));
+      await act(async () => { resolve(makeDownloadsSentinel("note.md")); await save; });
+      expect(bridge.saveToDownloads).not.toHaveBeenCalled();
+      expect(result.current.content).toBe("current");
+      expect(result.current.isDirty).toBe(true);
+    } finally {
+      delete win.PaperlingAndroid;
+    }
+  });
+
   it("passes text/html MIME for HTML files and text/markdown for Markdown files in saveViaDownloads (#319)", async () => {
     const bridgeCalls: Array<{ name: string; content: string; mime: string }> = [];
     const androidWin = window as unknown as {
       PaperlingAndroid?: {
-        saveToDownloads?: (name: string, content: string, mime: string, requestId: string) => void;
+        saveToDownloads?: (name: string, content: string, mime: string, requestId: string, mirror: boolean) => void;
       };
       __paperlingOnSaveResult?: (ok: boolean, a: string | null, b: string | null, requestId: string) => void;
     };
@@ -894,7 +1028,10 @@ describe("useFileSession Android write-back & dirty guard (#305, ANDR-02)", () =
       },
     };
     try {
-      (invoke as Mock).mockReset().mockResolvedValue(40);
+      (invoke as Mock).mockReset().mockImplementation(async (command: string, { path }: { path: string }) => {
+        if (command !== "read_file") throw new Error("Downloads should not be written twice");
+        return { path, content: bridgeCalls.at(-1)?.content, modified: 40, revision: "downloaded", encoding: "utf-8" };
+      });
       let nextSelection = makeDownloadsSentinel("report.html");
       const promptSavePath = vi.fn(async () => nextSelection);
       const { result } = renderHook(() => useFileSession(options({ promptSavePath })));
@@ -908,6 +1045,9 @@ describe("useFileSession Android write-back & dirty guard (#305, ANDR-02)", () =
       act(() => result.current.setContent("# Notes"));
       await act(() => result.current.handleSaveAs());
 
+      expect(result.current.filePath).toMatch(/notes\.md$/);
+      expect(result.current.isDirty).toBe(false);
+      expect(invoke).not.toHaveBeenCalledWith("save_file", expect.anything());
       expect(bridgeCalls).toEqual([
         { name: "report.html", content: "<h1>Report</h1>", mime: "text/html" },
         { name: "notes.md", content: "# Notes", mime: "text/markdown" },
@@ -928,6 +1068,37 @@ describe("useFileSession race safety, batching & compact backups", () => {
       if (command === "read_file" && args?.path) return Promise.resolve(files.get(args.path));
       return Promise.resolve(30);
     });
+  });
+
+  it("keeps the newest navigation in charge during a slow open (NAV-16)", async () => {
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile("C:/b.md"));
+    let finish!: () => void;
+    (invoke as Mock).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve(files.get("C:/a.md"));
+    }));
+    let opening!: Promise<boolean>;
+    act(() => { opening = result.current.loadFile("C:/a.md"); });
+    const check = result.current.beginLink();
+    let navigated = true;
+    await act(async () => { finish(); navigated = await opening; });
+    expect(navigated).toBe(false);
+    expect(result.current.filePath).toBe("C:/b.md");
+    expect(result.current.getOpenBuffer("C:/a.md")).toBe("alpha");
+    expect(check()).toBe(true);
+    result.current.beginLink();
+    expect(check()).toBe(false);
+  });
+
+  it("reports current text to Reader and AI before React's next render", () => {
+    const { result } = renderHook(() => useFileSession(options()));
+    const read = result.current.getLiveNote;
+    act(() => {
+      result.current.handleNewFile();
+      result.current.setContent("same tick");
+      expect(read()).toBe("same tick");
+    });
+    expect(result.current.getLiveNote).toBe(read);
   });
 
   it("appends a slow loadFileDirect in the background if the user started a new tab mid-read", async () => {
@@ -1037,22 +1208,26 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
       ["C:/own-a.md", { content: "alpha", modified: 100 }],
       ["C:/own-b.md", { content: "bravo", modified: 200 }],
     ]);
-    (invoke as Mock).mockReset().mockImplementation(async (command: string, args?: { path: string; content?: string }) => {
+    (invoke as Mock).mockReset().mockImplementation(async (command: string, args?: {
+      path: string; content?: string; createOnly?: boolean; withRevision?: boolean; expectedRevision?: string;
+    }) => {
       const entry = args && disk.get(args.path);
       if (command === "save_file") {
+        if (args?.createOnly && entry) throw "File already exists: occupied";
+        if (args?.expectedRevision && args.expectedRevision !== entry?.content) throw "File changed: stale";
         const modified = ++clock;
         disk.set(args!.path, { content: args!.content!, modified });
         if (holdSave) await holdSave;
-        return modified;
+        return { modified, revision: args!.content, encoding: "utf-8" };
       }
       if (command === "get_file_info") {
         if (!entry) throw "File not found";
-        return { modified: entry.modified };
+        return { modified: entry.modified, revision: args?.withRevision ? entry.content : undefined };
       }
       if (command === "read_file") {
         if (readError) throw readError;
         if (!entry) throw "File not found";
-        return { path: args!.path, name: args!.path.split("/").pop(), content: entry.content, size: entry.content.length, line_count: 1, modified: entry.modified };
+        return { path: args!.path, name: args!.path.split("/").pop(), content: entry.content, revision: entry.content, size: entry.content.length, line_count: 1, modified: entry.modified };
       }
       return null;
     });
@@ -1064,11 +1239,117 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
     holdSave = new Promise<void>((r) => { release = r; });
     return async () => {
       holdSave = null;
-      await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => { release(); if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0); });
     };
   };
   const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   const saves = () => (invoke as Mock).mock.calls.filter(([command]) => command === "save_file").map(([, args]) => args.content);
+
+  it("pauses autosave for all dirty tabs and resumes both after update cancellation", async () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useFileSession(options({ autoSaveEnabled: true })));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("first draft"));
+    await act(() => result.current.loadFile("C:/own-b.md"));
+    act(() => result.current.setContent("second draft"));
+    act(() => result.current.pauseAutosave(true));
+    await pass(6000);
+    expect(saves()).toEqual([]);
+    act(() => result.current.pauseAutosave(false));
+    await pass(3000);
+    expect(saves().sort()).toEqual(["first draft", "second draft"]);
+  });
+
+  it("binds approval to the revision found after the save picker", async () => {
+    const { result } = renderHook(() => useFileSession(options({ promptSavePath: async () => "C:/own-b.md" })));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("chosen text"));
+    (ask as Mock).mockReset().mockResolvedValueOnce(false).mockImplementationOnce(async () => {
+      disk.set("C:/own-b.md", { content: "replacement", modified: 555 });
+      return true;
+    });
+    await act(() => result.current.handleSaveAs());
+    expect(saves()).toEqual([]);
+    expect(disk.get("C:/own-b.md")!.content).toBe("bravo");
+    await act(() => result.current.handleSaveAs());
+    expect(disk.get("C:/own-b.md")!.content).toBe("replacement");
+    expect(result.current.filePath).toBe("C:/own-a.md");
+    expect(result.current.isDirty).toBe(true);
+  });
+
+  it.each([false, true])("guards an undo while the prior save is in flight (autosave=%s, CLOSE-06)", async (autoSaveEnabled) => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useFileSession(options({ autoSaveEnabled })));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    const id = result.current.activeTabId!;
+    const release = hold();
+    act(() => result.current.setContent("before undo"));
+    let writing: Promise<void> | undefined;
+    if (autoSaveEnabled) await pass(1500);
+    else await act(async () => { writing = result.current.handleSaveFile(); await vi.advanceTimersByTimeAsync(0); });
+    expect(saves()).toEqual(["before undo"]);
+    act(() => result.current.setContent("alpha"));
+    expect(result.current.isSaving()).toBe(true);
+    act(() => result.current.closeTab(id));
+    expect(result.current.tabs).toHaveLength(1);
+    await release();
+    await act(async () => { await writing; });
+    expect(result.current.isSaving()).toBe(false);
+    expect(result.current.content).toBe("alpha");
+    expect(result.current.isDirty).toBe(true);
+    act(() => result.current.closeTab(id));
+    expect(result.current.closeTabPrompt?.id).toBe(id);
+  });
+
+  it("discards a stale Ctrl+S whose stat resolves after a newer save (SAVE-14)", async () => {
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("first"));
+    let resolve!: (value: { modified: number }) => void;
+    (invoke as Mock).mockImplementationOnce(() => new Promise((give) => { resolve = give; }));
+    let first!: Promise<void>;
+    await act(async () => { first = result.current.handleSaveFile(); await tick(); });
+    act(() => result.current.setContent("newest"));
+    await act(() => result.current.handleSaveFile());
+    await act(async () => { resolve({ modified: 200 }); await first; });
+    expect(result.current.conflictPrompt).toBeNull();
+    expect(saves()).toEqual(["newest"]);
+    expect(disk.get("C:/own-a.md")!.content).toBe("newest");
+    expect(result.current.isDirty).toBe(false);
+  });
+
+  it("an earlier open cannot resurrect bytes replaced by Save As", async () => {
+    const { result } = renderHook(() => useFileSession(options({ promptSavePath: async () => "C:/own-b.md" })));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("chosen copy"));
+    let read!: () => void;
+    (invoke as Mock).mockImplementationOnce(() => new Promise((resolve) => {
+      read = () => resolve({ path: "C:/own-b.md", name: "own-b.md", modified: 200, size: 5, content: "bravo" });
+    }));
+    (ask as Mock).mockReset().mockResolvedValueOnce(true);
+    let opening!: Promise<boolean>;
+    act(() => { opening = result.current.loadFile("C:/own-b.md"); });
+    await act(() => result.current.handleSaveAs());
+    await act(async () => { read(); await opening; });
+    expect(result.current.filePath).toBe("C:/own-b.md");
+    expect(result.current.content).toBe("chosen copy");
+    expect(result.current.isDirty).toBe(false);
+  });
+
+  it("resumes watching a new destination after a deferred conflict", async () => {
+    clock = 11000;
+    const { result } = renderHook(() => useFileSession(options({ promptSavePath: async () => "C:/copy.md" })));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("mine"));
+    disk.set("C:/own-a.md", { content: "theirs", modified: ++clock });
+    await act(() => result.current.handleSaveFile());
+    expect(result.current.conflictPrompt).not.toBeNull();
+    act(() => result.current.deferConflict());
+    await act(() => result.current.handleSaveAs());
+    disk.set("C:/copy.md", { content: "new destination edit", modified: ++clock });
+    await act(async () => { window.dispatchEvent(new Event("focus")); await tick(); });
+    expect(result.current.content).toBe("new destination edit");
+  });
 
   it("Ctrl+S while autosave is still writing is not a conflict with ourselves (EXT-17)", async () => {
     vi.useFakeTimers();
@@ -1196,6 +1477,82 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
     expect(result.current.isDirty).toBe(false);
   });
 
+  it("cancelling a close while the picker is up revokes that decision only", async () => {
+    let pick!: (path: string) => void;
+    const promptSavePath = () => new Promise<string>((answer) => { pick = answer; });
+    const { result } = renderHook(() => useFileSession(options({ promptSavePath })));
+    act(() => result.current.handleNewFile());
+    act(() => result.current.setContent("first"));
+    const id = result.current.activeTabId!;
+    act(() => result.current.closeTab(id));
+    let saving!: Promise<void>;
+    await act(async () => { saving = result.current.handleSaveCloseTab(); });
+    act(() => result.current.cancelCloseTab());
+    act(() => result.current.closeTab(id));
+    const newer = result.current.closeTabPrompt;
+    await act(async () => { pick("C:/own-copy.md"); await saving; });
+    expect(saves()).toEqual([]);
+    expect(result.current.closeTabPrompt).toBe(newer);
+    expect(result.current.activeTabId).toBe(id);
+    expect(result.current.isDirty).toBe(true);
+  });
+
+  it("allows a pending save to finish without closing after Cancel or dismissing a later prompt", async () => {
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("saved"));
+    act(() => result.current.closeTab(result.current.activeTabId!));
+    const release = hold();
+    let saving!: Promise<void>;
+    await act(async () => { saving = result.current.handleSaveCloseTab(); await tick(); });
+    expect(saves()).toEqual(["saved"]);
+    act(() => result.current.cancelCloseTab());
+    await act(() => result.current.loadFile("C:/own-b.md"));
+    act(() => result.current.setContent("still pending"));
+    const other = result.current.activeTabId;
+    act(() => result.current.closeTab(other!));
+    await act(async () => { await release(); await saving; });
+    expect(result.current.tabs).toHaveLength(2);
+    expect(result.current.closeTabPrompt?.id).toBe(other);
+    expect(result.current.content).toBe("still pending");
+  });
+
+  it("checks the new baseline when a preceding Ctrl+S finishes during a later one", async () => {
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    const release = hold();
+    let first!: Promise<void>;
+    let next!: Promise<void>;
+    act(() => result.current.setContent("first"));
+    await act(async () => { first = result.current.handleSaveFile(); await tick(); });
+    act(() => result.current.setContent("second"));
+    await act(async () => { next = result.current.handleSaveFile(); await tick(); });
+    expect(saves()).toEqual(["first"]);
+    await release();
+    await act(async () => { await Promise.all([first, next]); });
+    expect(saves()).toEqual(["first", "second"]);
+    expect(invoke).toHaveBeenCalledWith("save_file", expect.objectContaining({ content: "second", expectedRevision: "first" }));
+    expect(result.current.isDirty).toBe(false);
+    expect(result.current.conflictPrompt).toBeNull();
+  });
+
+  it("retargets to the newest Save As when two copies finish together", async () => {
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    const id = result.current.activeTabId!;
+    const release = hold();
+    let first!: Promise<string | null>;
+    let second!: Promise<string | null>;
+    await act(async () => { first = result.current.saveSelection(id, "C:/own-a.md", "C:/first.md", "alpha", "a.md"); await tick(); });
+    await act(async () => { second = result.current.saveSelection(id, "C:/own-a.md", "C:/second.md", "alpha", "a.md"); await tick(); });
+    expect(saves()).toHaveLength(2);
+    await release();
+    expect(await first).toBeNull();
+    expect(await second).toBe("C:/second.md");
+    expect(result.current.filePath).toBe("C:/second.md");
+    expect(result.current.content).toBe("alpha");
+  });
+
   it("text typed while Save all is writing is still reported as unsaved (CLOSE-03)", async () => {
     vi.useFakeTimers();
     const { result } = renderHook(() => useFileSession(options()));
@@ -1261,9 +1618,77 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
     expect(result.current.isDirty).toBe(true);
   });
 
+  it.each([false, true])("refuses Save As over another tab (dirty=%s) before any write", async (dirty) => {
+    const choose = vi.fn(async () => "c:/OWN-B.md");
+    const { result } = renderHook(() => useFileSession(options({ promptSavePath: choose })));
+    await act(() => result.current.loadFile("C:/own-b.md"));
+    if (dirty) act(() => result.current.setContent("bravo unsaved"));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("alpha unsaved"));
+    await act(() => result.current.handleSaveAs());
+    expect(saves()).toEqual([]);
+    expect(result.current.filePath).toBe("C:/own-a.md");
+    expect(result.current.getOpenBuffer("C:/own-b.md")).toBe(dirty ? "bravo unsaved" : "bravo");
+    expect(result.current.collectDirtyTabs()).toHaveLength(dirty ? 2 : 1);
+  });
+
+  it("keeps the note and edits made during Save and close", async () => {
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("written"));
+    act(() => result.current.closeTab(result.current.activeTabId!));
+    const release = hold();
+    let saving!: Promise<void>;
+    await act(async () => { saving = result.current.handleSaveCloseTab(); await tick(); });
+    expect(saves()).toEqual(["written"]);
+    act(() => result.current.setContent("typed while saving"));
+    await act(async () => { await release(); await saving; });
+    expect(result.current.content).toBe("typed while saving");
+    expect(result.current.isDirty).toBe(true);
+    expect(result.current.tabs).toHaveLength(1);
+  });
+
+  it("keeps a failed reload or refused loss of a history copy parked", async () => {
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("mine"));
+    disk.set("C:/own-a.md", { content: "theirs", modified: ++clock });
+    await act(() => result.current.handleSaveFile());
+    readError = "Failed to read file";
+    await act(() => result.current.handleConflictLoadFromDisk());
+    expect(result.current.conflictPrompt).not.toBeNull();
+    readError = null;
+    const record = vi.spyOn(fileHistory, "record").mockResolvedValue(false);
+    try {
+      (ask as Mock).mockReset().mockResolvedValue(false);
+      await act(() => result.current.handleConflictLoadFromDisk());
+      expect(ask).toHaveBeenCalled();
+      expect(result.current.content).toBe("mine");
+      expect(result.current.conflictPrompt).not.toBeNull();
+      act(() => result.current.deferConflict());
+      expect(result.current.isAutosaveParked("C:/own-a.md")).toBe(true);
+      await act(() => result.current.handleSaveFile());
+      expect(result.current.conflictPrompt).not.toBeNull();
+      expect(saves()).toEqual([]);
+    } finally { record.mockRestore(); }
+  });
+
+  it("does not write through a failed stat and surfaces a native revision conflict", async () => {
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("unsaved"));
+    (invoke as Mock).mockRejectedValueOnce("Failed to read file: permission denied");
+    await act(() => result.current.handleSaveFile());
+    expect(saves()).toEqual([]);
+    (invoke as Mock).mockResolvedValueOnce({ modified: 100 }).mockRejectedValueOnce("File changed: C:/own-a.md");
+    await act(() => result.current.handleSaveFile());
+    expect(result.current.isDirty).toBe(true);
+    expect(result.current.conflictPrompt?.fileName).toBe("own-a.md");
+  });
+
   it("keeps the losing version of a conflict in File history (EXT-20)", async () => {
     clock = 5000; // not an mtime an earlier test's own save left behind
-    const record = vi.spyOn(fileHistory, "record").mockResolvedValue();
+    const record = vi.spyOn(fileHistory, "record").mockResolvedValue(true);
     const conflict = async () => {
       const { result } = renderHook(() => useFileSession(options()));
       await act(() => result.current.loadFile("C:/own-a.md"));
@@ -1276,12 +1701,15 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
     };
     try {
       const keep = await conflict();
-      await act(async () => { keep.current.handleConflictKeepMine(); await tick(); });
+      await act(() => keep.current.handleConflictKeepMine());
       expect(record).toHaveBeenCalledWith("C:/own-a.md", "theirs", "before-restore");
+      act(() => keep.current.setContent("alpha"));
+      expect(keep.current.isDirty).toBe(true);
+      expect(keep.current.collectDirtyTabs()).toHaveLength(1);
 
       disk.set("C:/own-a.md", { content: "alpha", modified: ++clock });
       const load = await conflict();
-      await act(async () => { load.current.handleConflictLoadFromDisk(); await tick(); });
+      await act(() => load.current.handleConflictLoadFromDisk());
       expect(record).toHaveBeenCalledWith("C:/own-a.md", "mine", "before-restore");
       expect(load.current.content).toBe("theirs");
     } finally {
@@ -1289,19 +1717,69 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
     }
   });
 
+  it.each([true, false])("parks a same-mtime conflict after a transient error (background %s, SAVE-17)", async (background) => {
+    vi.useFakeTimers();
+    const path = "C:/own-a.md";
+    const { result } = renderHook(() => useFileSession(options({ autoSaveEnabled: true })));
+    await act(() => result.current.loadFile(path));
+    const id = result.current.activeTabId!;
+    act(() => result.current.setContent("mine"));
+    if (background) await act(() => result.current.loadFile("C:/own-b.md"));
+    const answer = vi.mocked(invoke).getMockImplementation()!;
+    let locked = true;
+    (invoke as Mock).mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "save_file" && locked ? Promise.reject("File in use") : answer(cmd, args));
+    await pass(1500);
+    expect(saves()).toEqual(["mine"]);
+    locked = false;
+    disk.set(path, { content: "external", modified: 100 });
+    await pass(5000);
+    await pass(1500);
+    expect(saves()).toEqual(["mine", "mine"]);
+    expect(disk.get(path)?.content).toBe("external");
+    expect(result.current.isAutosaveParked(path)).toBe(true);
+    if (background) act(() => result.current.activateTab(id));
+    expect(result.current.conflictPrompt?.fileName).toBe("own-a.md");
+    expect(result.current.content).toBe("mine");
+  });
+
+  it("keeps a deferred conflict parked when an earlier focus stat completes (EXT-28)", async () => {
+    const path = "C:/own-a.md";
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile(path));
+    act(() => result.current.setContent("mine"));
+    disk.set(path, { content: "external", modified: 80001 });
+    let release!: (info: { modified: number }) => void;
+    (invoke as Mock).mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    await act(async () => { window.dispatchEvent(new Event("focus")); await tick(); });
+    expect(release).toBeDefined();
+    await act(() => result.current.handleSaveFile());
+    expect(result.current.conflictPrompt).not.toBeNull();
+    act(() => result.current.deferConflict());
+    await act(async () => { release({ modified: 80001 }); await tick(); });
+    expect(result.current.conflictPrompt).toBeNull();
+    expect(result.current.isAutosaveParked(path)).toBe(true);
+    expect(saves()).toEqual([]);
+  });
+
   it("reopening a closed tab whose file is gone leaves the caret of the open note alone (TABS-25)", async () => {
     const onGoto = vi.fn();
     window.addEventListener("paperling:goto-line", onGoto);
     try {
-      const { result } = renderHook(() => useFileSession(options({ currentLine: 7 })));
+      const { result, rerender } = renderHook((line) => useFileSession(options({ currentLine: line })), { initialProps: 1 });
+      const ready = () => window.dispatchEvent(new CustomEvent("paperling:editor-ready", {
+        detail: { docKey: result.current.activeTabId, docSwapId: result.current.docSwapId },
+      }));
       await act(() => result.current.loadFile("C:/own-b.md"));
       await act(() => result.current.loadFile("C:/own-a.md"));
+      ready();
+      rerender(7);
       act(() => result.current.closeTab(result.current.activeTabId!));
-      await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+      ready();
       onGoto.mockClear();
       disk.delete("C:/own-a.md");
       await act(() => result.current.reopenClosedTab());
-      await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+      ready();
       expect(result.current.filePath).toBe("C:/own-b.md");
       expect(onGoto).not.toHaveBeenCalled();
     } finally {

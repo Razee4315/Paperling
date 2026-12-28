@@ -1,4 +1,5 @@
 import { IS_MOBILE, initPlatformClass, isTauri } from "./platform";
+import { isDocumentPath } from "./documentPaths";
 
 /**
  * Pure helpers behind the mobile save-as flow. On the phone there is no OS
@@ -16,21 +17,20 @@ const ILLEGAL_FILENAME = /[\\/:*?"<>|\u0000-\u001f]/g;
  * - strips illegal characters (replaced with `-`, runs collapsed)
  * - trims whitespace, leading/trailing dots and dashes (Windows-style
  *   trailing-dot hazards, and a name of only dots is not a file)
- * - guarantees the `.md` extension, leaving an HTML page's own in place
+ * - adds `.md` unless the name has a supported document extension
  * - falls back to `Untitled.md` when nothing usable remains
  */
 export function normalizeMarkdownFileName(raw: string): string {
     const cleaned = raw
         .replace(ILLEGAL_FILENAME, "-")
         .replace(/-+/g, "-")
-        .trim()
-        .replace(/^[.\-]+/, "")
-        .replace(/[.\-]+$/, "")
-        .trim();
+        // Trim a mixed run together. Removing just the dash from "- .note"
+        // used to leave a hidden note the Files panel couldn't display.
+        .replace(/^[.\s-]+/, "")
+        .replace(/[.\s-]+$/, "");
     if (!cleaned) return "Untitled.md";
-    // A dot between characters is a name, not an extension: "my.notes" stays,
-    // only a MISSING extension gains ".md" (case-insensitive check).
-    return /\.(md|html?)$/i.test(cleaned) ? cleaned : `${cleaned}.md`;
+    // Keep all supported extensions in sync with the open and drop flows.
+    return isDocumentPath(cleaned) ? cleaned : `${cleaned}.md`;
 }
 
 /**

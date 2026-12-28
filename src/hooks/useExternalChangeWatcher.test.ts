@@ -297,4 +297,32 @@ describe("useExternalChangeWatcher", () => {
     expect(o.onReloaded).toHaveBeenCalledWith("focus");
     expect(o.knownMtimeRef.current).toBe(100);
   });
+
+  it.each(["conflict", "review"])("ignores a pending stat when a %s begins (EXT-28)", async (kind) => {
+    let resolve!: (info: { modified: number }) => void;
+    (invoke as Mock).mockReturnValue(new Promise((done) => { resolve = done; }));
+    const pending = ref(false);
+    const o = setup({ contentRef: ref("edited"), conflictPendingRef: pending });
+    window.dispatchEvent(new Event("focus"));
+    (kind === "review" ? o.isReviewActiveRef : pending).current = true;
+    resolve({ modified: 200 });
+    await Promise.resolve();
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(o.onConflict).not.toHaveBeenCalled();
+    expect(o.knownMtimeRef.current).toBe(100);
+  });
+
+  it("does not open an old reload conflict on the new tab", async () => {
+    let resolve!: (answer: boolean) => void;
+    (invoke as Mock).mockResolvedValue({ modified: 200 });
+    const o = setup({ reload: vi.fn(() => new Promise<boolean>((done) => { resolve = done; })) });
+    await focus();
+    expect(o.reload).toHaveBeenCalledOnce();
+    o.filePathRef.current = "C:/other.md";
+    o.knownMtimeRef.current = 300;
+    resolve(false);
+    await Promise.resolve();
+    expect(o.onConflict).not.toHaveBeenCalled();
+    expect(o.knownMtimeRef.current).toBe(300);
+  });
 });

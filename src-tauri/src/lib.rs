@@ -1,5 +1,6 @@
 mod ai;
 mod commands;
+mod file_commit;
 mod pdf;
 mod store;
 mod text_encoding;
@@ -8,14 +9,13 @@ use commands::{
     create_folder, encode_document, exit_app, find_backlinks, get_ai_key, get_file_info, get_incoming_file,
     get_notes_dir, import_dropped_image, list_directory_files, list_workspace_notes, read_file,
     read_image_file, rename_path, restore_path, save_file, save_image, search_files, set_ai_key,
-    trash_path, write_export_file,
+    trash_path, validate_search_paths, write_export_file,
 };
 use std::collections::VecDeque;
 use std::sync::Mutex;
-// Both traits are only exercised by `hand_over` below (state + window lookup,
-// event emit); on mobile they would be unused imports.
 #[cfg(desktop)]
-use tauri::{Emitter, Manager};
+use tauri::Emitter;
+use tauri::Manager;
 
 /// Files the OS asked us to open (double-clicking a .md): from argv on
 /// Windows/Linux, from an open-documents event on macOS. They wait here until
@@ -148,14 +148,23 @@ fn mac_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
 /// into a browser: the window has no title bar, so there would be no way back,
 /// and the page could pass itself off as Paperling. The hidden PDF window shows
 /// one staged file and nothing else.
-fn may_navigate(label: &str, url: &tauri::Url) -> bool {
+fn may_navigate(label: &str, url: &tauri::Url, development: Option<&tauri::Url>) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    if url.scheme() == "about" {
+        return matches!(url.path(), "blank" | "srcdoc") && url.query().is_none();
+    }
     if label.starts_with("pdf-export-") {
-        return url.scheme() == "file" || url.scheme() == "about";
+        // The export WebviewWindowBuilder also restricts this to the exact
+        // file URL created for this particular print job.
+        return url.scheme() == "file";
     }
     match url.scheme() {
-        "tauri" | "about" => true,
+        "tauri" => url.host_str() == Some("localhost") && url.port().is_none(),
         "http" | "https" => {
-            url.host_str() == Some("tauri.localhost") || (cfg!(dev) && url.host_str() == Some("localhost"))
+            (url.host_str() == Some("tauri.localhost") && url.port().is_none())
+                || development.is_some_and(|dev| dev.origin() == url.origin())
         }
         _ => false,
     }
@@ -180,7 +189,10 @@ pub fn run() {
     let mut builder = tauri::Builder::default()
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("navigation-guard")
-                .on_navigation(|webview, url| may_navigate(webview.label(), url))
+                .on_navigation(|webview, url| {
+                    let dev = if cfg!(dev) { webview.config().build.dev_url.as_ref() } else { None };
+                    may_navigate(webview.label(), url, dev)
+                })
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
@@ -307,6 +319,7 @@ pub fn run() {
             get_file_info,
             list_directory_files,
             search_files,
+            validate_search_paths,
             find_backlinks,
             create_folder,
             rename_path,
@@ -344,7 +357,7 @@ mod tests {
 
     #[test]
     fn windows_only_show_the_app_itself() {
-        let ok = |label: &str, url: &str| may_navigate(label, &tauri::Url::parse(url).unwrap());
+        let ok = |label: &str, url: &str| may_navigate(label, &tauri::Url::parse(url).unwrap(), None);
         assert!(ok("main", "https://tauri.localhost/"));
         assert!(ok("main", "http://tauri.localhost/index.html"));
         assert!(ok("main", "tauri://localhost/"));
@@ -352,6 +365,14 @@ mod tests {
         for url in ["https://evil.example/", "https://tauri.localhost.evil.example/", "file:///C:/a.html", "data:text/html,x"] {
             assert!(!ok("main", url), "{url}");
         }
+        for other in ["tauri://other/", "about:settings", "https://tauri.localhost:1234/", "http://localhost:1420/", "https://name@tauri.localhost/"] {
+            assert!(!ok("main", other), "{other}");
+        }
+        let dev = tauri::Url::parse("http://192.168.1.2:1420").unwrap();
+        let can_develop = |s| may_navigate("main", &tauri::Url::parse(s).unwrap(), Some(&dev));
+        assert!(can_develop("http://192.168.1.2:1420/index.html"));
+        assert!(!can_develop("http://192.168.1.2:3000"));
+        assert!(!can_develop("https://192.168.1.2:1420"));
         assert!(ok("pdf-export-0", "file:///C:/Temp/paperling-export.html"));
         assert!(!ok("pdf-export-0", "https://evil.example/"));
     }

@@ -16,10 +16,16 @@ interface FileHistoryDialogProps {
     onClose: () => void;
 }
 
-const lineCount = (text: string) => (text === "" ? 0 : text.split("\n").length);
+function lineCount(text: string): number {
+    // Count in place. Splitting up to forty large snapshots allocated a
+    // temporary array of every line before the comparison could be shown.
+    let lines = text ? 1 : 0;
+    for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) lines++;
+    return lines;
+}
 
 /** Read-only view of `current` with what `original` had marked inline. */
-function VersionDiff({ original, current }: { original: string; current: string }) {
+function VersionDiff({ original, current, label }: { original: string; current: string; label: string }) {
     const hostRef = useRef<HTMLDivElement>(null);
     useEffect(() => {
         if (!hostRef.current) return;
@@ -30,6 +36,12 @@ function VersionDiff({ original, current }: { original: string; current: string 
                 extensions: [
                     EditorState.readOnly.of(true),
                     EditorView.editable.of(false),
+                    EditorView.contentAttributes.of({
+                        tabindex: "0",
+                        "aria-readonly": "true",
+                        "aria-label": label,
+                        "aria-describedby": "file-history-hint",
+                    }),
                     EditorView.lineWrapping,
                     unifiedMergeView({ original, mergeControls: false }),
                     EditorView.theme({
@@ -41,7 +53,7 @@ function VersionDiff({ original, current }: { original: string; current: string 
             }),
         });
         return () => view.destroy();
-    }, [original, current]);
+    }, [original, current, label]);
     return <div ref={hostRef} className="h-full" />;
 }
 
@@ -50,7 +62,13 @@ function VersionDiff({ original, current }: { original: string; current: string 
  * restore puts the version in the editor as a normal edit: Ctrl+Z takes it back
  * and nothing reaches the disk until the file is saved. HIST-01.
  */
-export function FileHistoryDialog({ isOpen, path, fileName, current, onRestore, onClose }: FileHistoryDialogProps) {
+export function FileHistoryDialog(props: FileHistoryDialogProps) {
+    // Previous results must not be selectable for even one render when the
+    // target changes or the same dialog is reopened. HIST-05.
+    return props.isOpen ? <OpenHistory key={props.path} {...props} /> : null;
+}
+
+function OpenHistory({ isOpen, path, fileName, current, onRestore, onClose }: FileHistoryDialogProps) {
     const { t, locale } = useI18n();
     const [snapshots, setSnapshots] = useState<Snapshot[] | null>(null);
     const [failed, setFailed] = useState(false);
@@ -60,7 +78,7 @@ export function FileHistoryDialog({ isOpen, path, fileName, current, onRestore, 
 
     // Dates follow the UI language, not just the operating system's locale.
     const whenFormat = useMemo(
-        () => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }),
+        () => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "medium" }),
         [locale],
     );
 
@@ -94,11 +112,12 @@ export function FileHistoryDialog({ isOpen, path, fileName, current, onRestore, 
             isOpen={isOpen}
             onClose={onClose}
             labelledBy="file-history-title"
+            describedBy="file-history-hint"
             panelClassName="w-[min(920px,95vw)] h-[min(620px,90dvh)] flex flex-col"
         >
             <div className="px-4 py-3 border-b border-[var(--border)] shrink-0">
-                <h2 id="file-history-title" className="text-sm font-semibold text-[var(--text-primary)]">{t("history.title", { name: fileName })}</h2>
-                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">{t("history.hint")}</p>
+                <h2 id="file-history-title" title={path} className="truncate text-sm font-semibold text-[var(--text-primary)]">{t("history.title", { name: fileName })}</h2>
+                <p id="file-history-hint" className="text-[11px] text-[var(--text-muted)] mt-0.5">{t("history.hint")}</p>
             </div>
 
             {!snapshots?.length ? (
@@ -107,7 +126,7 @@ export function FileHistoryDialog({ isOpen, path, fileName, current, onRestore, 
                 </div>
             ) : (
                 <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
-                    <ul aria-label={t("history.versions")} className="sm:w-56 max-h-36 sm:max-h-none shrink-0 overflow-y-auto border-b sm:border-b-0 sm:border-r border-[var(--border)]">
+                    <ul aria-label={t("history.versions")} className="sm:w-56 max-h-[min(9rem,32%)] sm:max-h-none shrink-0 overflow-y-auto border-b sm:border-b-0 sm:border-r border-[var(--border)]">
                         {snapshots.map((snapshot) => (
                             <li key={snapshot.id}>
                                 <button
@@ -125,13 +144,14 @@ export function FileHistoryDialog({ isOpen, path, fileName, current, onRestore, 
                         ))}
                     </ul>
                     <div className="flex-1 min-w-0 min-h-0">
-                        {selected && <VersionDiff original={selected.content} current={current} />}
+                        {selected && <VersionDiff original={selected.content} current={current}
+                            label={fileName + " · " + whenFormat.format(selected.savedAt)} />}
                     </div>
                 </div>
             )}
 
-            <div className="px-4 py-3 border-t border-[var(--border)] shrink-0 flex items-center justify-end gap-2">
-                {selected?.content === current && <span className="mr-auto text-xs text-[var(--text-muted)]">{t("history.sameAsCurrent")}</span>}
+            <div className="px-4 py-3 border-t border-[var(--border)] shrink-0 flex flex-wrap items-center justify-end gap-2">
+                {selected?.content === current && <span role="status" className="mr-auto text-xs text-[var(--text-muted)]">{t("history.sameAsCurrent")}</span>}
                 <button type="button" onClick={onClose} className="px-3 py-1.5 text-sm rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">{t("history.close")}</button>
                 <button
                     type="button"
