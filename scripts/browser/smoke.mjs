@@ -188,12 +188,12 @@ async function verifyDisk(page, path, expected) {
     return actual.length;
 }
 
-async function cancelClose(page, draft) {
+async function cancelClose(page, draft, saveLabel = saveNow) {
     const dialog = page.getByRole("alertdialog", { name: "Unsaved Changes", exact: true });
     await dialog.waitFor();
     await button(dialog, "Cancel").press("Enter");
     await dialog.waitFor({ state: "hidden" });
-    await button(page, saveNow).waitFor();
+    await button(page, saveLabel).waitFor();
     await editorText(page, draft);
 }
 
@@ -213,12 +213,18 @@ async function firstNote(page) {
     const draft = "Starter note — café 東京";
     await page.keyboard.insertText(draft);
     await editorText(page, draft);
-    await button(page, saveNow).waitFor();
+    // Before first save the button opens a picker even on a pristine
+    // tab. Verify the unsaved state independently of the chosen path.
+    const firstSave = "Choose where to save this note";
+    const dirty = fileButton(page, "Untitled-1.md (unsaved changes)");
+    await button(page, firstSave).waitFor();
+    assert.equal(await dirty.getAttribute("aria-current"), "page");
     const close = button(page, "Close Untitled-1.md");
     await close.press("Enter");
     await page.locator("#unsaved-dialog-title").waitFor();
     await capture(page, "first-note-unsaved");
-    await cancelClose(page, draft);
+    await cancelClose(page, draft, firstSave);
+    assert.equal(await dirty.getAttribute("aria-current"), "page");
     await focused(close);
     const path = "C:\\Notes\\Starter.md";
     await page.evaluate((path) => { window.__fakefs.nextSave = path; }, path);
@@ -241,7 +247,9 @@ async function firstNote(page) {
     assert.equal(await recent.getAttribute("aria-expanded"), "false");
     await page.keyboard.press("Enter");
     await fileButton(page, "Starter.md").waitFor();
-    await home.locator("[data-source-line]:visible").filter({ hasText: draft }).first().waitFor();
+    await page.getByRole("button", { name: "Reader mode", exact: true, pressed: true }).waitFor();
+    await home.getByText(draft, { exact: true }).and(home.locator(":visible")).waitFor();
+    await verifyDisk(page, path, draft);
     await capture(page, "first-note-reopened", { bytes });
 }
 
@@ -308,7 +316,7 @@ async function desktop(page) {
     await page.waitForFunction(() => window.__fakefs.nextSave === null);
     // Exercise the real Tauri close listener during the native dialog.
     await page.evaluate(() => window.__fakefs.emit("tauri://close-requested", null));
-    await page.getByText("A save is still in progress. Try again when it finishes.", { exact: true }).first().waitFor({ state: "attached" });
+    await page.getByText("A save is still in progress. Try again when it finishes.", { exact: true }).first().waitFor({ state: "visible" });
     assert.equal(await page.locator('[aria-modal="true"]').count(), 1, "Close must not open a second dialog");
     assert.equal(await disk(page, copy), undefined);
     assert.ok(await conflict.isVisible());
@@ -338,7 +346,8 @@ async function exportDocument(page, format) {
     await button(page, "Edit mode").click();
     const editor = page.locator(".cm-content:visible").first();
     await editor.press("Control+End");
-    const math = format === "html" ? "\n\n$\\mathbb{R} + \\sum_{i=1}^{n} x_i$" : "";
+    const expression = "\\mathbb{R} + \\sum_{i=1}^{n} x_i";
+    const math = format === "html" ? "\n\n$" + expression + "$" : "";
     await page.keyboard.insertText("\n" + addition + math);
     await editorText(page, addition);
     const path = "C:\\Notes\\Check." + format;
@@ -395,7 +404,9 @@ async function exportDocument(page, format) {
                 heading: out.querySelector("article h1")?.textContent.trim(),
                 latest: out.querySelector("article")?.textContent.includes(addition),
                 tasks: [...out.querySelectorAll('input[type="checkbox"]')].map((el) => [el.checked, el.disabled]),
-                formula: out.querySelector('.katex annotation[encoding="application/x-tex"]')?.textContent,
+                formulas: [...out.querySelectorAll('article .katex annotation[encoding="application/x-tex"]')]
+                    .map((el) => el.textContent),
+                charset: out.head.querySelector("meta[charset]")?.getAttribute("charset"),
                 fontFaces: (css.match(/@font-face/g) || []).length,
                 inline: urls.length > 0 && urls.every((url) => url.startsWith("data:")) && !css.includes("@import"),
                 unwanted: out.querySelectorAll('script,link[rel="stylesheet"],button,[contenteditable],.katex-error,[data-pending],img[src^="blob:"]').length,
@@ -408,13 +419,16 @@ async function exportDocument(page, format) {
         assert.equal(checks.heading, "Welcome to the notes folder");
         assert.ok(checks.latest);
         assert.deepEqual(checks.tasks, [[false, true], [true, true]]);
-        assert.equal(checks.formula, "E = mc^2");
+        assert.deepEqual(checks.formulas, ["E = mc^2", expression]);
+        assert.equal(checks.charset, "UTF-8");
         assert.ok(checks.fontFaces > 0 && checks.inline, "Offline formula fonts were not embedded");
         assert.equal(checks.unwanted, 0);
         checks.rendered = await checkOfflineMath(page);
     }
     console.log("Checked", format, summary.bytes, "bytes");
-    await writeJson("export-" + format, { bytes: summary.bytes, checks });
+    await writeJson("export-" + format, {
+        bytes: summary.bytes, writes: summary.writes, logRedacted: summary.safe, sourceUnchanged: true, checks,
+    });
 }
 
 async function checkOfflineMath(page) {
@@ -440,7 +454,7 @@ async function checkOfflineMath(page) {
                 const family = style.fontFamily.match(/KaTeX_\w+/)?.[0];
                 if (!family) continue;
                 const font = style.fontStyle + " " + style.fontWeight + ' 16px "' + family + '"';
-                required.set(font, { family, sample });
+                required.set(font, { family, sample: (required.get(font)?.sample ?? "") + sample });
             }
             const found = new Set();
             for (const [font, { family, sample }] of required) {
@@ -459,7 +473,7 @@ async function checkOfflineMath(page) {
             assert.ok(families.includes(family), "Missing formula font " + family + " in " + families.join(", "));
         }
         assert.deepEqual(blocked, []);
-        return families;
+        return { families, interceptedRequests: blocked.length };
     } finally {
         await offline.close();
     }

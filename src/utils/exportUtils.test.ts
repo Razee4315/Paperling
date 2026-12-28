@@ -307,6 +307,26 @@ describe("export hand-off (EXPORT-15)", () => {
         vi.useRealTimers();
     });
 
+    it.each(["fetch", "body"])("aborts a stalled asset %s before offering to save, then permits retry", async (stage) => {
+        vi.useFakeTimers();
+        let request: AbortSignal | undefined;
+        vi.stubGlobal("fetch", vi.fn((_url: string, { signal }: { signal: AbortSignal }) => {
+            request = signal;
+            const stall = () => new Promise<never>(() => {});
+            return stage === "fetch" ? stall() : Promise.resolve({ ok: true, blob: stall });
+        }));
+        const run = (html: string) => exportToHTML(html, "out.md", "light", "inter", "medium");
+        const pending = expect(run('<img src="blob:slow">')).rejects.toThrow(t("toast.exportIncomplete"));
+        await vi.advanceTimersByTimeAsync(15_000);
+        await pending;
+        expect(request?.aborted).toBe(true);
+        expect(save).not.toHaveBeenCalled();
+        expect(invokeMock).not.toHaveBeenCalled();
+        (save as Mock).mockResolvedValueOnce(null);
+        await expect(run("<p>retry</p>")).resolves.toBe(false);
+        expect(save).toHaveBeenCalledOnce();
+    });
+
     it("reports a translated failure instead of saving the screen drawing on a light render error", async () => {
         for (const renderMermaid of [
             async () => { throw new Error("internal renderer detail"); },

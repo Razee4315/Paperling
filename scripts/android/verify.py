@@ -210,17 +210,30 @@ def test_bridge_listing():
     runtime = "VISIBILITY_RUNTIME Landroid/webkit/JavascriptInterface;"
     notes = "".join(f"Annotations on method #{i} '{name}'\n  {runtime}\n"
                     for i, name in enumerate(METHODS))
-    body = "Class #3            -\n  Class descriptor : 'La/b$1;'\n" + "".join(
+    definitions = "".join(
         f"  name : '{name}'\n  type : '{desc}'\n  access : 0x0011 (PUBLIC FINAL)\n"
         for name, desc in METHODS.items())
+    body = "Class #3            -\n  Class descriptor : 'La/b$1;'\n" + definitions
     check(bridge_in_listing(header + notes + body), "Bridge fixture not recognized")
     for edited in (notes.replace(runtime, "VISIBILITY_BUILD Landroid/webkit/JavascriptInterface;", 1),
                    notes.replace("'openDocument'", "'openDocument' parameters"),
                    notes.replace("method #1", "field #1")):
+        check(edited != notes, "Bridge annotation mutation did not change the fixture")
         check(not bridge_in_listing(header + edited + body), "Invalid bridge annotation accepted")
-    for edited in (body.replace("Class #3", "Class #4"), body.replace("()V", "()I", 1),
-                   body.replace("FINAL", "STATIC", 1), body + body.partition(";\n")[2]):
-        check(not bridge_in_listing(header + notes + edited), "Invalid bridge method accepted")
+    # Duplicate actual definitions, independent of punctuation in class
+    # descriptors. Every negative test must exercise a different input.
+    mutations = {
+        "other class": body.replace("Class #3", "Class #4"),
+        "wrong return type": body.replace("()V", "()I", 1),
+        "static": body.replace("FINAL", "STATIC", 1),
+        "private": body.replace("PUBLIC", "PRIVATE", 1),
+        "abstract": body.replace("FINAL", "ABSTRACT", 1),
+        "duplicate": body + definitions,
+        "overload": body + "  name : 'openDocument'\n  type : '(I)V'\n  access : 0x0011 (PUBLIC FINAL)\n",
+    }
+    for label, edited in mutations.items():
+        check(edited != body, f"Bridge method fixture unchanged ({label})")
+        check(not bridge_in_listing(header + notes + edited), f"Invalid bridge method accepted ({label})")
 
 
 def check_signer(signature, expected):

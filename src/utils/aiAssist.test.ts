@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { isValidEndpoint, endpointLeaksKey, runAIAction, type AIConfig } from "./aiAssist";
 import { aiFetch } from "./aiTransport";
+import { t } from "../i18n";
 
 vi.mock("./aiTransport", () => ({ aiFetch: vi.fn() }));
 const mockAiFetch = vi.mocked(aiFetch);
@@ -139,7 +140,7 @@ describe("runAIAction request handling", () => {
 
     it("maps a 401 to an actionable message", async () => {
         respond(401, "unauthorized");
-        await expect(runAIAction("rewrite", "x", cfg())).rejects.toThrow(/didn't accept your api key/i);
+        await expect(runAIAction("rewrite", "x", cfg())).rejects.toThrow(t("aiError.key"));
     });
 
     it("throws on an empty response", async () => {

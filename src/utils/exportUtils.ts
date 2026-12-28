@@ -606,34 +606,58 @@ export function embedKatexFonts(css: string, html: string, fonts: ReadonlyMap<st
     return embedded.join("") + css.replace(FACE, "");
 }
 
+// EXPORT-16: a stalled local resource used to leave Export busy forever.
+// Bound the asset read only. A native picker may stay open indefinitely and
+// must never outlive a timed-out handler that can still write the file.
+async function readAsset<T>(load: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+            reject(incompleteExport());
+            controller.abort();
+        }, 15_000);
+    });
+    try {
+        return await Promise.race([load(controller.signal), expired]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 async function loadKatexCss(html: string): Promise<void> {
-    const css = (await import("katex/dist/katex.min.css?raw")).default;
+    const css = (await readAsset(() => import("katex/dist/katex.min.css?raw"))).default;
     // Copy-as-text also uses prepareExportHtml. Missing fonts are fatal
     // only for an actual styled document, checked at generateHTML time.
     await Promise.all(katexAssets(css, html).map(async ({ file }) => {
         if (katexFontCache.has(file)) return;
-        const data = await loadKatexFont(file).catch(() => null);
+        const data = await readAsset((signal) => loadKatexFont(file, signal)).catch(() => null);
         if (data) katexFontCache.set(file, data);
     }));
     katexCssCache = css;
 }
 
-async function loadKatexFont(file: string): Promise<string | null> {
+async function loadKatexFont(file: string, signal: AbortSignal): Promise<string | null> {
     const url = await KATEX_FONT_URLS[`/node_modules/katex/dist/fonts/${file}`]?.();
     if (!url) return null;
     // The build puts the smallest font into the program as a data address, which
     // our own content policy doesn't let us fetch. It is what we need already.
     if (url.startsWith("data:")) return url;
-    const response = await fetch(url);
+    const response = await fetch(url, { signal });
     if (!response.ok) return null;
-    return blobToDataUrl(await response.blob());
+    return blobToDataUrl(await response.blob(), signal);
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
+function blobToDataUrl(blob: Blob, signal: AbortSignal): Promise<string> {
     return new Promise((resolve, reject) => {
+        if (signal.aborted) return reject(incompleteExport());
         const reader = new FileReader();
+        const stop = () => reader.abort();
+        reader.onabort = () => reject(incompleteExport());
         reader.onload = () => resolve(reader.result as string);
         reader.onerror = () => reject(reader.error);
+        reader.onloadend = () => signal.removeEventListener("abort", stop);
+        signal.addEventListener("abort", stop, { once: true });
         reader.readAsDataURL(blob);
     });
 }
@@ -767,9 +791,12 @@ async function prepareExport(rawHtml: string, opts: PrepareExportOptions = {}, i
                 const img = blobImages[nextIdx++];
                 const src = img.getAttribute("src") || "";
                 try {
-                    const response = await fetch(src);
-                    if (!response.ok) throw new Error("Image unavailable");
-                    img.setAttribute("src", await blobToDataUrl(await response.blob()));
+                    const data = await readAsset(async (signal) => {
+                        const response = await fetch(src, { signal });
+                        if (!response.ok) throw incompleteExport();
+                        return blobToDataUrl(await response.blob(), signal);
+                    });
+                    img.setAttribute("src", data);
                 } catch {
                     // A blob URL cannot outlive the app. Fail the export rather
                     // than reporting a broken, session-dependent file as saved.

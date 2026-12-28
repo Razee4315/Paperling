@@ -204,8 +204,13 @@ export async function streamChat(
             // cannot be skipped without silently losing response text.
             throw new Error(t("aiError.dropped"));
         }
-        if (!data || typeof data !== "object") throw new Error(t("aiError.dropped"));
+        if (!isRecord(data)) throw new Error(t("aiError.dropped"));
         if (data.error) throw new Error(safeDetail(providerMessage(payload)) || t("aiError.dropped"));
+        // Chat responses carry text inside message or delta. A mixed-in
+        // text completion must not disappear behind usage or done metadata.
+        const choice = Array.isArray(data.choices) ? data.choices[0] : undefined;
+        if ("text" in data || "content" in data || "delta" in data || "response" in data ||
+            (isRecord(choice) && "content" in choice)) throw new Error(t("aiError.dropped"));
         return data;
     };
     // AI-27: native Ollama sends a JSON object per line, with an explicit
@@ -383,6 +388,13 @@ function inlineImageEnd(text: string, start: number, opener: string): number {
     let depth = 0;
     for (; end < text.length; end++) {
         const ch = text[end];
+        // A Markdown destination (including a reference) can escape its
+        // closing punctuation. Consume backslash pairs together to preserve
+        // the actual boundary. HTML attributes have no such escapes.
+        if (opener !== "=" && ch === "\\" && /[\\()<>]/.test(text[end + 1])) {
+            end++;
+            continue;
+        }
         if (ch === ">" || ch === "<") break;
         if (opener === "<") {
             if (ch === "\n" || ch === "\r") break;
@@ -399,12 +411,72 @@ function inlineImageEnd(text: string, start: number, opener: string): number {
     return end;
 }
 
+// Decode only characters used in an image URI. Quotes, brackets and
+// parentheses must stay intact so a character reference in the payload
+// never turns into a Markdown or HTML delimiter.
+const imagePunctuation = new Map([
+    ["&colon;", ":"], ["&sol;", "/"], ["&plus;", "+"], ["&equals;", "="],
+    ["&comma;", ","], ["&semi;", ";"], ["&percnt;", "%"], ["&period;", "."],
+    ["&lowbar;", "_"],
+]);
+const imageEntity = /&(?:#[0-9]{1,7}|#[xX][a-fA-F0-9]{1,6}|colon|sol|plus|equals|comma|semi|percnt|period|lowbar);/g;
+
+function imageCharacter(token: string): string {
+    if (token[1] !== "#") return imagePunctuation.get(token) ?? token;
+    const hex = token[2] === "x" || token[2] === "X";
+    const code = parseInt(token.slice(hex ? 3 : 2, -1), hex ? 16 : 10);
+    const ch = code < 128 ? String.fromCharCode(code) : "";
+    return /[a-z0-9:/+._=,;%-]/i.test(ch) ? ch : token;
+}
+
 function* embeddedImages(text: string): Generator<[number, number]> {
-    const header = /data:image\/[a-z0-9.+-]+(?:\s*;\s*[^;,\s"'<>]+)*\s*,/gi;
-    const bare = /\s*[a-z0-9+/_=%-]*/iy;
-    const wrapped = /[a-z0-9+/_=%\s-]*/iy;
+    const decoded = text.includes("&") ? text.replace(imageEntity, imageCharacter) : text;
+    if (decoded === text) {
+        yield* imageRanges(text);
+        return;
+    }
+    // Ranges arrive in order. Walk references once, mapping each boundary
+    // back to source offsets without allocating a per-character index.
+    const references = text.matchAll(imageEntity);
+    let next = references.next();
+    let extra = 0;
+    const toSource = (offset: number) => {
+        while (!next.done && next.value.index! < offset + extra) {
+            const token = next.value[0];
+            extra += token.length - imageCharacter(token).length;
+            next = references.next();
+        }
+        return offset + extra;
+    };
+    for (const [left, right] of imageRanges(decoded)) yield [toSource(left), toSource(right)];
+}
+
+function* imageRanges(text: string): Generator<[number, number]> {
+    // Keep source offsets even when Markdown escapes punctuation in the
+    // MIME type, parameters, separator or Base64 (for example \/ and \+).
+    const header = /data\\?:image\\?\/[a-z0-9.+\\-]+/gi;
+    const parameter = /\s*\\?;\s*[^;,\s"'<>]+/iy;
+    const comma = /\s*\\?,/y;
+    const bare = /\s*[a-z0-9+/_=%\\-]*/iy;
+    const wrapped = /[a-z0-9+/_=%\s\\-]*/iy;
+    // A copied data URL may encode a line break as a character reference.
+    // Only Base64 permits these breaks. Decoding them in the whole note
+    // would introduce false URL boundaries in other destinations.
+    const encodedSpace = /&(?:Tab|NewLine|#0{0,6}9|#0{0,5}(?:10|12|13|32)|#x0{0,5}[9acd]|#x0{0,4}20);/iy;
     let match: RegExpExecArray | null;
     while ((match = header.exec(text)) !== null) {
+        // Consume parameters one at a time. Repeated escaped separators
+        // in an unfinished header must not trigger regexp backtracking.
+        let lastParameter = "";
+        parameter.lastIndex = header.lastIndex;
+        let part: RegExpExecArray | null;
+        while ((part = parameter.exec(text)) !== null) {
+            lastParameter = part[0];
+            header.lastIndex = parameter.lastIndex;
+        }
+        comma.lastIndex = header.lastIndex;
+        if (!comma.test(text)) continue;
+        header.lastIndex = comma.lastIndex;
         let before = match.index - 1;
         while (before >= 0 && /\s/.test(text[before])) before--;
         const opener = text[before];
@@ -417,13 +489,18 @@ function* embeddedImages(text: string): Generator<[number, number]> {
         let end: number;
         if (closingQuote >= 0) {
             end = closingQuote;
-        } else if (!/;\s*base64\s*,$/i.test(match[0])) {
+        } else if (!/;\s*base64\\?$/i.test(lastParameter)) {
             end = inlineImageEnd(text, header.lastIndex, opener);
         } else {
             const payload = quoted || opener === "(" || opener === "<" ? wrapped : bare;
-            payload.lastIndex = header.lastIndex;
-            const data = payload.exec(text)?.[0] ?? "";
-            end = header.lastIndex + data.trimEnd().length;
+            encodedSpace.lastIndex = header.lastIndex;
+            do {
+                const start = encodedSpace.lastIndex;
+                payload.lastIndex = start;
+                const data = payload.exec(text)?.[0] ?? "";
+                end = start + data.trimEnd().length;
+                encodedSpace.lastIndex = start + data.length;
+            } while (encodedSpace.test(text));
         }
         yield [match.index, end];
         header.lastIndex = end;

@@ -30,7 +30,9 @@ export function aiStatusError(status: number, body: string, cfg: AIConfig, detai
 function describeStatus(status: number, body: string, cfg: AIConfig): { message: string; setup: boolean } {
     const setup = (message: string) => ({ message, setup: true });
     const model = cfg.model;
-    if (status === 401 || status === 403 || /api[ _-]?key not valid|invalid[ _-]api[ _-]key|incorrect api key/i.test(body)) {
+    // A 403 can be a permission or network policy, including on keyless
+    // services. Do not encourage entering a key unless the error identifies it.
+    if ((status === 401 && cfg.apiKey.trim()) || /api[ _-]?key not valid|invalid[ _-]api[ _-]key|incorrect api key/i.test(body)) {
         return setup(t("aiError.key"));
     }
     if (status === 402 || status === 429) return { message: t("aiError.limit"), setup: false };

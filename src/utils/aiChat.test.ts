@@ -103,6 +103,8 @@ describe("streamChat", () => {
             { message, done: false },
             { message, done_reason: null },
             { message, done: null },
+            { message, response: "lost" },
+            { choices: [{ message, content: "lost" }] },
         ]) {
             const onToken = vi.fn();
             streamResponse(200, [JSON.stringify(response)]);
@@ -133,7 +135,7 @@ describe("streamChat", () => {
         const end = '{"message":{"content":"two"},"done":true}\n';
         for (const last of [
             "bad json", '{"message":{"content":"two"}}', '{"done":"true"}',
-            '{"done":true,"done_reason":"length"}', '{"done":true,"done_reason":null}\n',
+            '{"response":"lost","done":true}', '{"done":true,"done_reason":"length"}', '{"done":true,"done_reason":null}\n',
             '{"message":null,"done":false}\n' + end, end + end, end + first, end + "unexpected",
         ]) {
             streamResponse(200, [first, last]);
@@ -161,6 +163,10 @@ describe("streamChat", () => {
         const partial = 'data: {"choices":[{"delta":{"content":"part"}}]}\n';
         for (const frame of [
             {}, [], { choices: "bad" }, { choices: [] }, { choices: [null] }, { choices: [{}] },
+            { choices: [], usage: {}, text: "lost" },
+            { choices: [], prompt_filter_results: [], content: "lost" },
+            { usage: {}, delta: { content: "lost" } },
+            { choices: [{ content: "lost", finish_reason: "stop" }] },
             { choices: [{ delta: "missing content" }] },
             { choices: [{ delta: null }] },
             { choices: [{ delta: { content: null } }] },
@@ -460,8 +466,8 @@ describe("buildAskMessages", () => {
 
         expect(msgs[0].role).toBe("system");
         // History is carried through verbatim and stays document-free (token efficiency).
-        expect(msgs.some((m) => m.content === "hi")).toBe(true);
-        expect(history.every((h) => !h.content.includes("My Note"))).toBe(true);
+        expect(msgs.slice(1, -1)).toEqual(history);
+        expect(msgs.slice(1, -1).every((h) => !h.content.includes("My Note"))).toBe(true);
 
         const last = msgs[msgs.length - 1];
         expect(last.role).toBe("user");
@@ -517,6 +523,9 @@ describe("buildAskMessages", () => {
 
     it.each([
         ["![](", "%3Csvg%3E(1)PRIVATE%3C/svg%3E", ")"],
+        ["![](", "%3Csvg%3EA\\)PRIVATE%3C/svg%3E", ")"],
+        ["![](<", "%3Csvg%3EA\\>PRIVATE%3C/svg%3E", ">)"],
+        ["[ref]: ", "%3Csvg%3EA\\)PRIVATE%3C/svg%3E", " \"title\""],
         ["![](<", "%3Csvg%3E(a) PRIVATE%3C/svg%3E", ">)"],
         ["![](", '<svg xmlns="http://www.w3.org/2000/svg"><svg/><text>PRIVATE</text></svg>', ")"],
         ["![](", '<svg id="PRIVATE"/>', ")"],
@@ -533,6 +542,50 @@ describe("buildAskMessages", () => {
         for (const build of [buildAskMessages, buildAgentMessages]) {
             expect(JSON.stringify(build([], ctx, "explain"))).not.toContain("PRIVATE");
         }
+    });
+
+    it("recognizes escaped image headers and Base64 without losing source offsets", async () => {
+        const data = "data\\:image\\/png\\;base64\\,AA\\/BB\\+CC\\=\\=";
+        const note = "start ![](" + data + ") after";
+        expect(omitEmbeddedImages(note)).toBe("start ![](image-omitted) after");
+        const context = prepareChatContext(note, "BB", note.indexOf("BB"));
+        expect(context.selection?.supplied).toEqual([]);
+        for (const build of [buildAskMessages, buildAgentMessages]) {
+            expect(JSON.stringify(build([], context, "explain"))).not.toContain("BB");
+        }
+        streamResponse(200, ['{"choices":[{"message":{"content":"ok"}}]}']);
+        await streamChat([{ role: "user", content: note }], cfg);
+        expect(mockAiFetch.mock.calls[0][2]).not.toContain("BB");
+        expect(omitEmbeddedImages("![](data:image/svg+xml,A\\\\) after")).toBe("![](image-omitted) after");
+        expect(omitEmbeddedImages("<img src=data:image/svg+xml,A\\>after")).toBe("<img src=image-omitted>after");
+    });
+
+    it("maps literal and entity-encoded images to the original source offsets", () => {
+        const before = "A&#65; &#41; ", between = "&#43;middle ", after = "&period; end";
+        const a = "![](data&#58;image&sol;png&semi;base64&comma;AA&plus;BB&#61;)";
+        const b = '<img src="d&#x61;ta&colon;image/png;base64,CC==">';
+        const note = before + a + between + b + after;
+        const context = prepareChatContext(note, "BB", note.indexOf("BB"));
+        expect(context.selection?.supplied).toEqual([]);
+        expect(context.document.supplied).toEqual([
+            [0, note.indexOf("data")], [note.indexOf(")"), note.indexOf("d&#x61;")],
+            [note.lastIndexOf('"'), note.length],
+        ]);
+        expect(omitEmbeddedImages(note)).toBe(before + "![](image-omitted)" + between +
+            '<img src="image-omitted">' + after);
+        expect(omitEmbeddedImages("data:image/svg+xml,AA&#41;BB")).toBe("image-omitted");
+    });
+
+    it("keeps encoded whitespace inside Base64 without treating it as a delimiter in SVG", () => {
+        const note = "![](data:image/png;base64,AA&#10;BB&#x20;CC&Tab;DD) after";
+        expect(omitEmbeddedImages(note)).toBe("![](image-omitted) after");
+        expect(prepareChatContext(note, "DD").selection?.supplied).toEqual([]);
+        expect(omitEmbeddedImages("![](data:image/svg+xml,A&#32;B) after")).toBe("![](image-omitted) after");
+    });
+
+    it("skips a long incomplete parameter list without losing the next image", () => {
+        const prefix = "data:image/png" + "\\;param".repeat(4096) + "\n";
+        expect(omitEmbeddedImages(prefix + "![](data:image/png;base64,ABCD)")).toBe(prefix + "![](image-omitted)");
     });
 
     it("recognizes quoted HTML even when an attribute and the payload wrap across lines", () => {
