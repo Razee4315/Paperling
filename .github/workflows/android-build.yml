@@ -1,11 +1,8 @@
 name: Android Test Build
 
 # Test APKs for the Android port, built entirely in CI and uploaded as run
-# ARTIFACTS: Actions tab -> Android Test Build -> download the APK (nothing
-# public, no tag, no release, no version bump — mirrors test-build.yml for
-# Windows). Signed with Android's auto-generated DEBUG key so the APK is
-# installable without anyone handling a signing secret; a debug-key build can
-# never become a release, by construction.
+# artifacts. No tag, release or version bump. Uses a DEBUG key to keep
+# production signing credentials out of the test job.
 on:
   workflow_dispatch:
   push:
@@ -21,9 +18,13 @@ on:
       - "src-tauri/**"
       - "index.html"
       - "package.json"
+      - "public/**"
+      - "vite.config.ts"
+      - "tsconfig*.json"
       - "bun.lock"
       - "scripts/patch-android-release-signing.mjs"
       - "scripts/patch-android-open-with.mjs"
+      - "scripts/android/**"
       - ".github/workflows/android-build.yml"
 
 # A cross-compile of the full Rust dependency tree takes a while; a stale run
@@ -44,6 +45,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -153,28 +156,22 @@ jobs:
         # insets applied as padding (the WebView reports env() insets as 0).
         run: node scripts/patch-android-open-with.mjs src-tauri/gen/android
 
-      - name: Build APK (release, aarch64)
-        # Release, not --debug: a debug build keeps the Rust library's debug
-        # symbols (~143 MB APK); release is single-digit MB.
+      - name: Validate the generated Activity, manifest, backup rules and repeat patch
+        # Check the real Tauri template and SDK tools before cross-compiling.
+        run: python3 -I scripts/android/verify.py project
+
+      - name: Build APK (release profile, aarch64, test signature)
         run: bun run tauri android build --target aarch64 --apk
 
-      - name: Collect APKs
-        # Scope the search to outputs/ — intermediates/ holds a partial bundle
-        # with the same name. Don't filter on "*arm64*": Gradle calls the
-        # output "universal" even for a single-ABI build.
-        run: |
-          mkdir -p dist-apk
-          find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" -exec cp {} dist-apk/ \; || true
-          if [ -z "$(ls -A dist-apk 2>/dev/null || true)" ]; then
-            echo "::error::Build succeeded but produced no APK under outputs/apk"
-            exit 1
-          fi
-          ls -la dist-apk
+      - name: Verify APK signature, merged manifest, bridge names and ARM64 library
+        # The APK may be named "universal". Verify the bytes in the artifact
+        # directory itself. Only a successful verification permits upload.
+        run: python3 -I scripts/android/verify.py apk
 
       - name: Upload APK as run artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: paperling-android-aarch64-test-apk
-          path: dist-apk/*.apk
+          path: ${{ runner.temp }}/paperling-android-apks/*.apk
           if-no-files-found: error
           retention-days: 14

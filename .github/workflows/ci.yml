@@ -1,17 +1,20 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
-    # Website, docs and packaging manifests can't break the app build, so a
-    # change that only touches them skips the three-OS build. The website's
-    # own lockfile still triggers it, so the OSV scan sees its dependencies.
+      - "fix/**"
+      - "feat/**"
+    # The bundled tutorial is part of the app. Website lock changes also
+    # need an OSV scan, even if no desktop code changed.
     paths:
       - "**"
       - "!docs/**"
       - "!**.md"
       - "!packaging/**"
+      - "src/**"
       - "docs/package.json"
       - "docs/bun.lock"
   pull_request:
@@ -22,11 +25,16 @@ on:
       - "!docs/**"
       - "!**.md"
       - "!packaging/**"
+      - "src/**"
       - "docs/package.json"
       - "docs/bun.lock"
 
-# Build-only workflow: nothing here publishes, so the jobs get a read-only
-# token even if the repo default is ever loosened.
+# Supersede the previous validation of a working branch on a new push.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+# Builds need only read access. OSV's SARIF integration is scoped below.
 permissions:
   contents: read
 
@@ -72,6 +80,7 @@ jobs:
           bun-version: "1.4.0"
 
       - name: Install frontend dependencies
+        id: frontend
         # --frozen-lockfile makes CI fail if bun.lock doesn't match package.json,
         # so a PR can't silently swap or add dependencies without an obvious
         # lockfile diff to review.
@@ -81,17 +90,51 @@ jobs:
         run: bun run build
 
       - name: Run frontend tests
+        # Collect the independent diagnostics even after a type error.
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         run: bun run test
 
       # clippy compiles the crate (so it subsumes `cargo check`) while also
       # failing the build on any lint warning, keeping the Rust side clean.
       - name: Lint Rust (clippy)
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Test Rust
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --locked
+
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.0"
+      - run: bun install --frozen-lockfile
+      - working-directory: scripts/browser
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Exercise desktop and mobile layouts with fixture files
+        id: smoke
+        timeout-minutes: 12
+        run: |
+          node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 1420 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          node scripts/browser/smoke.mjs app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() && (steps.smoke.outcome == 'success' || steps.smoke.outcome == 'failure') }}
+        with:
+          name: paperling-browser-checks
+          path: browser-results
+          retention-days: 14
+          if-no-files-found: warn
 
   # ─── Supply-chain: Rust dependencies ──────────────────────────
   # Fails the build on a known-vulnerable crate (RUSTSEC advisory), a banned
@@ -114,9 +157,8 @@ jobs:
         run: cargo deny --manifest-path src-tauri/Cargo.toml check advisories bans sources
 
   # ─── Supply-chain: known-vulnerability scan (npm + Cargo) ─────
-  # Scans every lockfile in the repo against the OSV database and fails on any
-  # package with a known vulnerability. Covers the frontend (bun.lock, both the
-  # app and docs/) and Rust (Cargo.lock) in one pass.
+  # Scans the frontend, website, test tools and Rust lockfiles. Advisory
+  # reporting is separate from the cargo-deny gate above.
   #
   # Tag verified against github.com/google/osv-scanner-action releases; Dependabot
   # (github-actions ecosystem) will keep it current.
@@ -127,6 +169,7 @@ jobs:
       security-events: write
       actions: read
     with:
+      upload-sarif: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
       # Report-only for now: the existing dependency tree already has known npm
       # advisories, so blocking would fail every PR on pre-existing debt. Results
       # still upload to the Security tab. Once the current vulns are cleaned up,

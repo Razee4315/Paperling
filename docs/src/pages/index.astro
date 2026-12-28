@@ -100,6 +100,10 @@ const schema = [
     transform: translateY(-8px);
     pointer-events: none;
   }
+  .motion .nav-inner > .button:focus-visible {
+    /* Keyboard focus on the hidden duplicate must not wait for a fade. */
+    transition: none;
+  }
 </style>
 <style>
   #faq {

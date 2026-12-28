@@ -68,6 +68,19 @@ updates:
           - minor
           - patch
 
+  # CI-only browser checks. Keep their tools out of the desktop and site bundles.
+  - package-ecosystem: bun
+    directory: /scripts/browser
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: ci(deps)
+    groups:
+      browser:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
   # ─── Rust (Tauri backend) ─────────────────────────────────────
   # Cargo does support security updates, so this ecosystem keeps getting
   # automatic fix PRs on top of the weekly version bumps.

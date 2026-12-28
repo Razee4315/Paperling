@@ -4,18 +4,18 @@ import shot from "../assets/screenshots/reader-paper.png";
 import { SITE } from "../lib/site";
 
 const changes = [
-  ["Long notes open fast.", "They fill in while you read."],
+  ["See the start sooner.", "Long notes can fill in while you read."],
   [
-    "Your work is safer.",
-    "If another program changed the file, Paperling asks before it saves. Updating asks about unsaved text too, and a note you delete can come back.",
+    "More control over changes.",
+    "Review conflicts with other apps and undo the last move to trash in Files. Save your work before installing an update.",
   ],
   [
-    "Every button has a name.",
-    "Reader, Split and Edit. Files, Outline and Backlinks. No more guessing what an icon means.",
+    "Clearer controls.",
+    "Choose Reader, Split or Edit on desktop. The status bar names Files, Outline and Backlinks.",
   ],
   [
     "Nine languages.",
-    "Traditional Chinese is new, and every menu and message is now translated.",
+    "Traditional Chinese joins the language choices in Settings → Appearance.",
   ],
 ];
 ---
@@ -63,8 +63,9 @@ const changes = [
         scrub: 0.4,
       },
     });
+    // Keep every release note available to screen readers, page search
+    // and deep links even before the list crosses the scroll trigger.
     gsap.from(".release dl > div", {
-      autoAlpha: 0,
       y: 26,
       duration: 0.9,
       stagger: 0.12,

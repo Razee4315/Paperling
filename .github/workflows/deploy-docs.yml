@@ -13,6 +13,8 @@ on:
       - ".github/workflows/deploy-docs.yml"
       - "package.json"
       - "src/config/keybindings.ts"
+      - "src/i18n/locale.ts"
+      - "src/index.css"
   workflow_dispatch:
 
 permissions:
@@ -50,6 +52,11 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - name: Check types and site tests
+        run: |
+          bun run check
+          bun run test
 
       - name: Build site
         run: bun run build

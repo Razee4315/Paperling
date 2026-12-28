@@ -1,12 +1,12 @@
 ---
 import Base from "../layouts/Base.astro";
 import Aside from "../components/Aside.astro";
-import { SITE } from "../lib/site";
+import { SITE, url } from "../lib/site";
 ---
 
 <Base
   title="Privacy Policy: What Paperling Stores and Sends"
-  description="Paperling's privacy policy: what stays on your device, what is sent and to whom, how to delete it, and how to contact the developer."
+  description="Learn where Paperling keeps notes, recovery copies, AI keys and chats, when the app connects to other services, and how to remove your data."
   path="privacy/"
   crumbs={[{ label: "Privacy policy", path: "privacy/" }]}
 >
@@ -18,12 +18,15 @@ import { SITE } from "../lib/site";
         <em>Your notes stay yours.</em>
       </h1>
       <p>
-        Paperling has no account, no ads, no tracking and no server of its own.
-        This page says what the app keeps on your device, what it sends and to
-        whom, and how you stay in control. It covers every version of the app
-        and this website.
+        Paperling has no account, ads, analytics or automatic crash reporting.
+        The developer runs no server for your notes or AI requests. Local editing
+        works offline. Online images, update checks and optional services can
+        use the network.
       </p>
-      <p>Last changed: 23 December 2026.</p>
+      <p>
+        Updated 27 December 2026. This page covers the current app source and
+        website. Earlier releases may handle data differently.
+      </p>
     </header>
     <div class="article-layout">
       <article class="prose">
@@ -34,128 +37,308 @@ import { SITE } from "../lib/site";
           with any question about this policy or your data.
         </p>
 
-        <h2>What stays on your device</h2>
-        <p>The developer never receives any of this.</p>
+        <p>
+          Go to <a href="#storage">local storage</a>,{" "}
+          <a href="#android">Android</a>, <a href="#ai">AI</a>,{" "}
+          <a href="#connections">other connections</a> or{" "}
+          <a href="#removal">removing data</a>.
+        </p>
+
+        <h2 id="storage">What stays on your device</h2>
+        <p>
+          Your files live where you save them. Autosave is on for new profiles.
+          Besides the files, Paperling uses the local storage and database of
+          its built-in browser. These copies have no separate app encryption.
+          Anyone with access to your device profile or backups may be able to
+          read them.
+        </p>
         <ul>
           <li>
-            <strong>Your notes</strong> stay in the files and folders you choose.
-            On Android, notes made in the app are in its private storage until
-            you save or share them elsewhere.
+            <strong>Preferences and recent files.</strong> These include custom
+            CSS, shortcuts, search options, recent file and folder paths, open
+            tabs and cursor positions. The font picker can ask for access to
+            installed font names and remembers the family you choose.
           </li>
           <li>
-            <strong>Settings</strong>, your own CSS and shortcuts, open tabs, and
-            the paths of recent files and folders.
+            <strong>Unsaved drafts.</strong> Recovery periodically copies unsaved
+            text, names, paths and editing state, even for untitled tabs. It
+            aims to keep up to 20 drafts with a shared text budget of
+            3 million UTF-16 code units, including any original text stored
+            with them.
+            A crash before the next copy, a large draft or a storage error can
+            leave older or missing text. Saving or discarding a draft normally
+            removes its copy. Recovery stays on even if you turn off file
+            history and session reopening.
           </li>
           <li>
-            <strong>Unsaved text</strong>, so it comes back after a crash. It is
-            removed once you save or discard it.
+            <strong>File history.</strong> On by default, this can store full
+            text, file paths and dates when you open, save or restore a file.
+            To prevent this, turn off <strong>Settings → Editor → Keep file
+            history</strong> before opening the file. Reusing the same path
+            can show versions of a previous file. Saves within five minutes
+            can share one version. Reopening a saved version or preparing
+            to restore a copy can refresh the recorded date even if the text
+            is unchanged. Paperling skips versions over 2 million UTF-16
+            code units. File history shows up to 40 versions per path from
+            the past 30 days, measured from the recorded date. Paperling aims to
+            keep at most 1,000 across all files. It checks for expired copies
+            on first use and again during history activity after 24 hours.
+            Older or excess copies can remain while the app is inactive, after
+            an interruption or if deletion fails. A cleanup failure pauses
+            new history copies until cleanup succeeds on a later attempt.
           </li>
           <li>
-            <strong>File history</strong>: earlier versions of files you opened or
-            saved, for up to 30 days.
-          </li>
-          <li>
-            <strong>AI chats and your AI key</strong>, only if you use the AI
-            assistant. On Windows, macOS and Linux the key is in the system's own
-            password store (Windows Credential Manager, macOS Keychain, or Secret
-            Service).
-          </li>
-          <li>
-            <strong>Notes you delete</strong> in the app's file list. They move to
-            a folder named <code>.trash</code> next to them and stay there until
-            you delete that folder.
+            <strong>Trash and temporary files.</strong> Moving an item to trash
+            puts it in a nearby <code>.trash</code> folder. It stays until you
+            restore or remove it. Saving and exporting can also create temporary
+            files, including a rendered page for PDF export. An interruption can
+            leave temporary files behind.
           </li>
         </ul>
 
-        <h2>What is sent, and to whom</h2>
-        <h3>AI assistant: only if you turn it on</h3>
+        <h2 id="android">Android storage and backups</h2>
         <p>
-          The assistant is off by default and exists on Windows, macOS and Linux.
-          After you turn it on and enter an AI service, your request goes straight
-          from your device to that service:
-        </p>
-        <ul>
-          <li>
-            from the AI panel: your question, the whole open note, the selected
-            text, and your recent chat (you set how much);
-          </li>
-          <li>
-            from the selection toolbar: only the selected text, and what to do with
-            it;
-          </li>
-          <li>from "Test connection" in the settings: a fixed test sentence;</li>
-          <li>with each request: the model name and your API key.</li>
-        </ul>
-        <p>
-          You choose the service, for example Google Gemini, OpenAI, or a model on
-          your own computer. Its privacy policy applies to what it receives. The
-          key is only sent over an encrypted connection or to your own computer.
-          The developer of Paperling sees neither your requests nor the answers.
-        </p>
-        <h3>Pictures from the web in your notes</h3>
-        <p>
-          If a note contains a picture with a web address, showing the note loads
-          it from that website, which then sees your IP address. Turn this off
-          under <strong>Settings → Editor → Load remote images</strong>. With it on,
-          an export loads these pictures too. Pictures in AI answers load only when
-          you ask. If you write your own CSS with web addresses in it, those load
-          as well.
-        </p>
-        <h3>Looking for updates</h3>
-        <p>
-          The desktop versions from this website ask GitHub for a newer version
-          shortly after they start. GitHub sees your IP address, as with any
-          download. Versions from an app store, and the Android app, do not do
-          this.
-        </p>
-        <h3>Links you open</h3>
-        <p>
-          Links, including "Report" under an AI answer, open in your browser. The
-          report form starts empty; nothing from your note or the answer is put
-          into it. What you send there is public on GitHub. For a private report,
-          write to the address above; it is used only to deal with your report.
+          <strong>Save to Notes</strong> puts the file in private app storage.{" "}
+          <strong>Save to Downloads</strong> creates a file outside that
+          storage on Android 10 or later. Opening a device file or saving a
+          note to Downloads also creates a working copy in private cache.
+          Android can clear this cache.
         </p>
         <p>
-          Paperling sends nothing else. There are no usage statistics and no crash
-          reports. Data is never sold or shared for advertising.
+          Paperling asks Android for lasting access when possible. It keeps a
+          private list of up to 200 working paths, provider addresses, dates
+          and write permissions. If this list is damaged, Paperling can keep
+          the original in private storage while it repairs usable entries.
+          That extra copy can remain until you clear app data or uninstall.
+          Closing a tab does not erase the cached file or revoke the grant.
+          A cloud provider can receive reads and writes and keep its own
+          versions. If a write cannot be verified, a recovery copy of the
+          previous version may remain in private Notes.
+          See <a href={url("markdown-viewer-android/")}>Android recovery steps</a>.
+        </p>
+        <p>
+          The app asks Android to exclude private Notes, browser storage, the
+          provider list, damaged copies of that list and any legacy key file
+          from cloud backup. On Android
+          12 and later, device transfer can include Notes and browser storage.
+          The transfer rules exclude the provider list, its damaged copies
+          and the legacy key file.
+          Keep your own backups of important notes.
         </p>
 
-        <h2>Your controls</h2>
+        <h2 id="ai">Optional desktop AI</h2>
+        <p>
+          AI is off by default on Windows, macOS and Linux. The Android
+          interface has no AI features. When you enable AI and send a request,
+          it goes to the endpoint you choose with the model name, instructions
+          and any configured API key.
+        </p>
         <ul>
           <li>
-            <strong>Stop using AI:</strong> Settings → AI → Enable AI. There you
-            can also empty the API key field, which deletes the key, and delete
-            all chats.
+            <strong>Ask and Agent.</strong> The panel sends your message and
+            the open note, including unsaved text, even when you select a
+            passage. The selection can be sent again separately. Paperling
+            replaces recognized base64 image URLs in the request, including
+            the prompt and previous messages. The note and selection are
+            each limited to 100,000 characters after this step. Other image
+            formats, sensitive text, links and hidden Markdown comments can
+            still be sent.
           </li>
           <li>
-            <strong>File history:</strong> Settings → Editor lets you turn it off
-            and clear it.
+            <strong>Previous messages.</strong> The panel can include the most
+            recent complete question and answer pairs in this conversation.
+            In Settings → AI, Chat history depth defaults to 8 and goes up to
+            50. Zero omits prior turns. It leaves note context and local chat
+            storage enabled. Interrupted replies are excluded from later turns.
           </li>
           <li>
-            <strong>Delete everything:</strong> uninstall the app. The Microsoft
-            Store version and the Android app remove their data with them. The
-            Windows installer from this website asks whether to delete it. If you
-            used that version before the Microsoft Store one, its own copy stays
-            until you uninstall it too.
-            Uninstalling does not empty the system's password store, so clear the
-            API key first. Your note files are never deleted.
+            <strong>Selection assist.</strong> This sends the selected text
+            with the requested action and any chosen translation language.
+            The panel's length limits do not apply to this selection.
+            If Paperling recognizes an embedded base64 image URL in the
+            selection, it asks you to select text without the image first.
+            A partial selection can omit the URL prefix that identifies it.
+          </li>
+          <li>
+            <strong>Test connection.</strong> This sends a fixed prompt asking
+            for a short reply, without a note or chat history.
           </li>
         </ul>
         <p>
-          The developer holds no data about you, so there is nothing to request,
-          correct or erase on our side.
+          Check the destination before sending. Use HTTPS for remote services.
+          The app allows a key over plain HTTP only for loopback addresses
+          such as <code>localhost</code>. Keyless HTTP can send text unencrypted over
+          a network. The native AI client does not follow redirects.
+          Even a local server may log or forward requests. The service's own
+          policies apply. Stopping a reply cannot recall a request already sent.
         </p>
+        <p>
+          An error can show up to 200 characters of the provider's explanation.
+          Paperling tries to mask the configured key and common credential
+          formats. A provider can still echo private details. Review the text
+          before copying it into a report.
+        </p>
+
+        <h3>Where the key goes</h3>
+        <p>
+          The endpoint URL and model are ordinary local settings. Keep secrets
+          out of both. Use the API key field. URLs can include one public
+          version parameter such as <code>?api-version=2025-01-01-preview</code>.
+          Other query parameters, embedded credentials and fragments are
+          rejected. Paperling stores one key in Windows Credential Manager,
+          macOS Keychain or Linux Secret Service when available and reads
+          it into memory for requests. It stores the full normalized address
+          with the key and checks a matching version marker in local settings.
+          Changing the host, port, protocol, path or API version disconnects
+          the key. Returning to the saved address can reuse it until replaced
+          or removed.
+        </p>
+        <p>
+          During upgrade, Paperling can move an older key to the system
+          store. A temporary marker in local settings includes the prior
+          endpoint, version information and the type of storage used for the
+          old key. It lets Paperling retry an interrupted migration without
+          adding the key to the marker. The migrated key stays inactive
+          until you check the full address in
+          <strong>Settings → AI</strong> and choose
+          <strong>Use previous key here</strong>. If Paperling cannot match
+          the key to the previous settings, you need to enter it again.
+          Older profiles may retain a plaintext key until migration or
+          removal succeeds. If the system store is unavailable, a newly
+          entered key may work only for this session.
+        </p>
+
+        <h3>What the chat panel remembers</h3>
+        <p>
+          Local transcripts include prompts, replies, marked partial answers,
+          titles based on the first prompt and timestamps. They can contain
+          note text. New chats also store the full normalized endpoint URL
+          and the file path, or a temporary tab identifier for an untitled
+          note. Paperling uses these details locally to match conversations
+          to the open note and service. A chat with a different or unknown
+          address or document identifier opens for reading only. This
+          includes older chats that recorded only the provider's origin and
+          an untitled note's chat after a restart. Switching models or
+          accounts at the same endpoint, or replacing a file at the same
+          path, can reuse context. Start a new chat when switching projects
+          or accounts.
+        </p>
+        <p>
+          New history holds up to 20 recent chats. The shared budget of 200,000
+          UTF-16 code units counts message text, titles and each stored
+          context string, including the endpoint, file path or temporary
+          tab identifiers, and separators. One emoji can use two or more
+          units. Conversation IDs, timestamps, message roles, flags and
+          other storage overhead take up additional space. Older chats can
+          be dropped to make room. Older versions of Paperling could store
+          a single chat larger than this budget. Those chats remain available
+          outside these limits for reading and copying until you delete them.
+          An oversized new chat or storage failure
+          can leave recent messages unsaved. Copy those messages before
+          closing the panel or changing documents. Chats have no timed expiry.
+          Unsent drafts stay in memory for up to 20 conversations.
+        </p>
+
+        <h2 id="connections">Other network connections</h2>
+        <ul>
+          <li>
+            <strong>Images.</strong> Markdown and sandboxed HTML can load
+            HTTPS images automatically, including badges. The image host sees
+            the requested URL and your IP address. Before opening untrusted
+            documents, turn off <strong>Settings → Editor → Load remote
+            images</strong>. This setting is on by default. You can still
+            load individual Markdown images. The AI panel asks before loading
+            remote images in replies. Custom CSS can request images
+            independently, so use only styles you trust.
+          </li>
+          <li>
+            <strong>Exports and links.</strong> Allowed images can load during
+            export. Exported HTML and copied rich text can retain remote URLs
+            that load when someone else opens them. In Paperling, the HTML
+            reader uses a sandbox with scripts and external navigation
+            disabled. Pages opened elsewhere follow that viewer's rules.
+            Web and email links in Markdown and AI replies can open
+            your browser or mail app. Check the destination first.
+          </li>
+          <li>
+            <strong>Updates.</strong> Desktop copies outside app stores check
+            GitHub for updates shortly after launch. GitHub receives normal
+            request information such as your IP address. The Microsoft Store
+            copy and Android app skip this check.
+          </li>
+          <li>
+            <strong>Reports.</strong> The Report button under an AI answer opens a GitHub
+            issue form without attaching your note or the reply. Submitted
+            issues are public. Remove private content from reports and
+            screenshots. For a vulnerability, use{" "}
+            <a href={SITE.repo + "/security"}>private reporting</a>.
+          </li>
+        </ul>
+        <p>
+          Paperling does not sell data or share it for advertising. Your
+          clipboard, keyboard, backup and sync services follow their own
+          settings. The developer receives information you choose to include
+          in a support message or report.
+        </p>
+
+        <h2 id="removal">Removing data and uninstalling</h2>
+        <ol>
+          <li>
+            <strong>Save your work first.</strong> On Android, clearing app data
+            or uninstalling can erase private Notes, recovered files, cached
+            copies, history and drafts. Use Save to Downloads when available
+            (Android 10 or later). Otherwise, copy each note's source text
+            from Edit into a trusted app and save it there. Back up linked
+            images separately. Open each backup outside Paperling to check it
+            before removing anything.
+          </li>
+          <li>
+            <strong>Clear local versions.</strong> In Settings → Editor, turn
+            off Keep file history to stop recording, then use Clear file
+            history to remove existing versions. Wait for “Cleared”. If the
+            deletion fails, earlier copies may remain on this device. Retry
+            when storage is available. Save changes or explicitly discard
+            them when closing each tab. Manage original files, exports,
+            trash and external backups where you stored them.
+          </li>
+          <li>
+            <strong>Remove recent file entries.</strong> On the welcome screen,
+            choose Remove from recents for one file or confirm Clear recent
+            files to remove all entries, including pins. This leaves your files,
+            history, drafts and session data intact. Desktop keeps up to eight
+            recent folder paths separately. There is no clear button for that list.
+          </li>
+          <li>
+            <strong>Clear AI data.</strong> Disabling AI leaves local data in
+            place. Delete a conversation in chat history or choose Settings →
+            AI → Delete all AI chats. Use the separate saved key removal
+            control and confirm deletion. If removal fails, retry with the
+            system store unlocked. Clear the endpoint and model fields to
+            forget those settings. To invalidate a key, revoke it with its
+            provider. Local deletion does not erase a provider's records.
+          </li>
+          <li>
+            <strong>Check each installation.</strong> Uninstalling a desktop
+            app can leave profile data and system credentials. On first use,
+            the Microsoft Store copy can import local settings, recovery data,
+            chats, history and a copy of the saved key from a previous Windows
+            installation. The original profile remains separate. Clear both
+            profiles before uninstalling. Review any option to remove app data
+            in the uninstaller.
+          </li>
+        </ol>
 
         <h2>Children</h2>
         <p>
-          Paperling is a general tool, not aimed at children, and collects nothing
-          from anyone. AI services have their own age limits.
+          Paperling is a general writing tool. It is not directed at children.
+          AI providers may set their own age limits.
         </p>
 
         <h2>This website</h2>
         <p>
-          This site has no analytics, no ads and no cookies of its own. It is
-          hosted on GitHub Pages; see{" "}
+          The site has no analytics, ads or cookies of its own. The interactive
+          demo processes text in your browser. GitHub Pages hosts the site and
+          receives requests for its pages and assets. See{" "}
           <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">
             GitHub's privacy statement
           </a>

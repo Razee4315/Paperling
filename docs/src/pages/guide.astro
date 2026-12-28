@@ -18,41 +18,44 @@ import { url } from "../lib/site";
       <Mascot pose="fold" class="heading-art" eager />
       <h1>Your first note in Paperling</h1>
       <p>
-        Write a flight plan, see it in Split view and save it as a Markdown
-        file.
+        Write a flight plan, see the formatted page and save a Markdown file.
+        These steps describe the current app. Older releases can differ.
       </p>
     </header>
     <div class="article-layout">
       <article class="prose">
-        <h2>1. Open a note</h2>
+        <h2>1. Start with a new note</h2>
         <p>
-          <a href={url("download/")}>Download Paperling</a> for your device and
-          launch the app. Open an existing .md file, or create a new document.
-          On desktop, Ctrl+O opens a file and Ctrl+N creates a note. Use Cmd
-          instead of Ctrl on macOS. You can also{" "}
-          <a href={url("open-md-files/")}>
-            have .md files open in Paperling with a double-click
-          </a>
-          .
+          <a href={url("download/")}>Download Paperling</a> for your device.
+          Choose <strong>New file</strong> on desktop or <strong>New</strong>{" "}
+          on Android. The desktop shortcut is Ctrl+N, or Cmd+N on macOS.
+        </p>
+        <p>
+          Using an existing note? <strong>Autosave is on for new users.</strong>{" "}
+          Choose Save As before editing to keep the original unchanged.
+          For unfamiliar files, turn off Settings → Editor → Load remote images
+          before you <a href={url("open-md-files/")}>open the file</a>.
         </p>
         <h2>2. Make a little structure</h2>
         <p>
-          Markdown is plain text with a few conventions. A # starts a heading,
-          pairs of asterisks make text bold, and a dash starts a list. Paste
-          this example into Edit view.
+          Put a space after <code>#</code> for a heading or after a dash for
+          a list. Wrap words in pairs of asterisks for bold text.
+          Paste this example into your new note in Edit.
         </p>
         <div class="example">
-          <button id="copy" aria-live="polite">
+          <button id="copy" type="button" hidden>
             Copy Markdown
           </button>
-          <pre tabindex="0"><code>{sample}</code></pre>
+          <span id="copy-status" role="status"></span>
+          <pre tabindex="0" role="region" aria-label="Sample Markdown"><code>{sample}</code></pre>
         </div>
         <h2>3. Find your favorite view</h2>
         <p>
-          Use Reader view to read the rendered document. Edit view gives you the
-          source. Split view keeps both alongside each other. On desktop, Ctrl+E
-          toggles Reader/Edit and Ctrl+backslash toggles Split. Use Cmd on
-          macOS.
+          On desktop, Ctrl+E switches between Reader and Edit. Ctrl+backslash
+          opens Split to show the source and preview side by side. Use Cmd
+          on macOS. On Android, tap <strong>Read</strong> to see the result
+          or <strong>Edit</strong> to change the source. Try ticking the
+          second task in Reader, then check the Markdown in Edit.
         </p>
         <Image
           class="split"
@@ -63,9 +66,22 @@ import { url } from "../lib/site";
         />
         <h2>4. Give it a home</h2>
         <p>
-          Save your document with a .md extension in a folder you control.
-          Ctrl+S saves. Ctrl+Shift+S opens Save As (Cmd on macOS). Keep backups
-          of important work. Optional auto-save can be configured in settings.
+          On desktop, press Ctrl+S (Cmd+S on macOS). Choose a folder and
+          name your file <code>flight-plan.md</code>. Use Ctrl+Shift+S
+          (Cmd+Shift+S on macOS) to save a copy under a different name.
+        </p>
+        <p>
+          On Android, choose Menu → Save. Save to Notes keeps the file inside the app.
+          For a copy you can open elsewhere, choose Save to Downloads on
+          Android 10 or later. Check the{" "}
+          <a href={url("markdown-viewer-android/")}>Android backup steps</a>{" "}
+          before uninstalling or changing phones.
+        </p>
+        <p>
+          Once your note has a destination, autosave can write changes when
+          you pause typing. To save manually, turn off Autosave in Settings →
+          Editor first. Keep separate backups because{" "}
+          <a href={url("privacy/#storage")}>recovery and history have limits</a>.
         </p>
         <h2>5. Add only what you need</h2>
         <p>
@@ -73,10 +89,11 @@ import { url } from "../lib/site";
           <a href={url("features/math-and-diagrams/")}>
             math and diagram syntax
           </a>{" "}
-          for technical notes,{" "}
-          <a href={url("features/focused-writing/")}>typewriter mode</a> for a longer
-          draft, or <a href={url("features/ai-assistant/")}>optional AI</a> when
-          you want another perspective.
+          for technical notes or{" "}
+          <a href={url("features/focused-writing/")}>typewriter mode</a> for a
+          longer draft. On desktop,{" "}
+          <a href={url("features/ai-assistant/")}>optional AI</a> is off by default.
+          Check what the panel sends before using it with a private note.
         </p>
         <h2>Taking your document elsewhere</h2>
         <p>
@@ -112,7 +129,7 @@ import { url } from "../lib/site";
     border-radius: 12px;
     margin: 18px 0 30px;
   }
-  .example button {
+  .example button:not([hidden]) {
     display: block;
     margin-left: auto;
     color: white;
@@ -120,9 +137,18 @@ import { url } from "../lib/site";
     padding: 14px 18px;
     text-decoration: underline;
     outline-offset: -5px;
+    outline-color: var(--blue);
+  }
+  #copy-status:not(:empty) {
+    display: block;
+    color: white;
+    padding: 0 24px 12px;
+    font-size: 14px;
   }
   .example pre {
     margin: 0;
+  }
+  .example button:not([hidden]) ~ pre {
     padding-top: 0;
   }
   .split {
@@ -131,18 +157,24 @@ import { url } from "../lib/site";
   }
 </style>
 <script>
-  const copy = document.querySelector("#copy")!;
+  const copy = document.querySelector<HTMLButtonElement>("#copy")!;
+  const result = document.querySelector<HTMLElement>("#copy-status")!;
+  copy.hidden = false;
   copy.addEventListener("click", async () => {
     const code = document.querySelector("pre code")!;
+    result.textContent = "";
     try {
       await navigator.clipboard.writeText(code.textContent!);
-      copy.textContent = "Copied";
+      result.textContent = "Markdown copied.";
     } catch {
       const range = document.createRange();
       range.selectNodeContents(code);
-      window.getSelection()?.removeAllRanges();
-      window.getSelection()?.addRange(range);
-      copy.textContent = "Text selected. Copy it from your browser.";
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      result.textContent = selection && !selection.isCollapsed
+        ? "Text selected. Copy it from your browser."
+        : "Select the example below and copy it from your browser.";
     }
   });
 </script>

@@ -133,7 +133,7 @@ const captions: {
   {
     before: "Same file. Now it’s a page.",
     after: "",
-    more: "Paperling changes what you see, never what you wrote. The file stays plain text that any other app can open.",
+    more: "Reader shows the formatting. Open Edit to see the Markdown behind it. You can still open the file in a text editor.",
   },
 ];
 // Built as strings because white space is the whole point of the raw version, and
@@ -158,22 +158,25 @@ const rawHtml = raw
 
 <section class="transform" id="features" data-field="#e9ecee">
   <div class="stage">
+    <a class="text-link skip-demo" href="#editor">Skip to the demo</a>
     <div class="captions">
       {captions.map(({ before, mark, spoken, after, tone, more }, i) => {
         const Tag = i ? "h3" : "h2";
         return (
           <div class="caption" data-caption={i}>
-            <Tag>
-              {before}
-              {mark && (
-                <>
-                  <Mark name={mark} tone={tone} />
-                  <span class="sr">{spoken}</span>
-                </>
-              )}
-              {after}
-            </Tag>
-            {more && <p>{more}</p>}
+            <div class="caption-copy">
+              <Tag>
+                {before}
+                {mark && (
+                  <>
+                    <Mark name={mark} tone={tone} />
+                    <span class="sr">{spoken}</span>
+                  </>
+                )}
+                {after}
+              </Tag>
+              {more && <p>{more}</p>}
+            </div>
             {i === captions.length - 1 && (
               <a class="text-link" href={url("features/")}>
                 See everything it can show
@@ -207,7 +210,8 @@ const rawHtml = raw
       <div class="paper">
         <pre
           class="raw"
-          role="img"
+          role="region"
+          tabindex="0"
           aria-label="The same note as raw Markdown, with every mark showing"
           set:html={rawHtml}
         />
@@ -307,7 +311,7 @@ const rawHtml = raw
   </div>
 </section>
 <script>
-  import { calm, gsap, ScrollTrigger, setField } from "../scripts/motion";
+  import { gsap, preference, ScrollTrigger, setField } from "../scripts/motion";
 
   const section = document.querySelector<HTMLElement>("#features")!;
   const $ = gsap.utils.selector(section);
@@ -378,7 +382,8 @@ const rawHtml = raw
         fontWeight: 400,
       });
     }
-    const captions = $(".caption");
+    // Animate the copy, keeping the feature link visible and tabbable at every step.
+    const captions = $(".caption-copy");
     const tint = { t: 0 };
     const blend = gsap.utils.interpolate(COLD, WARM);
 
@@ -532,25 +537,68 @@ const rawHtml = raw
       .to({}, { duration: 0.35 }, 6.2);
   }
 
-  if (!calm) {
-    let undo: gsap.Context | undefined;
-    let width = 0;
-    const set = () => {
-      if (innerWidth === width) return;
-      width = innerWidth;
-      undo?.revert();
-      undo = gsap.context(build, section);
-      ScrollTrigger.refresh();
-    };
-    document.fonts.ready.then(() => {
-      set();
-      let timer = 0;
-      addEventListener("resize", () => {
-        clearTimeout(timer);
-        timer = window.setTimeout(set, 180);
-      });
-    });
+  // Activate the long sticky layout only when the animation can actually run.
+  // A short window, zoomed page or incomplete module gets a readable comparison.
+  const fits = matchMedia("(min-width: 960px) and (min-height: 680px)");
+  let undo: gsap.Context | undefined;
+  let previous = "";
+  function reset() {
+    undo?.revert();
+    undo = undefined;
+    section.removeAttribute("data-animated");
+    section.style.removeProperty("background-color");
+    section.dataset.field = COLD;
+    if (section.hasAttribute("data-here")) setField(COLD);
   }
+  function setScene() {
+    const animate =
+      fits.matches &&
+      !preference.matches &&
+      document.documentElement.classList.contains("motion");
+    const key = animate ? innerWidth + ":" + innerHeight : "static";
+    if (previous === key) return;
+    previous = key;
+    const before = section.getBoundingClientRect();
+    const top = document.querySelector<HTMLElement>(".site-header")!.offsetHeight;
+    reset();
+    if (animate) {
+      try {
+        section.setAttribute("data-animated", "");
+        undo = gsap.context(() => {}, section);
+        undo.add(build);
+        ScrollTrigger.refresh();
+      } catch {
+        reset();
+      }
+    }
+    section.querySelector<HTMLElement>(".raw")!.tabIndex =
+      section.hasAttribute("data-animated") ? -1 : 0;
+    // Keep the current demo in place when the sticky section above it
+    // collapses. Inside the comparison, preserve approximate progress.
+    if (before.top < top) {
+      const after = section.getBoundingClientRect();
+      const view = innerHeight - top;
+      const progress = (top - before.top) / Math.max(1, before.height - view);
+      const delta = before.bottom <= innerHeight
+        ? after.bottom - before.bottom
+        : after.top - top + progress * Math.max(0, after.height - view);
+      if (Math.abs(delta) > 0.5) scrollBy({ top: delta, behavior: "instant" });
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && section.contains(focused))
+        focused.scrollIntoView({ block: "nearest", behavior: "instant" });
+    }
+  }
+  document.fonts.ready.then(() => {
+    setScene();
+    fits.addEventListener("change", setScene);
+    // Let startPage restore the motion class before re-evaluating the scene.
+    preference.addEventListener("change", () => requestAnimationFrame(setScene));
+    let timer = 0;
+    addEventListener("resize", () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(setScene, 180);
+    });
+  }).catch(reset);
 </script>
 <style>
   @property --wipe {
@@ -603,6 +651,7 @@ const rawHtml = raw
     margin-top: 20px;
   }
   .window {
+    min-width: 0;
     border: 2px solid var(--ink);
     border-radius: 14px;
     background: #fff;
@@ -786,25 +835,46 @@ const rawHtml = raw
   .node:nth-of-type(2) {
     --box: #ffd999;
   }
+  .skip-demo,
+  .transform[data-animated] .caption .text-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .skip-demo {
+    margin-bottom: 16px;
+  }
+  .transform[data-animated] .skip-demo,
+  .transform[data-animated] .caption .text-link {
+    position: absolute;
+    left: 0;
+    margin: 0;
+  }
+  .transform[data-animated] .skip-demo {
+    top: 1rem;
+  }
+  .transform[data-animated] .caption .text-link {
+    bottom: 1rem;
+  }
   /* Without motion: the first and last captions, and the two versions in order. */
-  :global(html:not(.motion)) .caption:not(:first-child):not(:last-child) {
+  .transform:not([data-animated]) .caption:not(:first-child):not(:last-child) {
     display: none;
   }
-  :global(html:not(.motion)) .captions {
+  .transform:not([data-animated]) .captions {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
     gap: 32px;
     margin-bottom: 40px;
   }
-  :global(html:not(.motion)) .bar.app {
+  .transform:not([data-animated]) .bar.app {
     display: none;
   }
 
-  :global(.motion) .transform {
+  .transform[data-animated] {
     height: 500vh;
     height: 500svh;
   }
-  :global(.motion) .transform .stage {
+  .transform[data-animated] .stage {
     position: sticky;
     top: calc(var(--nav-h) + 1px);
     height: calc(100vh - var(--nav-h) - 1px);
@@ -815,72 +885,61 @@ const rawHtml = raw
     align-items: center;
     padding-block: 0;
   }
-  :global(.motion) .captions {
+  .transform[data-animated] .captions {
     display: grid;
     align-items: center;
   }
-  :global(.motion) .caption {
+  .transform[data-animated] .caption {
     grid-area: 1/1;
   }
-  :global(.motion) .caption:not(:first-child) {
+  .transform[data-animated] .caption:not(:first-child) .caption-copy {
     visibility: hidden;
   }
-  :global(.motion) .window {
+  .transform[data-animated] .window {
     font-size: clamp(11px, min(1.95svh, 1.22vw), 20px);
   }
-  :global(.motion) .paper {
+  .transform[data-animated] .paper {
     height: 34em;
     box-sizing: border-box;
   }
-  :global(.motion) .raw,
-  :global(.motion) .page {
+  .transform[data-animated] .raw,
+  .transform[data-animated] .page {
     position: absolute;
     inset: 1.7em 2.2em auto;
     margin: 0;
     padding: 0;
     border: 0;
   }
-  :global(.motion) .raw {
+  .transform[data-animated] .raw {
     overflow: visible;
     z-index: 2;
     pointer-events: none;
   }
-  :global(.motion) .raw :global(.word) {
+  .transform[data-animated] .raw :global(.word) {
     visibility: hidden;
   }
-  :global(.motion) .raw :global(.row) {
+  .transform[data-animated] .raw :global(.row) {
     display: block;
     min-height: 1.55em;
   }
-  :global(.motion) .raw :global(.sym) {
+  .transform[data-animated] .raw :global(.sym) {
     --pop: 0;
     display: inline-block;
     font-weight: calc(400 + 550 * var(--pop));
     -webkit-text-stroke: calc(0.17em * var(--pop)) var(--ink);
     paint-order: stroke fill;
   }
-  :global(.motion) .page :global(.word) {
+  .transform[data-animated] .page :global(.word) {
     display: inline-block;
     white-space: nowrap;
     transform-origin: 0 0;
   }
-  :global(html:not(.motion)) .raw :global(.row) {
+  .transform:not([data-animated]) .raw :global(.row) {
     display: inline;
   }
   @media (max-width: 860px) {
-    :global(.motion) .transform .stage {
-      grid-template-columns: 100%;
-      grid-template-rows: auto 1fr;
-      gap: 18px;
-      padding-top: 18px;
-      align-items: start;
-    }
-    :global(.motion) .captions {
-      min-height: 21svh;
-      align-items: end;
-    }
     .caption :is(h2, h3) {
-      font-size: min(9.4vw, 5.2svh);
+      font-size: clamp(28px, 9.4vw, 44px);
     }
     .caption p {
       margin-top: 8px;
@@ -889,15 +948,17 @@ const rawHtml = raw
     .caption .text-link {
       margin-top: 8px;
     }
-    :global(.motion) .window {
-      font-size: min(3.3vw, 1.72svh);
+    .window {
+      font-size: clamp(14px, 3.5vw, 16px);
     }
     .paper {
-      padding: 1.4em 1.4em;
+      padding: 1em;
     }
-    :global(.motion) .raw,
-    :global(.motion) .page {
-      inset: 1.4em 1.4em auto;
+    .page h3 {
+      font-size: clamp(1.8em, 8vw, 2.7em);
+    }
+    .node {
+      padding: 0.35em 0.5em;
     }
   }
 </style>

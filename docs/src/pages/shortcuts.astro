@@ -37,11 +37,19 @@ function label(id: BindingId, mac: boolean) {
   // WEB-22: some commands ship unbound (null) by default. Every command
   // listed here must have a default key, so fail the build instead of
   // printing an empty row if one ever loses it.
-  const b: Binding | null = BINDINGS[id];
+  // Replace is resolved against navigator.platform when the app starts.
+  // Astro renders both columns on the same build host. Mirror that one
+  // platform-specific default explicitly so macOS never advertises Cmd+H.
+  const b: Binding | null =
+    id === "replace"
+      ? mac
+        ? { key: "f", mod: true, alt: true }
+        : { key: "h", mod: true }
+      : BINDINGS[id];
   if (!b) throw new Error(`Shortcut "${id}" has no default binding`);
   return [
     b.mod ? (mac ? "Cmd" : "Ctrl") : b.ctrl ? "Ctrl" : "",
-    b.alt ? "Alt" : "",
+    b.alt ? (mac ? "Option" : "Alt") : "",
     b.shift ? "Shift" : "",
     b.key.length === 1 ? b.key.toUpperCase() : (KEY_NAMES[b.key] ?? b.key),
   ]
@@ -64,8 +72,8 @@ function label(id: BindingId, mac: boolean) {
         <em>More writing.</em>
       </h1>
       <p>
-        The everyday desktop shortcuts, straight from Paperling's keybinding
-        configuration. Some commands depend on the active view or editor focus.
+        Desktop defaults for Windows, Linux and macOS. Some commands depend
+        on the active view or editor focus.
       </p>
     </header>
     <div class="article-layout">
@@ -101,14 +109,16 @@ function label(id: BindingId, mac: boolean) {
         </div>
         <h2>A couple of useful habits</h2>
         <p>
-          Open the command palette to discover actions by name. Type / at the
-          beginning of a line in the editor for slash commands. Tab moves
-          between table cells when your caret is inside a Markdown table.
+          Press <kbd>?</kbd> outside the editor or a text field to search
+          keyboard shortcuts. Open the command palette to find actions by
+          name. Type <kbd>/</kbd> at the start of a line in Edit for slash
+          commands. Tab moves between cells in a Markdown table.
         </p>
         <p>
           Every shortcut in this table can be changed in Settings → Shortcuts.
-          In the editor on Windows and Linux, Ctrl + Right Shift switches a note
-          to right-to-left and Ctrl + Left Shift switches back to automatic.
+          In Edit on Windows and Linux, Ctrl + Right Shift switches to
+          right-to-left and Ctrl + Left Shift returns to automatic direction.
+          You can turn off that combination if it conflicts with your keyboard.
         </p>
         <p>
           Tab cycling uses Control on every desktop platform because Cmd+Tab

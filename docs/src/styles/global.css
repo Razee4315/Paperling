@@ -184,7 +184,7 @@ main:focus {
   transition-duration: 0.06s;
 }
 .button.small {
-  min-height: 41px;
+  min-height: 44px;
   padding: 8px 16px;
   font-size: 15px;
   border-radius: 9px;
@@ -279,6 +279,7 @@ main:focus {
 }
 .desktop-nav a:hover,
 .desktop-nav [aria-current],
+.mobile-menu [aria-current],
 footer nav a:hover,
 .footer-base a:hover {
   text-decoration: underline;
@@ -470,6 +471,11 @@ footer :focus-visible,
 .page-heading {
   padding-block: 42px 50px;
 }
+.page-heading,
+.directory,
+.faq-list {
+  overflow-wrap: anywhere;
+}
 .page-heading h1 {
   max-width: 21ch;
   text-wrap: balance;
@@ -520,6 +526,10 @@ footer :focus-visible,
 .prose li {
   margin: 12px 0;
 }
+.prose pre:focus-visible {
+  outline-color: var(--blue);
+  outline-offset: -4px;
+}
 .prose pre {
   background: var(--ink);
   color: white;
@@ -556,7 +566,14 @@ footer :focus-visible,
   margin-top: 22px;
 }
 .comparison-sources summary {
+  display: list-item;
+  list-style: revert;
   font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+}
+.comparison-sources summary::-webkit-details-marker {
+  display: inline;
 }
 .origin-quote {
   border-left: 4px solid var(--orange);
@@ -625,7 +642,6 @@ th {
   }
   .nav-inner > .button {
     margin-left: auto;
-    min-height: 36px;
     font-size: 14px;
     padding: 7px 11px;
   }
@@ -639,8 +655,8 @@ th {
   .mobile-menu summary {
     display: grid;
     place-items: center;
-    width: 34px;
-    height: 42px;
+    width: 44px;
+    height: 44px;
     list-style: none;
   }
   .menu-lines {
@@ -655,7 +671,11 @@ th {
     top: 100%;
     left: 0;
     right: 0;
-    padding: 10px 5% 18px;
+    max-height: calc(100vh - var(--nav-h) - 1px);
+    max-height: calc(100dvh - var(--nav-h) - 1px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 10px 5% max(18px, env(safe-area-inset-bottom));
     background: var(--field);
     border-bottom: 2px solid;
     box-shadow: 0 8px 10px #1017220c;
@@ -663,6 +683,9 @@ th {
   .mobile-menu a {
     display: block;
     padding: 12px;
+  }
+  .mobile-menu a:focus-visible {
+    outline-offset: -4px;
   }
   .article-layout,
   .faq-section {
@@ -712,6 +735,41 @@ th {
     font-size: 16px;
   }
 }
+@media (max-height: 480px) {
+  .aside-card {
+    position: static;
+  }
+}
+@media (forced-colors: active) {
+  .task input {
+    appearance: auto;
+  }
+  .task input:checked::after {
+    content: none;
+  }
+  .themes button::before {
+    forced-color-adjust: none;
+  }
+  [aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  :focus-visible {
+    outline-color: CanvasText !important;
+    outline-style: dashed;
+  }
+}
+@media (max-width: 360px) {
+  .nav-inner {
+    gap: 6px;
+  }
+  .nav-inner > .button {
+    padding-inline: 8px;
+  }
+  .brand {
+    font-size: 19px;
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
   @view-transition {
     navigation: auto;
@@ -724,6 +782,22 @@ th {
     transition: none !important;
     animation: none !important;
     scroll-behavior: auto !important;
+  }
+  /* These scenes can also be mid-flight when the OS preference changes.
+     Inline animation styles must never leave links or release text invisible. */
+  .hero .say,
+  .hero .buddy,
+  .end .buddy,
+  .release .shot img,
+  .release dl > div {
+    opacity: 1 !important;
+    visibility: visible !important;
+    transform: none !important;
+  }
+  .hero .floor {
+    /* Its resize observer uses the old width to reposition each piece. */
+    visibility: hidden;
+    pointer-events: none;
   }
 }
 @media print {

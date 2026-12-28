@@ -3,7 +3,15 @@ on:
   workflow_dispatch:
   pull_request:
     branches: [main]
-    paths: ['docs/**', '.github/workflows/test-website.yml', '.github/workflows/deploy-docs.yml']
+    paths:
+      - "docs/**"
+      - "package.json"
+      - "src/config/keybindings.ts"
+      - "src/i18n/locale.ts"
+      - "src/index.css"
+      - "scripts/browser/**"
+      - ".github/workflows/test-website.yml"
+      - ".github/workflows/deploy-docs.yml"
 permissions:
   contents: read
 jobs:
@@ -27,6 +35,23 @@ jobs:
       - run: bun run test
       - run: bun run build
       - run: bun run verify
+      - working-directory: scripts/browser
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Check the website on desktop and phone
+        id: smoke
+        timeout-minutes: 8
+        run: |
+          bun run preview --host 127.0.0.1 --port 4321 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          node ../scripts/browser/smoke.mjs site
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() && (steps.smoke.outcome == 'success' || steps.smoke.outcome == 'failure') }}
+        with:
+          name: paperling-website-browser
+          path: docs/browser-results
+          retention-days: 14
+          if-no-files-found: warn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: paperling-website-preview

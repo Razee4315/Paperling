@@ -23,16 +23,16 @@ export const features = [
     name: "Live preview",
     pageTitle: "Markdown Live Preview: Read, Edit or Split View",
     description:
-      "Read Markdown, edit the source, or keep both side by side with a synchronized live preview.",
+      "Read a formatted page or edit the Markdown source. On desktop, Split view keeps both in sight as you type.",
     intro: "Read, write, or see both at once.",
     sections: [
       [
         "Read without the punctuation",
-        "Open a .md file directly. Reader view renders headings, tables, task lists, callouts, and code without the Markdown punctuation.",
+        "Open a .md file to see headings, tables, task lists, callouts and code. Ticking a task in Reader changes the Markdown too. To experiment, use Save As before you start.",
       ],
       [
         "Keep the source in sight",
-        "Split view pairs your source with a synchronized preview. Edit view gives the editor the full window.",
+        "On desktop, choose Split to scroll the source and preview together, or Edit for a full-width editor. On Android, tap Edit to change the text and Read to see the result.",
       ],
       [
         "Keep everyday Markdown portable",
@@ -74,11 +74,11 @@ export const features = [
     sections: [
       [
         "Find your writing rhythm",
-        "Typewriter mode keeps your caret in the middle of the page. Zen mode clears away everything around it.",
+        "Typewriter mode centers the line as you type. Zen mode hides toolbars and panels.",
       ],
       [
         "Make structure feel natural",
-        "Use slash commands, formatting shortcuts, and visual table tools. Tab moves between table cells.",
+        "Type / at the start of a line for headings, lists and tables. In a Markdown table, press Tab to move between cells or use the toolbar to add a column.",
       ],
       [
         "Make the page feel like yours",
@@ -92,20 +92,24 @@ export const features = [
     name: "Optional AI",
     pageTitle: "Markdown Editor with Optional AI You Control",
     description:
-      "Connect an OpenAI-compatible provider, ask about a document, and review proposed AI edits inside Paperling.",
-    intro: "A little help when you want it. Off when you do not.",
+      "On desktop, connect an OpenAI-compatible service to ask about a note or review proposed edits. Learn which text goes to the service before you send it.",
+    intro: "AI is off by default. You can use the editor without it.",
     sections: [
       [
         "Bring a provider you choose",
-        "Connect an OpenAI-compatible endpoint in Settings → AI. Cloud providers may charge; local servers need their own setup.",
+        "On Windows, macOS or Linux, open Settings → AI and choose an endpoint and model. Enable AI when you’re ready. Use HTTPS for remote services. Put credentials in the API key field. Some providers charge for requests.",
       ],
       [
-        "Ask, then review",
-        "Ask questions or request changes. Review the inline diff, then accept or reject it. Always check the facts.",
+        "Choose how much to share",
+        "The AI panel sends your request and the open note, including unsaved changes. It can also send recent chat and your selection separately. The note and selection are each limited to 100,000 characters in the panel. To share just a passage, select it in Edit. Open selection assist with Alt+J on Windows, Cmd+J on macOS or Ctrl+J on Linux.",
       ],
       [
-        "Know where the text goes",
-        "Remote providers receive the context you send. A local model server is another option. Ordinary editing works without AI.",
+        "Check the destination",
+        "A local service can still log or forward requests. Check the endpoint before sending a private note. Test connection sends a short prompt without your note or chat.",
+      ],
+      [
+        "Review changes",
+        "Use Ask for questions or Agent for suggested changes. Review each change in the editor and accept or reject it. Autosave can write accepted changes. Start a new chat when you switch projects or accounts.",
       ],
     ],
   },
@@ -120,11 +124,23 @@ export const features = [
     sections: [
       [
         "Start with one file",
-        "Open a .md file or browse a folder, and create, rename or trash notes from the file panel. Unsaved changes survive a crash, and earlier versions of a file stay on your computer for 30 days.",
+        "Open a .md file or browse a folder on desktop. New profiles have autosave on. Use Save As before changing a file you want to keep, or turn off Autosave in Settings → Editor first.",
+      ],
+      [
+        "Find an earlier version",
+        "With file history on, open File history in the menu to compare and restore recent versions. The history view covers the past 30 days, with up to 40 versions per file and limits on size and storage.",
+      ],
+      [
+        "Keep a separate backup",
+        "Paperling periodically copies unsaved text to this device. A crash can still cost recent edits, and large drafts or extra tabs may be missing. Save important work and keep a backup elsewhere.",
       ],
       [
         "Give your notes a little context",
-        "Navigate headings with the outline. Wikilinks reach notes in subfolders too, and backlinks show which notes point to this one.",
+        "Use Outline to jump to a heading. Link to a note with [[folder/note]] or [[note#Heading]]. Save the current note before checking Backlinks for other notes that point to it.",
+      ],
+      [
+        "Search before replacing",
+        "Find in Files searches for literal text. It checks up to 5,000 files on disk, skips dotfiles and files over 5 MiB, and includes eligible open drafts. Results list up to 300 matching files. Each shows at most 50 matching lines. Replace can change every match in the listed files, including lines outside the preview.",
       ],
       [
         "Keep sync a separate choice",
@@ -138,20 +154,20 @@ export const features = [
     name: "Export & sharing",
     pageTitle: "Export Markdown to PDF, Word & HTML",
     description:
-      "Share Markdown documents with HTML, PDF, and Word export options, with platform-specific printing behavior.",
+      "Export Markdown to HTML, PDF or Word on desktop, or save an HTML page to Downloads on Android 10 and later.",
     intro: "Keep the Markdown original. Share a copy in another format.",
     sections: [
       [
         "HTML for a rendered document",
-        "Export a rendered HTML document. Check local image references before sharing.",
+        "Choose HTML on desktop or Menu → Export as HTML on Android 10 and later. Open the copy to check images and diagrams. Online images can still contact their hosts when the recipient opens the page.",
       ],
       [
         "PDF for a finished page",
-        "Windows and macOS use native PDF export; Linux uses a print dialog. Review page breaks before sharing.",
+        "Windows and macOS use native PDF export. On Linux, choose a PDF destination in the print dialog. Review page breaks before sharing.",
       ],
       [
         "Word when the workflow needs it",
-        "Export to Word for word-processor workflows. Complex formatting may differ; keep the Markdown original.",
+        "Choose Word (.docx) on desktop. Check equations, diagrams and tables in your word processor, as complex formatting can change during conversion.",
       ],
     ],
   },
@@ -168,11 +184,11 @@ export const faqs = [
   ],
   [
     "Can I use it offline?",
-    "Yes, local reading and editing work offline. Remote AI, online images, and update checks can use the network. Choose a local AI setup if you want local inference.",
+    "Yes. You can read and edit local files offline. HTTPS images can load automatically by default. Before opening an unfamiliar file, turn off Load remote images in Settings → Editor. Custom CSS can request images separately. Desktop update checks and optional services can also use the network.",
   ],
   [
     "Which platforms can I download it for?",
-    "Windows, macOS, Linux, and Android. Android is distributed as an arm64 APK on GitHub Releases. There is currently no iOS version.",
+    "Windows, macOS, Linux and Android. The Android APK on GitHub Releases is for arm64 devices. Saving to Downloads and exporting HTML require Android 10 or later. There is currently no iOS version.",
   ],
   [
     "Does Paperling support right-to-left languages?",
@@ -180,7 +196,7 @@ export const faqs = [
   ],
   [
     "Which languages is the app available in?",
-    "Nine: English, Simplified Chinese, Traditional Chinese, Spanish, French, German, Japanese, Korean, and Portuguese. Paperling follows your system language, and you can change it in Settings → Appearance.",
+    "Paperling supports English, Simplified Chinese, Traditional Chinese, Spanish, French, German, Japanese, Korean and Brazilian Portuguese. It follows your system language. You can change it in Settings → Appearance.",
   ],
   [
     "Can I use my existing Markdown notes?",
@@ -191,12 +207,16 @@ export const faqs = [
     "There is no built-in sync service. Your documents are ordinary files that you can manage with your own storage and backup tools. Avoid editing the same file simultaneously on multiple devices.",
   ],
   [
+    "How do I keep the original file unchanged?",
+    "Use Save As and give the copy a new name before editing or ticking tasks. Autosave starts on for new users. You can turn it off in Settings → Editor. Draft recovery and file history have storage limits, so keep separate backups.",
+  ],
+  [
     "Is the AI required?",
-    "No. AI is optional and requires a compatible provider configuration. Remote providers receive the context you send; local models need a local server. Review suggested edits before accepting them.",
+    "No. AI is off by default and available on desktop. The panel sends the open note, up to 100,000 characters, even if you select a passage. It may include recent chat and the selection too. Use selection assist to send just the selected passage with your request.",
   ],
   [
     "Where can I report a problem?",
-    "Use the Issues page on the Paperling GitHub repository. Include your app version, operating system, and steps to reproduce. Remove private document contents and API keys from reports.",
+    "For a bug, include your app version, operating system and steps to reproduce it in a GitHub issue. Issues are public. Remove notes, file paths, credentials and other private details. Use the repository’s private reporting option for security issues.",
   ],
 ];
 

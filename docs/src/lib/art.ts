@@ -37,22 +37,22 @@ export const featureIcons: Record<string, ImageMetadata> = {
   export: iconExportPdf,
 };
 
-/** The homepage "what's in the box" grid. Every line must stay true of the app. */
+/** Searchable feature directory. Keep names in sync with the palette links. */
 export const toolkit: { icon: ImageMetadata; name: string; text: string }[] = [
   {
     icon: iconSplitView,
     name: "Reader, Split, Edit",
-    text: "Read it rendered, edit the source, or keep both side by side.",
+    text: "Read or edit on any supported device. Split shows both on desktop.",
   },
   {
     icon: iconSlash,
     name: "Slash commands",
-    text: "Type / for headings, lists, tables, math, and callouts.",
+    text: "Type / at the start of a line for headings, tables, math and more.",
   },
   {
     icon: iconCommandPalette,
     name: "Command palette",
-    text: "Jump to any command, file, or heading from the keyboard.",
+    text: "Press Ctrl+P or Cmd+P to find commands, notes and headings.",
   },
   {
     icon: iconDiagram,
@@ -72,12 +72,12 @@ export const toolkit: { icon: ImageMetadata; name: string; text: string }[] = [
   {
     icon: iconClock,
     name: "File history",
-    text: "Look back at earlier versions of a file and restore one.",
+    text: "Compare and restore recent versions when history is on.",
   },
   {
     icon: iconMagnifier,
     name: "Folder search",
-    text: "Find and replace text across every note in a folder.",
+    text: "Find text in a folder, review the results and replace matches.",
   },
   {
     icon: iconThemeSwatches,
@@ -92,12 +92,12 @@ export const toolkit: { icon: ImageMetadata; name: string; text: string }[] = [
   {
     icon: iconCheckBadge,
     name: "Careful saves",
-    text: "If a file changed on disk, Paperling asks before overwriting.",
+    text: "Review a detected conflict or save your edits as a copy.",
   },
   {
     icon: iconExportPdf,
     name: "Export",
-    text: "Share your document as HTML, PDF, or Word.",
+    text: "Share HTML, PDF or Word on desktop. Export HTML on Android 10+.",
   },
   {
     icon: iconKeyboard,
@@ -107,6 +107,6 @@ export const toolkit: { icon: ImageMetadata; name: string; text: string }[] = [
   {
     icon: iconLock,
     name: "No account",
-    text: "No sign-in. Your notes stay ordinary files in your folders.",
+    text: "Read and edit local Markdown files offline without signing in.",
   },
 ];

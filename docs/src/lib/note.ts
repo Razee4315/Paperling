@@ -86,6 +86,7 @@ export function renderNote(doc: Document, source: string) {
             const tr = doc.createElement("tr");
             for (const cell of row) {
               const el = doc.createElement(index ? "td" : "th");
+              if (!index) el.setAttribute("scope", "col");
               el.append(render(cell.tokens));
               tr.append(el);
             }

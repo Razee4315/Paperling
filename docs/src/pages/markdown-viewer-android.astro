@@ -8,7 +8,7 @@ import { SITE, url } from "../lib/site";
 
 <Base
   title="Markdown Viewer & Editor for Android | Paperling"
-  description="Read and edit .md files on an Android phone with Paperling: a free, open-source app with no account, and saving back to the file you opened."
+  description="Open, edit and back up Markdown on Android. Learn how Paperling uses private Notes, Downloads and device files, and what to do if a save fails."
   path="markdown-viewer-android/"
   crumbs={[
     { label: "Markdown on Android", path: "markdown-viewer-android/" },
@@ -37,7 +37,7 @@ import { SITE, url } from "../lib/site";
             Saves edits back to the file you opened, when the app that shared it
             allows changes.
           </li>
-          <li>Works offline, with no account and no ads.</li>
+          <li>Local reading and editing work offline, with no account or ads.</li>
         </ul>
         <Image
           src={mobile}
@@ -48,36 +48,118 @@ import { SITE, url } from "../lib/site";
         />
         <h2>What you need</h2>
         <p>
-          Android 10 or newer on an arm64 phone or tablet, which covers most
-          devices from recent years. Paperling is not on Google Play. The app is
-          an .apk file on the project's GitHub releases page.
+          The release APK is for arm64 phones and tablets. Use Android 10
+          or newer for saving to Downloads and exporting HTML. Paperling is
+          available from the project's GitHub releases page.
         </p>
         <h2>Install it</h2>
         <ol>
           <li>
             Open the <a href={SITE.releases}>latest release</a> on your phone.
           </li>
-          <li>Under Assets, tap the file that ends in aarch64.apk.</li>
+          <li>Under Assets, tap the file ending in <code>aarch64.apk</code>.</li>
           <li>
-            Open the download. Android asks once whether your browser may install
-            apps. You can turn that permission off again afterwards.
+            Check the download came from this project. Android may ask whether
+            your browser can install apps. Review the request and turn that
+            permission off again afterwards.
           </li>
         </ol>
         <p>
-          The <a href={url("download/")}>download page</a> has a note for people
-          who still have the very first Android version.
+          Updating from version 1.0.50? The signing key changed. <strong>Back up
+          each private note before uninstalling.</strong> See the{" "}
+          <a href={url("download/")}>download instructions</a> for that version.
         </p>
-        <h2>Open a file</h2>
+        <h2>Open and edit a note</h2>
         <p>
-          In your file manager, tap a .md file and choose Paperling. If your
-          phone does not offer it, open Paperling and use Open from device.
+          In your file manager, tap a Markdown file and choose Paperling.
+          If it is missing from the list, open Paperling and choose{" "}
+          <strong>Menu → Open from device</strong>. Use the picker for a file in
+          Downloads, on an SD card or with a cloud provider. A cloud file may
+          need a connection. The import limit is 50 MiB per document.
         </p>
-        <h2>Good to know</h2>
         <p>
-          Paperling has no sync service of its own. To use the same notes on a
-          computer, keep them in a folder that a sync app of your choice looks
-          after, and avoid editing one file in two places at once. PDF and Word
-          export are desktop features; on the phone you can export HTML.
+          Tap <strong>Edit</strong> in the bottom bar to change the text and{" "}
+          <strong>Read</strong> to preview it. The dot beside the file name
+          indicates unsaved changes. Autosave starts enabled for new users.
+          Before editing an original you want to keep, choose{" "}
+          <strong>Menu → Save As</strong> and give the copy a new name.
+        </p>
+        <h2>Choose where to save</h2>
+        <ul>
+          <li>
+            <strong>Save to Notes</strong> keeps the file inside Paperling.
+            Use Files in the bottom bar or Menu → Open notes to find it.
+            Uninstalling or clearing the app's data can erase these notes.
+          </li>
+          <li>
+            On Android 10 or later, <strong>Save to Downloads</strong> creates
+            a UTF-8 copy in the visible Downloads folder. Check the name there. Android
+            may adjust it if a file already has that name. Further edits in
+            this tab go to the new copy.
+          </li>
+          <li>
+            <strong>Save</strong> on a device file asks the app that supplied
+            it to update the original. Paperling uses a private working copy
+            in cache. Access can expire, and Android can remove the cache.
+            Reopen from the device picker if the recent entry stops working.
+          </li>
+        </ul>
+        <p>
+          The picker imports a single file. Images and style sheets beside it
+          may be missing. A saved HTML page opens with scripts disabled. To
+          prevent automatic requests for online images, turn off{" "}
+          <strong>Settings → Editor → Load remote images</strong> before opening
+          a document.
+        </p>
+        <h2>If a save fails</h2>
+        <p>
+          Paperling compares the original file's contents with the version you
+          opened before writing, then reads the result back to check it. A
+          provider can refuse access, time out or stop partway through a write.
+          Another app can also change the file between checks. Avoid editing
+          the same note on two devices at once. Paperling shows a short
+          message for provider errors and filters the provider’s technical
+          details. File names can still appear on screen. Remove private
+          details before sharing a screenshot.
+        </p>
+        <ol>
+          <li>
+            Keep the tab open. Choose <strong>Menu → Save As</strong> and save
+            your edits under a different name. Try private Notes if Downloads
+            is unavailable. Verify the copy before closing the tab.
+          </li>
+          <li>
+            Check the original in the app that supplied it. A timeout can
+            leave the result uncertain. If text is missing, check that app's
+            version history before retrying.
+          </li>
+          <li>
+            If Paperling reports a recovered file, look in Notes for the
+            indicated <code>Recovered-</code> file. This is a copy of the
+            original before the write. A cloud service can still be updating
+            the file even if the original looks unchanged. Keep the recovered
+            version until you have checked both the original and your saved
+            edits. Recovery depends on a matching cached copy and enough space.
+          </li>
+        </ol>
+        <h2>Back up or share your work</h2>
+        <p>
+          Before clearing app data, uninstalling or changing phones, open each
+          important private or recovered note. On Android 10 or later, use{" "}
+          <strong>Menu → Save As → Save to Downloads</strong> when available.
+          Otherwise, tap <strong>Edit</strong>, copy the full source text into
+          a trusted app and save it there. Back up linked images separately.
+          Open each backup outside Paperling to check the text and images.
+          Keep a copy on a separate device or in a backup location.
+          Paperling has no sync service of its own.
+          See the <a href={url("privacy/#android")}>Android privacy details</a>.
+        </p>
+        <p>
+          To share a rendered version of a Markdown note on Android 10 or
+          later, use{" "}
+          <strong>Menu → Export as HTML</strong>. It writes a page to Downloads.
+          Keep the Markdown source for editing. PDF and Word export, split view
+          and AI are desktop features.
         </p>
         <p>
           On a computer?{" "}

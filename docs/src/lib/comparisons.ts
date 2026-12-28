@@ -7,7 +7,7 @@ export const comparisons = [
     description:
       "Compare Paperling and Obsidian: local Markdown files, vaults, plugins, optional AI, and sync. An honest guide to choosing your writing workflow.",
     intro:
-      "Local Markdown in both. Paperling focuses on individual files; Obsidian on a connected collection of notes.",
+      "Both apps work with local Markdown. Paperling focuses on individual files and Obsidian on connected collections of notes.",
     rows: [
       [
         "Start",
@@ -49,7 +49,7 @@ export const comparisons = [
     rows: [
       [
         "Editing style",
-        "Reader, Edit, and side-by-side Split views",
+        "Reader, Edit and side-by-side Split on desktop",
         "Seamless inline editing with a source-code mode",
       ],
       [
@@ -69,7 +69,7 @@ export const comparisons = [
       ],
       [
         "Export",
-        "HTML, PDF, and Word; platform caveats apply",
+        "HTML, PDF and Word on desktop. HTML on Android 10+.",
         "Multiple export formats; some require Pandoc",
       ],
     ],
@@ -96,7 +96,7 @@ export const comparisons = [
       ],
       [
         "Markdown preview",
-        "Reader and synchronized Split view",
+        "Reader and synchronized Split view on desktop",
         "Built-in preview and synchronized side preview",
       ],
       [
@@ -141,7 +141,7 @@ export const comparisons = [
       ],
       [
         "Editing approach",
-        "Reader, Split, and Edit views",
+        "Reader, Split and Edit views on desktop",
         "Real-time inline preview and source-code mode",
       ],
       ["Math", "KaTeX math and mhchem chemistry", "KaTeX math"],
@@ -150,7 +150,7 @@ export const comparisons = [
         "Typewriter and Zen modes, slash commands, and table tools",
         "Focus, typewriter, and table editing",
       ],
-      ["Export", "HTML, PDF, and Word with rendering caveats", "HTML and PDF"],
+      ["Export", "HTML, PDF and Word on desktop. HTML on Android 10+.", "HTML and PDF"],
     ],
     verdict:
       "Pick Paperling for Reader, Split, and Edit views. Pick MarkText if you prefer inline preview.",
