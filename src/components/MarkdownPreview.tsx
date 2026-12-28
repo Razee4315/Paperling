@@ -25,18 +25,19 @@ import { parseFrontmatter, updateFrontmatterKey, type FrontmatterValue } from ".
 import { IS_MOBILE } from "../utils/platform";
 import { createLocalImageCache } from "../utils/localImageCache";
 import { writeCleanSelection } from "../utils/previewCopy";
-import { lineToOffset, offsetToLine, type AnchorList, type Scroller } from "../utils/scrollSync";
+import { isBottomFraction, lineToOffset, offsetToLine, type AnchorList, type Scroller } from "../utils/scrollSync";
 import { MermaidBlock, isMermaidLanguage } from "./MermaidBlock";
 import { wikilinkLabel } from "../utils/wikilinkAnchor";
+import { isEscaped } from "../utils/editorLinks";
 import remarkNoteSyntax, { stripNoteComments } from "../utils/remarkNoteSyntax";
 import { splitMarkdownBlocks, type MarkdownBlock as MarkdownChunk } from "../utils/markdownBlocks";
 import { joinTableTrees, splitLargeTable } from "../utils/largeTables";
 import { FIRST_STEP_CHARS, FIRST_WINDOW, RENDER_ALL_EVENT, WHOLE_NOTE, nextStepChars, visibleBlockCount, widerWindow, type RenderWindow } from "../utils/progressiveBlocks";
 import { createFenceTracker } from "../utils/codeFence";
-import { rebaseEdit } from "../utils/rebaseEdit";
 import { setShownTask } from "../utils/taskToggle";
 import { isUnsafeRelativePath } from "../utils/documentPaths";
-import { slugify } from "../utils/outline";
+import { isRelativeNoteHref, relativePathPart } from "../utils/resolveRelativePath";
+import { headingIdAllocator, slugify } from "../utils/outline";
 import { isTocMarker, tocMarkdown } from "../utils/tableOfContents";
 import { emojiNamesCache, hasEmojiShortcode, loadEmojiNames, rehypeEmoji, type EmojiNames } from "../utils/emoji";
 import { getRemoteImages, getReaderEditing } from "../utils/persistence";
@@ -297,12 +298,10 @@ const HEADING_ID_SELECTOR =
  * data-heading-id; only the DOM id is adjusted, so React never fights it.
  */
 function dedupeHeadingIds(root: HTMLElement) {
-    const seen = new Map<string, number>();
+    const allocate = headingIdAllocator();
     for (const h of root.querySelectorAll<HTMLElement>(HEADING_ID_SELECTOR)) {
         const base = h.getAttribute("data-heading-id") || "section";
-        const count = seen.get(base) ?? 0;
-        seen.set(base, count + 1);
-        const id = count === 0 ? base : `${base}-${count}`;
+        const id = allocate(base);
         if (h.id !== id) h.id = id;
     }
 }
@@ -350,12 +349,12 @@ const loadMathPlugins = (): Promise<PluginPair> => {
 };
 
 interface MarkdownPreviewProps {
+    /** False while the shell keeps a frozen preview mounted in Edit. */
+    visible?: boolean;
     liveContent?: string;
     allowReaderEditing?: boolean;
+    allowPropertyEditing?: boolean;
     content: string;
-    fileName?: string;
-    fileSize?: number;
-    onEditClick?: () => void;
     /** Center the reading column (~800px, Obsidian-style). Default on;
      *  off = the preview fills the window (RLL-01). */
     readableLineLength?: boolean;
@@ -380,6 +379,8 @@ interface MarkdownPreviewProps {
     /** Identity of the document shown (the tab id). A change is a tab switch:
      *  render at once and restore that tab's reading position. SWITCH-01. */
     docKey?: string | null;
+    /** Changes on a document reload as well as on a tab switch. */
+    docSwapId?: number;
     /** The text last selected in the reader and its content-relative source
      *  line (null when cleared), so Ctrl+E can put the caret on it. MODE-03. */
     onReaderSelection?: (sel: { line: number; text: string } | null) => void;
@@ -407,7 +408,9 @@ function parseEmbedSize(raw: string): { width: number; height?: number } | null 
 }
 
 const rewriteWikilinks = (text: string): string =>
-    text.replace(WIKILINK_RE, (_m, bang: string, target: string, alias?: string) => {
+    text.replace(WIKILINK_RE, (match, bang: string, target: string, alias: string | undefined, offset: number) => {
+        // NAV-19. The source editor and Reader agree on odd backslash runs.
+        if (isEscaped(text, offset)) return match;
         // `[[Note\|alias]]` is how a table writes it; the backslash is the table's.
         const t = (alias != null ? target.replace(/\\$/, "") : target).trim();
         if (bang === "!") {
@@ -483,7 +486,9 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
     'gif': 'image/gif',
     'webp': 'image/webp',
     'svg': 'image/svg+xml',
-    'bmp': 'image/bmp'
+    'bmp': 'image/bmp',
+    'avif': 'image/avif',
+    'ico': 'image/x-icon',
 };
 
 // Module-level shared cache for local image blobs, revalidated by mtime so an
@@ -633,6 +638,7 @@ export function decodeMarkdownPath(path: string): string {
 // Component to handle local image loading
 function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string; baseDir: string | null } & React.ImgHTMLAttributes<HTMLImageElement>) {
     useContext(LanguageContext);
+    const linked = useContext(InsideLinkContext);
     const [imageSrc, setImageSrc] = useState<string>('');
     const [error, setError] = useState(false);
     const [remoteEnabled, setRemoteEnabled] = useState(getRemoteImages);
@@ -712,15 +718,14 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
             return;
         }
 
-        // Strip a leading `./`, percent-decode ONCE (both parsed markdown
-        // destinations and `wikilink:` embeds arrive percent-encoded — see
-        // decodeMarkdownPath) and only THEN validate. Reject any nested URI
-        // scheme (e.g. `wikilink:https://...`, `wikilink:javascript:...`),
-        // `..` segment, absolute prefix, or drive letter.
-        const cleanPath = decodeMarkdownPath(
-            rawPath.startsWith('./') ? rawPath.slice(2) : rawPath,
-        );
-        if (/^[a-z][a-z0-9+.-]*:/i.test(cleanPath) || isUnsafeRelativePath(cleanPath)) {
+        // Keep HTTPS and data URLs intact above. Only a local filesystem
+        // lookup discards an unescaped query or fragment. Wikilink sizing
+        // has already been extracted; the target itself is percent-encoded.
+        const path = relativePathPart(rawPath);
+        const cleanPath = decodeMarkdownPath(path.startsWith('./') ? path.slice(2) : path);
+        // Decode exactly once before rejecting schemes, traversal and
+        // control characters, including encoded equivalents.
+        if (/[:\u0000-\u001f]/.test(cleanPath) || isUnsafeRelativePath(cleanPath)) {
             setError(true);
             return;
         }
@@ -743,7 +748,7 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
                 }
             })
             .catch((err) => {
-                console.error('Failed to load image:', err);
+                if (!cancelled) console.warn("Failed to load local image", err instanceof Error ? err.name : "unavailable");
                 if (!cancelled) setError(true);
             });
 
@@ -771,7 +776,10 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
         </span>
     );
 
-    if (error) {
+    // The new source can be committed before the load effect runs. Never
+    // display or export the previous note's image in that intermediate frame.
+    const matchesSource = shownKeyRef.current === `${baseDir}\u0000${cacheSrc}\u0000${blocked}`;
+    if (matchesSource && error) {
         return (
             // Spans, not divs: an image sits inside its paragraph, and a <div>
             // in a <p> is invalid HTML that React warns about on every render.
@@ -781,7 +789,7 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
         );
     }
 
-    if (!imageSrc) {
+    if (!matchesSource || !imageSrc) {
         return (
             <span ref={placeholderRef} data-pending="" className="block my-4 p-4 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-secondary)] animate-pulse">
                 <span className="block h-32 bg-[var(--bg-tertiary)] rounded"></span>
@@ -799,10 +807,23 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
                 ...(validEmbedWidth ? { width: `${validEmbedWidth}px` } : {}),
                 ...(validEmbedHeight ? { height: `${validEmbedHeight}px` } : {}),
             }}
+            data-remote-approved={remote && approvedSrc === src ? "" : undefined}
+            referrerPolicy="no-referrer"
             loading="lazy"
             onError={() => setError(true)}
             className={`max-w-full ${validEmbedHeight ? "" : "h-auto "}rounded-lg my-4 cursor-zoom-in transition-transform hover:scale-[1.01]`}
-            onClick={() => window.dispatchEvent(new CustomEvent("paperling:zoom", { detail: { src: imageSrc, alt } }))}
+            {...(!linked && {
+                role: "button",
+                tabIndex: 0,
+                "aria-haspopup": "dialog" as const,
+                "aria-label": t("preview.imageDialog", { alt }),
+                onKeyDown: (event: React.KeyboardEvent<HTMLImageElement>) => {
+                    if (event.key !== "Enter" && event.key !== " ") return;
+                    event.preventDefault();
+                    event.currentTarget.click();
+                },
+                onClick: () => window.dispatchEvent(new CustomEvent("paperling:zoom", { detail: { src: imageSrc, alt } })),
+            })}
         />
     );
 }
@@ -824,6 +845,10 @@ function extractCodeChild(children: React.ReactNode): { className?: string; text
     return null;
 }
 
+function previewNotice(message: string, type: "error" | "success" | "info" = "error") {
+    window.dispatchEvent(new CustomEvent("paperling:notify", { detail: { message, type } }));
+}
+
 /** Code block with a copy-to-clipboard button — also intercepts mermaid blocks. */
 function CodeBlock({ children, ...rest }: React.HTMLAttributes<HTMLPreElement> & { "data-source-line"?: unknown; "data-source-end-line"?: unknown }) {
     useContext(LanguageContext);
@@ -842,13 +867,13 @@ function CodeBlock({ children, ...rest }: React.HTMLAttributes<HTMLPreElement> &
     }
 
     const handleCopy = async () => {
-        const text = ref.current?.innerText ?? "";
+        const text = ref.current?.innerText ?? ref.current?.textContent ?? "";
         try {
             await navigator.clipboard.writeText(text);
             setCopied(true);
             setTimeout(() => setCopied(false), 1400);
         } catch {
-            // ignore — clipboard may be unavailable in some webviews
+            previewNotice(t("mermaid.copyFailed"));
         }
     };
 
@@ -858,7 +883,7 @@ function CodeBlock({ children, ...rest }: React.HTMLAttributes<HTMLPreElement> &
             <button
                 type="button"
                 onClick={handleCopy}
-                aria-label={t("preview.copyCode")}
+                aria-label={copied ? t("common.copied") : t("preview.copyCode")}
                 className={`absolute top-2 right-2 z-10 px-2 py-1 text-[11px] rounded bg-[var(--bg-secondary)] border border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-opacity ${
                     // Hover-only = unreachable on touch; keep it visible there.
                     IS_MOBILE ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
@@ -872,6 +897,14 @@ function CodeBlock({ children, ...rest }: React.HTMLAttributes<HTMLPreElement> &
     );
 }
 
+// These shortcuts go to the window even from a text input. Flush any
+// unfinished entry before the session takes its save/close snapshot. FM-08.
+function propertyShortcut(e: React.KeyboardEvent<HTMLInputElement>) {
+    return (["save", "saveAs", "closeTab", "newFile", "openFile", "toggleMode", "toggleSplit",
+        "nextTab", "prevTab", "nextTabAlt", "prevTabAlt", "nextTabPage", "prevTabPage",
+        "navBack", "navForward", "reopenClosedTab"] as const).some((id) => matchesBinding(e.nativeEvent, id));
+}
+
 function FrontmatterScalarInput({
     name,
     value,
@@ -879,33 +912,131 @@ function FrontmatterScalarInput({
 }: {
     name: string;
     value: string | number;
-    onCommit: (next: FrontmatterValue) => void;
+    onCommit: (expected: FrontmatterValue, next: FrontmatterValue) => boolean;
 }) {
+    // Commit valid input as it is typed, including before native window close.
+    // Split view may still show the previous value for a frame. Compare each
+    // keystroke with the last accepted value, never a stale rendered header.
+    const expected = useRef(value);
     const [draft, setDraft] = useState(String(value));
+    const [error, setError] = useState("");
     useEffect(() => {
+        if (error) return;
+        expected.current = value;
         setDraft(String(value));
     }, [value]);
+
+    const commit = (raw: string) => {
+        const next = typeof value === "number" ? Number(raw) : raw;
+        if (typeof next === "number" && (!Number.isFinite(next) || raw.trim() === "" ||
+            (Number.isInteger(next) && !Number.isSafeInteger(next)) || String(next) !== raw.trim())) {
+            setError(t("preview.propertyInvalid"));
+            return false;
+        }
+        if (next !== expected.current && !onCommit(expected.current, next)) {
+            setError(t("preview.propertyConflict"));
+            return false;
+        }
+        expected.current = next;
+        setError("");
+        return true;
+    };
     return (
-        <input
-            type={typeof value === "number" ? "number" : "text"}
-            aria-label={name}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onBlur={() => {
-                if (typeof value === "number") {
-                    const parsed = draft.trim() === "" ? NaN : Number(draft);
-                    if (Number.isFinite(parsed)) onCommit(parsed);
-                    else setDraft(String(value));
-                } else {
-                    onCommit(draft);
-                }
-            }}
-            onKeyDown={(e) => {
-                // Enter also confirms an IME candidate; that is not "done". IME-03.
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) (e.currentTarget as HTMLInputElement).blur();
-            }}
-            className="w-full px-2 py-0.5 text-sm bg-transparent border-b border-transparent hover:border-[var(--border)] focus:border-[var(--accent)] outline-none text-[var(--text-primary)]"
-        />
+        <>
+            <input
+                type="text"
+                inputMode={typeof value === "number" ? "decimal" : undefined}
+                aria-label={name}
+                aria-invalid={!!error}
+                value={draft}
+                onChange={(e) => {
+                    setDraft(e.currentTarget.value);
+                    if (!(e.nativeEvent as InputEvent).isComposing) commit(e.currentTarget.value);
+                }}
+                onCompositionEnd={(e) => commit(e.currentTarget.value)}
+                onBlur={(e) => commit(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                    if (e.key === "Escape" && error && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        expected.current = value;
+                        setDraft(String(value));
+                        setError("");
+                        return;
+                    }
+                    const done = e.key === "Enter" && !e.nativeEvent.isComposing;
+                    if (!done && !propertyShortcut(e)) return;
+                    if (e.nativeEvent.isComposing || !commit(e.currentTarget.value)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                    } else if (done) e.currentTarget.blur();
+                }}
+                className="w-full min-h-8 px-2 py-0.5 text-sm bg-transparent border-b border-transparent hover:border-[var(--border)] focus:border-[var(--accent)] outline-none text-[var(--text-primary)]"
+            />
+            {error && <span role="alert" className="block text-xs">{error}</span>}
+        </>
+    );
+}
+
+function FrontmatterArrayInput({
+    name,
+    value,
+    onCommit,
+}: {
+    name: string;
+    value: string[];
+    onCommit: (expected: string[], next: string[]) => boolean;
+}) {
+    const { t } = useI18n();
+    // FM-08. Keep the snapshot from the first keystroke. A deferred Split
+    // render mustn't silently rebase a draft onto a different set of chips.
+    const expected = useRef<string[] | null>(null);
+    const [conflict, setConflict] = useState(false);
+    const reset = (input: HTMLInputElement) => {
+        input.value = "";
+        expected.current = null;
+        setConflict(false);
+    };
+    const commit = (input: HTMLInputElement) => {
+        const item = input.value.trim();
+        const previous = expected.current ?? value;
+        if (item && !onCommit(previous, [...previous, item])) {
+            setConflict(true);
+            return false;
+        }
+        reset(input);
+        return true;
+    };
+    return (
+        <>
+            <input
+                type="text"
+                placeholder={t("preview.addValue")}
+                aria-label={t("preview.addValueAria", { key: name })}
+                aria-invalid={conflict}
+                onChange={(e) => {
+                    if (e.currentTarget.value) expected.current ??= value;
+                    else reset(e.currentTarget);
+                }}
+                onBlur={(e) => commit(e.currentTarget)}
+                onKeyDown={(e) => {
+                    if (e.key === "Escape" && !e.nativeEvent.isComposing && e.currentTarget.value) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        reset(e.currentTarget);
+                        return;
+                    }
+                    const done = e.key === "Enter" && !e.nativeEvent.isComposing;
+                    if (!done && !propertyShortcut(e)) return;
+                    if (e.nativeEvent.isComposing || !commit(e.currentTarget)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                    }
+                }}
+                className="px-1.5 py-0.5 text-xs bg-transparent border border-dashed border-[var(--border)] rounded-[var(--radius-sm)] text-[var(--text-secondary)] outline-none focus:border-[var(--accent)] min-h-8 w-24 max-w-full"
+            />
+            {conflict && <span role="alert" className="block text-xs">{t("preview.propertyConflict")}</span>}
+        </>
     );
 }
 
@@ -919,15 +1050,20 @@ function FrontmatterCard({
     data: Record<string, FrontmatterValue>;
     complexKeys?: readonly string[];
     editable: boolean;
-    onChangeKey?: (key: string, value: FrontmatterValue) => void;
+    onChangeKey?: (key: string, expected: FrontmatterValue, next: FrontmatterValue) => boolean;
 }) {
     const { t } = useI18n();
     const [collapsed, setCollapsed] = useState(false);
+    const [conflictKey, setConflictKey] = useState<string | null>(null);
     const complexSet = new Set(complexKeys);
     const entries = Object.entries(data);
     if (entries.length === 0) return null;
 
-    const updateKey = (k: string, v: FrontmatterValue) => onChangeKey?.(k, v);
+    const updateKey = (k: string, v: FrontmatterValue) => {
+        const ok = !!onChangeKey?.(k, data[k], v);
+        setConflictKey(ok ? null : k);
+        return ok;
+    };
 
     const renderValue = (k: string, v: FrontmatterValue) => {
         const keyEditable = editable && !complexSet.has(k);
@@ -935,14 +1071,14 @@ function FrontmatterCard({
             return (
                 <div className="flex flex-wrap gap-1 items-center">
                     {v.map((item, i) => (
-                        <span key={i} className="px-2 py-0.5 text-xs bg-[var(--bg-hover)] rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[var(--text-primary)] flex items-center gap-1">
-                            {item}
+                        <span key={i} className="max-w-full px-2 py-0.5 text-xs bg-[var(--bg-hover)] rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[var(--text-primary)] flex items-center gap-1">
+                            <span className="min-w-0 [overflow-wrap:anywhere]">{item}</span>
                             {keyEditable && (
                                 <button
                                     type="button"
                                     onClick={() => updateKey(k, v.filter((_, idx) => idx !== i))}
                                     aria-label={t("preview.removeValue", { value: item })}
-                                    className="opacity-50 hover:opacity-100 focus-visible:opacity-100"
+                                    className="shrink-0 min-w-7 min-h-7 opacity-75 hover:opacity-100 focus-visible:opacity-100"
                                 >
                                     <span aria-hidden="true" className="material-symbols-outlined text-[12px]">close</span>
                                 </button>
@@ -950,20 +1086,10 @@ function FrontmatterCard({
                         </span>
                     ))}
                     {keyEditable && (
-                        <input
-                            type="text"
-                            placeholder={t("preview.addValue")}
-                            aria-label={t("preview.addValueAria", { key: k })}
-                            onKeyDown={(e) => {
-                                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                                    const val = e.currentTarget.value.trim();
-                                    if (val) {
-                                        updateKey(k, [...v, val]);
-                                        e.currentTarget.value = "";
-                                    }
-                                }
-                            }}
-                            className="px-1.5 py-0.5 text-xs bg-transparent border border-dashed border-[var(--border)] rounded-[var(--radius-sm)] text-[var(--text-secondary)] outline-none focus:border-[var(--accent)] w-20"
+                        <FrontmatterArrayInput
+                            name={k}
+                            value={v}
+                            onCommit={(expected, next) => !!onChangeKey?.(k, expected, next)}
                         />
                     )}
                 </div>
@@ -991,9 +1117,7 @@ function FrontmatterCard({
                 <FrontmatterScalarInput
                     name={k}
                     value={v}
-                    onCommit={(next) => {
-                        if (next !== v) updateKey(k, next);
-                    }}
+                    onCommit={(expected, next) => !!onChangeKey?.(k, expected, next)}
                 />
             );
         }
@@ -1004,7 +1128,12 @@ function FrontmatterCard({
         <div className="mb-6 border border-[var(--border)] rounded-[var(--radius-md)] overflow-hidden bg-[var(--bg-secondary)]">
             <button
                 type="button"
-                onClick={() => setCollapsed((c) => !c)}
+                onClick={(event) => {
+                    // Some browsers don't focus clicked buttons. Commit the
+                    // focused entry before hiding it and retain refused drafts.
+                    event.currentTarget.parentElement?.querySelector<HTMLInputElement>("input:focus")?.blur();
+                    setCollapsed((c) => !c);
+                }}
                 className="w-full flex items-center justify-between px-4 py-2 text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider hover:bg-[var(--bg-hover)] transition-colors"
                 aria-expanded={!collapsed}
             >
@@ -1016,18 +1145,19 @@ function FrontmatterCard({
                     {collapsed ? "expand_more" : "expand_less"}
                 </span>
             </button>
-            {!collapsed && (
-                <div className="px-4 py-3 border-t border-[var(--border-subtle)]">
-                    <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm items-center">
-                        {entries.map(([k, v]) => (
-                            <div key={k} className="contents">
-                                <dt className="font-mono text-xs text-[var(--text-muted)]">{k}</dt>
-                                <dd className="text-[var(--text-primary)]">{renderValue(k, v)}</dd>
-                            </div>
-                        ))}
-                    </dl>
-                </div>
-            )}
+            <div hidden={collapsed} className="px-4 py-3 border-t border-[var(--border-subtle)]">
+                <dl className="grid grid-cols-[fit-content(35%)_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm items-center [overflow-wrap:anywhere]">
+                    {entries.map(([k, v]) => (
+                        <div key={k} className="contents">
+                            <dt className="min-w-0 font-mono text-xs text-[var(--text-muted)]">{k}</dt>
+                            <dd className="min-w-0 text-[var(--text-primary)]">
+                                {renderValue(k, v)}
+                                {conflictKey === k && <span role="alert" className="block text-xs">{t("preview.propertyConflict")}</span>}
+                            </dd>
+                        </div>
+                    ))}
+                </dl>
+            </div>
         </div>
     );
 }
@@ -1056,22 +1186,25 @@ const PreviewActionsContext = createContext<React.RefObject<PreviewActions> | nu
 /** Consumed ONLY by ImgRenderer / LocalImage so switching directories never
  *  re-renders non-image markdown blocks (PERF-A2). */
 const BaseDirContext = createContext<string | null>(null);
+const InsideLinkContext = createContext(false);
+const TasksEditableContext = createContext(false);
 
 /** Interactive task checkbox — local optimistic state, parent writes to source. */
 function InteractiveTaskCheckbox({ initialChecked }: { initialChecked: boolean }) {
     const line = useContext(TaskLineContext);
     const name = useContext(TaskNameContext);
     const actionsRef = useContext(PreviewActionsContext);
+    const editable = useContext(TasksEditableContext);
     const [checked, setChecked] = useState(initialChecked);
     useEffect(() => setChecked(initialChecked), [initialChecked]);
     return (
         <input
             type="checkbox"
-            aria-label={name}
+            aria-label={name || t("formatToolbar.taskList")}
             checked={checked}
             // Without a source line we can't write back; stay inert rather than
             // flipping a checkbox the document won't remember.
-            disabled={line == null}
+            disabled={!editable || line == null}
             onChange={(e) => {
                 if (line == null) return;
                 const next = e.target.checked;
@@ -1111,7 +1244,7 @@ function HeadingWithAnchor(
             setCopied(true);
             setTimeout(() => setCopied(false), 1400);
         } catch {
-            // clipboard may be unavailable in some webviews — scroll still works
+            previewNotice(t("mermaid.copyFailed"));
         }
     };
     const inner = (
@@ -1120,12 +1253,11 @@ function HeadingWithAnchor(
             <button
                 type="button"
                 onClick={handleClick}
-                aria-label={t("preview.copyHeadingAria", { title: text })}
+                aria-label={copied ? t("preview.headingCopied") : t("preview.copyHeadingAria", { title: text })}
                 title={copied ? t("preview.headingCopied") : t("preview.copyHeadingTitle")}
-                className={`text-[var(--text-muted)] hover:text-[var(--accent-ink)] transition-opacity ${
+                className={`shrink-0 min-w-7 min-h-7 text-[var(--text-muted)] hover:text-[var(--accent-ink)] focus-visible:opacity-100 transition-opacity ${
                     IS_MOBILE ? "opacity-100" : "opacity-0 group-hover/heading:opacity-60 hover:!opacity-100"
                 }`}
-                tabIndex={-1}
             >
                 <span className="material-symbols-outlined" style={{ fontSize: "0.7em", verticalAlign: "middle" }} aria-hidden="true">{copied ? "check" : "link"}</span>
             </button>
@@ -1181,7 +1313,8 @@ function ImgRenderer({ src, alt, node: _node, ...props }: React.ImgHTMLAttribute
     return <LocalImage src={src || ""} alt={alt ?? ""} baseDir={baseDir} {...props} />;
 }
 
-function AnchorRenderer({ href, children, node: _node, ...rest }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) {
+function AnchorRenderer({ href, children: content, node: _node, ...rest }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) {
+    const children = <InsideLinkContext.Provider value={true}>{content}</InsideLinkContext.Provider>;
     const actionsRef = useContext(PreviewActionsContext);
     useContext(LanguageContext);
     // Wikilink: open same-folder file via callback
@@ -1232,7 +1365,7 @@ function AnchorRenderer({ href, children, node: _node, ...rest }: React.AnchorHT
                         window.dispatchEvent(new CustomEvent(RENDER_ALL_EVENT));
                         el = find();
                     }
-                    if (!el) {
+                    if (!el && id) {
                         // Fuzzy fallback: find a heading whose textContent
                         // slugifies to a string containing the requested id.
                         const needle = id.toLowerCase().replace(/-/g, " ").trim();
@@ -1240,7 +1373,7 @@ function AnchorRenderer({ href, children, node: _node, ...rest }: React.AnchorHT
                             ".markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4, .markdown-body h5, .markdown-body h6"
                         );
                         for (const h of headings) {
-                            const text = (h.textContent ?? "").toLowerCase();
+                            const text = (h.querySelector(":scope > span")?.textContent ?? h.textContent ?? "").toLowerCase();
                             if (text.includes(needle) || needle.includes(text.trim())) {
                                 el = h;
                                 break;
@@ -1248,23 +1381,16 @@ function AnchorRenderer({ href, children, node: _node, ...rest }: React.AnchorHT
                         }
                     }
                     if (el) window.dispatchEvent(new CustomEvent("paperling:record-nav"));
-                    el?.scrollIntoView({ behavior: scrollMotion(), block: "start" });
+                    if (!el && id) previewNotice(t("toast.noAnchor", { anchor: id }), "info");
+                    el?.scrollIntoView?.({ behavior: scrollMotion(), block: "start" });
                 }}
             >
                 {children}
             </a>
         );
     }
-    // Relative links to local markdown files — `[x](note.md)`,
-    // `[y](sub/note.md)`, `[z](../other.md)` — open in-app like wikilinks
-    // instead of doing nothing. Only .md/.markdown (optionally with a
-    // #fragment) are claimed so other relative links fall through. NAV-05.
-    if (
-        href &&
-        actionsRef?.current.onNavigateRelative &&
-        !/^(https?:|mailto:|data:|wikilink:|#)/i.test(href) &&
-        /\.(md|markdown)(#.*)?$/i.test(href)
-    ) {
+    // Route the same relative note types in the Reader and source editor.
+    if (href && actionsRef?.current.onNavigateRelative && isRelativeNoteHref(href)) {
         const targetHref = href;
         return (
             <a
@@ -1299,15 +1425,14 @@ function AnchorRenderer({ href, children, node: _node, ...rest }: React.AnchorHT
         <a
             href={href}
             {...rest}
+            onAuxClick={(event) => event.preventDefault()}
             {...(isExternal
                 ? { rel: "noopener noreferrer", target: "_blank" }
                 : {})}
             onClick={(e) => {
                 e.preventDefault();
-                if (!isExternal || !href) return;
-                openUrl(href).catch((err) =>
-                    console.error("Failed to open external URL:", err)
-                );
+                if (!isExternal || !href) { previewNotice(t("toast.notesOnly"), "info"); return; }
+                openUrl(href).catch(() => previewNotice(t("toast.notesOnly")));
             }}
         >
             {children}
@@ -1349,7 +1474,19 @@ function InputRenderer({ type, checked, node: _node, ...rest }: React.InputHTMLA
     return <InteractiveTaskCheckbox initialChecked={!!checked} />;
 }
 
+function TagRenderer({ node: _node, ...props }: React.HTMLAttributes<HTMLSpanElement> & ExtraProps) {
+    const linked = useContext(InsideLinkContext);
+    if (!props.className?.split(/\s+/).includes("md-tag") || linked) return <span {...props} />;
+    return <span {...props} role="button" tabIndex={0} onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            event.currentTarget.click();
+        }
+    }} />;
+}
+
 const MARKDOWN_COMPONENTS = {
+    span: TagRenderer,
     img: ImgRenderer,
     a: AnchorRenderer,
     pre: PreRenderer,
@@ -1564,8 +1701,10 @@ const MarkdownBlock = memo(function MarkdownBlock({
 
 function MarkdownPreviewImpl({
     content,
+    visible = true,
     liveContent,
     allowReaderEditing = true,
+    allowPropertyEditing = true,
     onLineChange,
     filePath,
     readableLineLength = true,
@@ -1579,18 +1718,26 @@ function MarkdownPreviewImpl({
     onNavigateRelative,
     onRendered,
     docKey = null,
+    docSwapId = 0,
     onReaderSelection,
 }: MarkdownPreviewProps) {
     const { locale } = useI18n();
     const mainRef = useRef<HTMLElement>(null);
     // Per-tab reading positions (see the SWITCH-01 layout effect below).
     const scrollByKeyRef = useRef(new Map<string, { top: number; line: number }>());
-    const lastScrollTopRef = useRef(0);
     const lastTopLineRef = useRef(1);
     // How much of a long note is in the DOM. PERF-D1.
     const [renderWindow, setRenderWindow] = useState<RenderWindow>(FIRST_WINDOW);
     // Finishes a jump to a line that was not in the DOM yet.
     const awaitedJumpRef = useRef<{ line: number; land: (list: AnchorList) => void } | null>(null);
+    const pendingLineRef = useRef<{ line: number; until: number } | null>(null);
+    const cancelPendingJump = useCallback(() => {
+        awaitedJumpRef.current = null;
+        pendingLineRef.current = null;
+    }, []);
+    // A pending jump (including the delayed replay of a split handoff)
+    // belongs to one committed document, in one visible pane.
+    useLayoutEffect(cancelPendingJump, [docKey, docSwapId, visible, cancelPendingJump]);
     // Only ever grows within one note: a background step computed before a
     // jump must not take back what the jump brought in.
     const widenWindow = useCallback((to: RenderWindow) => setRenderWindow((prev) => (
@@ -1608,29 +1755,29 @@ function MarkdownPreviewImpl({
     // editing chrome at all, and a single click never makes text editable.
     const [readerAllowed, setReaderAllowed] = useState(getReaderEditing);
     const [readerSession, setReaderSession] = useState(false);
-    const canEditInReader = readerAllowed && !!allowReaderEditing && !!onContentChange;
+    const canEditInReader = visible && readerAllowed && !!allowReaderEditing && !!onContentChange;
     const readerEditing = readerSession && canEditInReader;
     const [readerLink, setReaderLink] = useState<string | null>(null);
     const [readerLinkError, setReaderLinkError] = useState("");
-
-    // lineCount is derived here (instead of being passed as a prop) so the
-    // preview's count happens once against the same `content` we render,
-    // without allocating a split-lines array (PERF-B5).
-    const lineCount = useMemo(() => countNewlines(content) + 1, [content]);
 
     // Latest content via ref so handleTaskToggle (and therefore the components
     // map) stays reference-stable across keystrokes — without this the map is
     // rebuilt every edit, forcing react-markdown to treat every renderer as new
     // and defeating the deferred render below. PREVIEW-06.
     const contentRef = useRef(liveContent ?? content);
-    contentRef.current = liveContent ?? content;
-
     const renderedContentRef = useRef(content);
     const renderedRef = useRef({ content, fmOffset: 0 });
+    // TASK-07: a suspended render is not what the user clicked. Publish
+    // only after commit, before Reader's layout effect restores its caret.
+    // The snapshot below is computed after consulting the editing session.
+    useLayoutEffect(() => {
+        contentRef.current = liveContent ?? content;
+        renderedContentRef.current = rendered.content;
+    });
     const reader = useReaderEditor({
         enabled: readerEditing,
         docKey, content: liveContent ?? content, contentRef, renderedContentRef, mainRef,
-        onChange: onContentChange, onRendered,
+        getLiveContent, onChange: onContentChange, onRendered,
     });
     const editingBlock = !!reader.active;
     const readerRevision = reader.revision;
@@ -1638,22 +1785,29 @@ function MarkdownPreviewImpl({
     const openReaderLink = () => { setReaderLink(reader.linkHref()); setReaderLinkError(""); };
     useEffect(() => { setReaderLink(null); setReaderLinkError(""); }, [docKey, reader.active?.element]);
     const readerFrozenRef = useRef(false);
-    readerFrozenRef.current = reader.frozen;
     useEffect(() => {
         const refresh = () => setReaderAllowed(getReaderEditing());
-        const start = () => { widenWindow(WHOLE_NOTE); setReaderSession(true); };
+        const start = () => {
+            if (!canEditInReader) return;
+            widenWindow(WHOLE_NOTE);
+            setReaderSession(true);
+        };
         window.addEventListener("paperling:reader-editing-toggle", refresh);
         window.addEventListener("paperling:reader-edit-start", start);
         return () => {
             window.removeEventListener("paperling:reader-editing-toggle", refresh);
             window.removeEventListener("paperling:reader-edit-start", start);
         };
-    }, []);
+    }, [canEditInReader, widenWindow]);
     // A session belongs to one note in one view.
     useEffect(() => { setReaderSession(false); }, [docKey, canEditInReader]);
+    // Notify the shell only after the start handler and reset are in place.
+    useEffect(() => {
+        if (canEditInReader) window.dispatchEvent(new Event("paperling:reader-ready"));
+    }, [canEditInReader, docKey]);
     const stopReaderEditing = () => { reader.finish(); setReaderSession(false); };
     const startReaderEditing = (target: HTMLElement, point: { x: number; y: number }) => {
-        if (!canEditInReader) return;
+        if (!canEditInReader || target.closest("a, button, input, [role=button], .mermaid-rendered")) return;
         // The hook reads `enabled` from the latest render, so the session has
         // to be committed before the block under the pointer can activate.
         // It also works on the whole note, never on a half-rendered one.
@@ -1671,6 +1825,31 @@ function MarkdownPreviewImpl({
         return () => window.removeEventListener("paperling:zoom", handler);
     }, []);
 
+    useEffect(() => { setZoomImage(null); }, [docKey]);
+    useEffect(() => {
+        if (!zoomImage && !readerEditing) return;
+        const back = (event: Event) => {
+            if (event.defaultPrevented) return;
+            event.preventDefault();
+            if (zoomImage) setZoomImage(null);
+            else if (readerLink !== null) setReaderLink(null);
+            else if (reader.active) reader.finish();
+            else stopReaderEditing();
+        };
+        window.addEventListener("paperling:overlay-back", back);
+        return () => window.removeEventListener("paperling:overlay-back", back);
+    }, [zoomImage, readerEditing, readerLink, reader.active, reader.finish]);
+
+    // EXPORT-14. The export/copy pipeline waits for a fresh render. Finish
+    // the current block as Done would (input is already written to source),
+    // keeping the session open. Don't dismiss an unsubmitted link form.
+    useEffect(() => {
+        if (!reader.frozen || readerLink !== null) return;
+        const settle = () => reader.finish();
+        window.addEventListener("paperling:load-all-images", settle);
+        return () => window.removeEventListener("paperling:load-all-images", settle);
+    }, [reader.frozen, reader.finish, readerLink]);
+
     // Esc closes the lightbox. It holds one control, so Tab stays on it, and
     // focus goes back to where it was afterwards. A11Y-04.
     const closeZoomRef = useRef<HTMLButtonElement>(null);
@@ -1679,12 +1858,12 @@ function MarkdownPreviewImpl({
         const before = document.activeElement as HTMLElement | null;
         closeZoomRef.current?.focus();
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") setZoomImage(null);
+            if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setZoomImage(null); }
             else if (e.key === "Tab") e.preventDefault();
         };
-        window.addEventListener("keydown", onKey);
+        window.addEventListener("keydown", onKey, true);
         return () => {
-            window.removeEventListener("keydown", onKey);
+            window.removeEventListener("keydown", onKey, true);
             before?.focus?.({ preventScroll: true });
         };
     }, [zoomImage]);
@@ -1693,6 +1872,7 @@ function MarkdownPreviewImpl({
     const baseDir = useMemo(() => {
         if (!filePath) return null;
         const lastSep = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+        if (lastSep === 0 || (lastSep === 2 && /^[A-Za-z]:/.test(filePath))) return filePath.slice(0, lastSep + 1);
         return lastSep > 0 ? filePath.slice(0, lastSep) : null;
     }, [filePath]);
 
@@ -1719,12 +1899,10 @@ function MarkdownPreviewImpl({
         onNavigateRelative,
         mainRef,
     });
-    actionsRef.current = {
-        handleTaskToggle,
-        onWikilinkClick,
-        onNavigateRelative,
-        mainRef,
-    };
+    useLayoutEffect(() => {
+        readerFrozenRef.current = reader.frozen;
+        actionsRef.current = { handleTaskToggle, onWikilinkClick, onNavigateRelative, mainRef };
+    });
 
     // Parse YAML frontmatter once per content change. We render it as a
     // metadata card and pass the *body* (without the --- block) to the markdown
@@ -1743,7 +1921,6 @@ function MarkdownPreviewImpl({
             : 0;
         return { ...res, fmOffset: offset };
     }, [previewContent]);
-    fmOffsetRef.current = fmOffset;
 
     // Pre-process wikilinks: [[Foo]] and [[Foo|alias]] → [alias](wikilink:Foo).
     // We use a custom href scheme so the link click handler can detect them
@@ -1798,22 +1975,33 @@ function MarkdownPreviewImpl({
     // never blocks the commit that paints the latest keystroke, and React can
     // interrupt + restart this reconcile if newer input arrives. PREVIEW-01.
     const [rendered, setRendered] = useState({ body: renderBody, content, fmOffset });
-    // A tab switch renders the new note in THIS render (not in a background
-    // transition), so the previous note never lingers on screen. SWITCH-01.
-    const [renderedKey, setRenderedKey] = useState(docKey);
-    if (docKey !== renderedKey) {
-        // The DOM still shows the outgoing note here: take its exact reading
-        // offset now (a programmatic scroll may not have fired an event yet).
-        if (mainRef.current) lastScrollTopRef.current = mainRef.current.scrollTop;
-        setRenderedKey(docKey);
-        setRendered({ body: renderBody, content, fmOffset });
+    // Tab switches and showing a frozen preview must commit the new body
+    // before the shell measures source lines for its scroll handoff. A
+    // transition would leave it measuring the previous (or empty) note.
+    const [pane, setPane] = useState({
+        docKey, visible, outgoing: null as { key: string; top: number; line: number } | null,
+    });
+    const switched = docKey !== pane.docKey;
+    if (switched || visible !== pane.visible) {
+        // The outgoing DOM can still be measured now, including a scroll
+        // which hasn't fired an event. After commit a switch to Edit would
+        // make clientHeight zero. Save this snapshot only if we commit.
+        const outgoing = pane.visible && pane.docKey && mainRef.current
+            ? { key: pane.docKey, top: mainRef.current.scrollTop, line: lastTopLineRef.current }
+            : null;
+        setPane({ docKey, visible, outgoing });
+        if (switched || (visible && !reader.frozen)) setRendered({ body: renderBody, content, fmOffset });
+    }
+    if (switched) {
         // Render down to where this note was last read, not further. PERF-D1.
-        awaitedJumpRef.current = null;
-        setRenderWindow({ ...FIRST_WINDOW, line: (docKey && scrollByKeyRef.current.get(docKey)?.line) || 0 });
+        const savedLine = (docKey && scrollByKeyRef.current.get(docKey)?.line) || 0;
+        setRenderWindow({ ...FIRST_WINDOW, line: Math.max(0, savedLine - fmOffset) });
     }
     const renderedBody = rendered.body;
-    renderedContentRef.current = rendered.content;
-    renderedRef.current = rendered;
+    useLayoutEffect(() => {
+        fmOffsetRef.current = rendered.fmOffset;
+        renderedRef.current = rendered;
+    }, [rendered]);
     const [shownReaderRevision, setShownReaderRevision] = useState(readerRevision);
     if (!reader.frozen && shownReaderRevision !== readerRevision) {
         // Finishing/undoing replaces a DOM editing session in one commit. A
@@ -1837,7 +2025,7 @@ function MarkdownPreviewImpl({
     }, [renderBody, content, readerRevision]);
     // After commit: the DOM now shows `rendered.content`. EXPORT-07.
     const onRenderedRef = useRef(onRendered);
-    onRenderedRef.current = onRendered;
+    useLayoutEffect(() => { onRenderedRef.current = onRendered; }, [onRendered]);
     // Top-level blocks of the body (null = render it whole, e.g. footnotes).
     // PERF-02 + PERF-A4: stabilize chunk React keys across in-place edits.
     const rawBlocks = useMemo(() => splitMarkdownBlocks(renderedBody), [renderedBody]);
@@ -1858,12 +2046,28 @@ function MarkdownPreviewImpl({
     // screens at once and the rest in background steps.
     const visibleCount = useMemo(() => (blocks ? visibleBlockCount(blocks, renderWindow) : 0), [blocks, renderWindow]);
     const wholeNoteShown = !blocks || visibleCount === blocks.length;
+    // SYNC-03. Interpolate the last visible block only to the first line
+    // still missing. The full document may contain thousands more lines.
+    // The body, not the latest keystroke, owns the committed line count.
+    const lineCount = useMemo(() => {
+        const next = blocks?.[visibleCount];
+        return next ? next.lineOffset + rendered.fmOffset : countNewlines(rendered.content) + 1;
+    }, [blocks, visibleCount, rendered]);
     const wholeNoteShownRef = useRef(wholeNoteShown);
-    wholeNoteShownRef.current = wholeNoteShown;
+    const visibleRef = useRef(visible);
+    useLayoutEffect(() => {
+        wholeNoteShownRef.current = wholeNoteShown;
+        visibleRef.current = visible;
+    }, [wholeNoteShown, visible]);
     const visibleBlocks = useMemo(() => (blocks && !wholeNoteShown ? blocks.slice(0, visibleCount) : blocks), [blocks, visibleCount, wholeNoteShown]);
     const stepRef = useRef({ chars: FIRST_STEP_CHARS, startedAt: 0 });
     useEffect(() => {
         const step = stepRef.current;
+        // PERF-D3: in Edit, the shell can temporarily supply an empty
+        // note for a newly selected tab. That placeholder must not make
+        // its eventual, potentially huge, preview render in one commit.
+        // Explicit export/print requests still render the entire document.
+        if (!visible) { step.startedAt = 0; return; }
         if (step.startedAt) step.chars = nextStepChars(step.chars, performance.now() - step.startedAt);
         step.startedAt = 0;
         if (wholeNoteShown || !blocks) {
@@ -1879,15 +2083,16 @@ function MarkdownPreviewImpl({
             hasMath(renderedBody) ? loadMathPlugins() : null,
             hasEmojiShortcode(renderedBody) ? loadEmojiNames() : null,
         ]).then(() => {
-            if (cancelled) return;
+            if (cancelled || !visibleRef.current) return;
             // A task of its own: the screen paints and input runs in between.
             timer = window.setTimeout(() => {
+                if (cancelled || !visibleRef.current) return;
                 step.startedAt = performance.now();
                 startBodyTransition(() => widenWindow(widerWindow(blocks, visibleCount, step.chars)));
             }, 0);
         });
         return () => { cancelled = true; window.clearTimeout(timer); };
-    }, [blocks, visibleCount, wholeNoteShown, renderedBody, widenWindow]);
+    }, [visible, blocks, visibleCount, wholeNoteShown, renderedBody, widenWindow]);
     useEffect(() => {
         const renderAll = () => {
             if (!wholeNoteShownRef.current) flushSync(() => widenWindow(WHOLE_NOTE));
@@ -1908,25 +2113,34 @@ function MarkdownPreviewImpl({
             window.removeEventListener("keydown", onKey, true);
         };
     }, [widenWindow]);
+    // EXPORT-13. A complete block list can still contain literal math and
+    // emoji while their chunks load. A failed load leaves readable text in
+    // Reader, but does not silently certify the incomplete export as ready.
+    const pluginsReady = useMemo(() => (
+        (!!mathPlugins || !hasMath(renderedBody)) && (!!emojiNames || !hasEmojiShortcode(renderedBody))
+    ), [renderedBody, mathPlugins, emojiNames]);
+    const ready = wholeNoteShown && pluginsReady && (reader.frozen || rendered.content === content);
     useEffect(() => {
-        if (wholeNoteShown) onRenderedRef.current?.(rendered.content);
-    }, [rendered, wholeNoteShown]);
+        if (ready && !reader.frozen) onRenderedRef.current?.(rendered.content);
+    }, [rendered, ready, reader.frozen, docKey]);
     // A line that is still to be rendered: extend down to it now and land on
     // it once it is there.
     const blocksRef = useRef(blocks);
-    blocksRef.current = blocks;
     const visibleCountRef = useRef(visibleCount);
-    visibleCountRef.current = visibleCount;
+    useLayoutEffect(() => {
+        blocksRef.current = blocks;
+        visibleCountRef.current = visibleCount;
+    }, [blocks, visibleCount]);
     /** True while `line` is below what has been rendered so far. */
     const isLineAhead = useCallback((line: number): boolean => {
         const next = blocksRef.current?.[visibleCountRef.current];
-        return !!next && line > next.lineOffset + fmOffsetRef.current;
+        return !!next && line >= next.lineOffset + fmOffsetRef.current + 1;
     }, []);
     const awaitLine = useCallback((line: number, land: (list: AnchorList) => void): boolean => {
         awaitedJumpRef.current = null;
         if (!isLineAhead(line)) return false;
         awaitedJumpRef.current = { line, land };
-        widenWindow({ chars: 0, line });
+        widenWindow({ chars: 0, line: Math.ceil(line) - fmOffsetRef.current });
         return true;
     }, [isLineAhead, widenWindow]);
 
@@ -1947,6 +2161,9 @@ function MarkdownPreviewImpl({
         if (!readerEditing && !hadTabIndexRef.current) return;
         hadTabIndexRef.current = readerEditing;
         mainRef.current?.querySelectorAll<HTMLElement>("[data-source-line]").forEach((element) => {
+            // Some non-editable blocks, such as the diagram viewer, own
+            // a programmatic focus target across replacement renders.
+            if (element.getAttribute("tabindex") === "-1") return;
             if (readerEditing) element.setAttribute("tabindex", "0");
             else element.removeAttribute("tabindex");
         });
@@ -1957,7 +2174,7 @@ function MarkdownPreviewImpl({
     useLayoutEffect(() => {
         if (markdownBodyRef?.current) dedupeHeadingIds(markdownBodyRef.current);
         else if (mainRef.current) dedupeHeadingIds(mainRef.current);
-    }, [renderedBody, visibleBlocks, mathPlugins, markdownBodyRef]);
+    }, [renderedBody, visibleBlocks, processor, markdownBodyRef, readerRevision]);
 
     // Cached scroll extent (scrollHeight - clientHeight). Reading scrollHeight in
     // the scroll handler forces a synchronous reflow on every event; instead we
@@ -1975,12 +2192,17 @@ function MarkdownPreviewImpl({
         anchorCacheRef.current = null;
         if (el) scrollMaxRef.current = el.scrollHeight - el.clientHeight;
     }, []);
-
     // Source-line anchors for scroll sync, active-line reporting, goto-line,
     // and mode handoff (SYNC-01 / MODE-01 / PERF-B2): read wrapper
     // `data-line-offset` ONCE per `.md-block` instead of `closest()` per node.
     const lineCountRef = useRef(lineCount);
-    lineCountRef.current = lineCount;
+    // A new body can have exactly the old height. Discard anchors before
+    // the parent measures a handoff, even if ResizeObserver won't fire.
+    useLayoutEffect(() => {
+        lineCountRef.current = lineCount;
+        anchorCacheRef.current = null;
+        scrollMaxRef.current = 0;
+    }, [lineCount, rendered, visibleBlocks, visible, processor, readerRevision, readerEditing, readableLineLength]);
     const anchorList = useCallback((allowHidden = false): AnchorList | null => {
         const el = mainRef.current;
         if (!el || (!allowHidden && el.clientHeight === 0)) return null; // hidden pane
@@ -2032,53 +2254,56 @@ function MarkdownPreviewImpl({
         };
     }, []);
 
-    // Track scroll: record per-tab scroll position, update active-line
-    // indicator, and report fraction for split-sync via ONE passive scroll
-    // listener reading refs so edits never detach/re-attach it (PERF-B2).
+    // Track the current line and split-sync fraction via one passive
+    // listener. A suspended render must not redirect the old pane's events.
     const onLineChangeRef = useRef(onLineChange);
-    onLineChangeRef.current = onLineChange;
     const onScrollFractionRef = useRef(onScrollFraction);
-    onScrollFractionRef.current = onScrollFraction;
+    useLayoutEffect(() => {
+        onLineChangeRef.current = onLineChange;
+        onScrollFractionRef.current = onScrollFraction;
+    }, [onLineChange, onScrollFraction]);
     const scrollRafRef = useRef(0);
+    const syncPendingRef = useRef(false);
+    useLayoutEffect(() => { syncPendingRef.current = false; }, [docKey, docSwapId, visible]);
+    const scheduleFrame = useCallback(() => {
+        if (scrollRafRef.current) return;
+        scrollRafRef.current = requestAnimationFrame(() => {
+            scrollRafRef.current = 0;
+            const notifyScroll = syncPendingRef.current;
+            syncPendingRef.current = false;
+            const el = mainRef.current;
+            if (!el || !visibleRef.current) return;
+            const max = scrollMaxRef.current;
+            const fraction = max > 0 ? el.scrollTop / max : 0;
+            const lineCb = onLineChangeRef.current;
+            if (lineCb) {
+                // A stationary viewport can move to another source line as
+                // images load, the column wraps or a new tab is restored.
+                const list = el.scrollTop > 0 ? anchorList() : null;
+                const line = list ? Math.floor(offsetToLine(list, el.scrollTop + 14)) : 1;
+                const currentLine = Math.max(1, Math.min(lineCountRef.current, line));
+                lastTopLineRef.current = currentLine;
+                lineCb(currentLine);
+            }
+            // A layout correction by itself must never move the editor.
+            if (notifyScroll) onScrollFractionRef.current?.(fraction);
+        });
+    }, [anchorList]);
     useEffect(() => {
         const element = mainRef.current;
         if (!element) return;
-
-        const scheduleFrame = () => {
-            if (scrollRafRef.current) return;
-            scrollRafRef.current = requestAnimationFrame(() => {
-                scrollRafRef.current = 0;
-                const el = mainRef.current;
-                if (!el) return;
-                const max = scrollMaxRef.current;
-                const fraction = max > 0 ? el.scrollTop / max : 0;
-                const lineCb = onLineChangeRef.current;
-                if (lineCb) {
-                    const list = anchorList();
-                    const currentLine = list && list.count > 0
-                        ? Math.max(1, Math.floor(offsetToLine(list, el.scrollTop + 14)))
-                        : (max <= 0 ? 1 : Math.max(1, Math.ceil(fraction * lineCountRef.current)));
-                    lastTopLineRef.current = currentLine;
-                    lineCb(currentLine);
-                }
-                onScrollFractionRef.current?.(fraction);
-            });
-        };
-
         const onScroll = () => {
-            lastScrollTopRef.current = element.scrollTop;
+            syncPendingRef.current = true;
             scheduleFrame();
         };
-
         element.addEventListener("scroll", onScroll, { passive: true });
-        scheduleFrame();
-
         return () => {
             element.removeEventListener("scroll", onScroll);
             if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
             scrollRafRef.current = 0;
+            syncPendingRef.current = false;
         };
-    }, [anchorList]);
+    }, [scheduleFrame]);
 
     // Refresh the cached scroll extent on pane resize (split-divider drag, window
     // resize, reading-width change #320) and whenever the rendered body changes
@@ -2088,11 +2313,11 @@ function MarkdownPreviewImpl({
     // The same observer publishes the pane's usable width, the limit a wide code
     // block may grow to past the reading column (.code-block-inner, RLL-02).
     useEffect(() => {
-        refreshScrollMax();
         const el = mainRef.current;
         if (!el || typeof ResizeObserver === "undefined") return;
         const onResize = () => {
             refreshScrollMax();
+            if (visibleRef.current) scheduleFrame();
             // Zero width: the pane is hidden (Code view), nothing to measure.
             if (el.clientWidth > 0) el.style.setProperty("--preview-wide-max", `${el.clientWidth - PREVIEW_GUTTERS_PX}px`);
         };
@@ -2102,8 +2327,12 @@ function MarkdownPreviewImpl({
         const col = el.querySelector<HTMLElement>(".preview-column");
         if (col) ro.observe(col);
         return () => ro.disconnect();
-    }, [refreshScrollMax]);
-    useEffect(() => { refreshScrollMax(); }, [renderedBody, visibleBlocks, mathPlugins, readerRevision, refreshScrollMax]);
+    }, [refreshScrollMax, scheduleFrame]);
+    useEffect(() => {
+        if (!visible) return;
+        refreshScrollMax();
+        scheduleFrame();
+    }, [rendered, visibleBlocks, visible, processor, readerRevision, readerEditing, readableLineLength, refreshScrollMax, scheduleFrame]);
     // The awaited part of a long note just landed: finish the jump before it
     // paints. PERF-D1.
     useLayoutEffect(() => {
@@ -2112,22 +2341,21 @@ function MarkdownPreviewImpl({
         awaitedJumpRef.current = null;
         refreshScrollMax();
         const list = anchorList(true);
-        if (list && list.count > 0) jump.land(list);
+        if (list) jump.land(list);
     }, [visibleBlocks, anchorList, isLineAhead, refreshScrollMax]);
 
     // Per-tab reading position restore (SWITCH-01).
     useLayoutEffect(() => {
-        const el = mainRef.current;
-        const outgoing = shownKeyRef.current;
-        if (!el || outgoing === docKey) return;
-        shownKeyRef.current = docKey;
         const cache = scrollByKeyRef.current;
-        const visible = el.clientHeight > 0;
+        const { outgoing } = pane;
         if (outgoing) {
-            cache.delete(outgoing);
-            if (visible) cache.set(outgoing, { top: lastScrollTopRef.current, line: lastTopLineRef.current });
+            cache.delete(outgoing.key);
+            cache.set(outgoing.key, { top: outgoing.top, line: outgoing.line });
             while (cache.size > 40) cache.delete(cache.keys().next().value as string);
         }
+        const el = mainRef.current;
+        if (!el || shownKeyRef.current === docKey) return;
+        shownKeyRef.current = docKey;
         const saved = docKey ? cache.get(docKey) : undefined;
         restoredScrollRef.current = visible && saved !== undefined;
         const top = restoredScrollRef.current ? saved!.top : 0;
@@ -2137,57 +2365,58 @@ function MarkdownPreviewImpl({
             awaitedJumpRef.current = { line: Infinity, land: () => { el.scrollTop = top; } };
             widenWindow(WHOLE_NOTE);
         }
-        lastScrollTopRef.current = top;
         lastTopLineRef.current = saved?.line ?? 1;
         refreshScrollMax();
-    }, [docKey, refreshScrollMax, widenWindow]);
+    }, [docKey, pane, visible, refreshScrollMax, widenWindow]);
 
     // Jump-to-line requests from the TOC / command palette (NAV-01). Reuses
     // cached anchorList() binary search (PERF-B2) instead of walking the DOM.
     useEffect(() => {
         const handler = (e: Event) => {
+            if (!visibleRef.current || (e as CustomEvent).detail?.pane === "editor") return;
             // The tab switch already restored the exact reading position.
             if ((e as CustomEvent).detail?.source === "tab-restore" && restoredScrollRef.current) return;
             const line = Number((e as CustomEvent).detail?.line);
             const container = mainRef.current;
             if (!container || !Number.isFinite(line) || line < 1) return;
+            cancelPendingJump();
             const land = (list: AnchorList) => {
-                let lo = 0, hi = list.count - 1, best = -1;
-                while (lo <= hi) {
-                    const mid = (lo + hi) >> 1;
-                    if (list.lineAt(mid) <= line) { best = mid; lo = mid + 1; }
-                    else hi = mid - 1;
-                }
-                if (best < 0) return;
-                // Land the block a few px below the top edge so active-line
-                // detection (which samples ~14px down) resolves to THIS block.
-                container.scrollTo({ top: list.topAt(best) - 8, behavior: "auto" });
+                // Use the very same interpolation as split sync, including
+                // metadata before the first block and lines inside long code.
+                const top = Math.max(0, lineToOffset(list, line) - 8);
+                container.scrollTo({ top, behavior: "auto" });
             };
             if (awaitLine(line, land)) return;
             const list = anchorList(true);
-            if (list && list.count > 0) land(list);
+            if (list) land(list);
         };
         window.addEventListener("paperling:goto-line", handler);
         return () => window.removeEventListener("paperling:goto-line", handler);
-    }, [anchorList, awaitLine]);
+    }, [anchorList, awaitLine, cancelPendingJump]);
 
     // Snap to the top when a different file is opened, so you don't land
     // mid-document at the previous file's scroll offset. NAV-04.
     useEffect(() => {
         const toTop = (e: Event) => {
+            if (!visibleRef.current || (e as CustomEvent).detail?.pane === "editor") return;
             if ((e as CustomEvent).detail?.source === "tab-restore" && restoredScrollRef.current) return;
-            awaitedJumpRef.current = null;
+            cancelPendingJump();
             if (mainRef.current) mainRef.current.scrollTop = 0;
         };
         window.addEventListener("paperling:scroll-top", toTop);
         return () => window.removeEventListener("paperling:scroll-top", toTop);
-    }, []);
+    }, [cancelPendingJump]);
+
+    // Navigation must not depend on the optional Reader editing setting.
+    // App can replay queued jumps as soon as both listeners are installed.
+    useEffect(() => {
+        if (visible) window.dispatchEvent(new CustomEvent("paperling:preview-ready", { detail: { docKey, docSwapId } }));
+    }, [visible, docKey, docSwapId]);
 
     // A handoff/sync target set just before the body re-renders (switching
     // out of code mode refreshes the preview) is re-applied once the new
     // body lands, so the reader ends up on the right paragraph, not on where
     // that line sat in the stale render.
-    const pendingLineRef = useRef<{ line: number; until: number } | null>(null);
     useEffect(() => {
         const pending = pendingLineRef.current;
         const el = mainRef.current;
@@ -2201,20 +2430,28 @@ function MarkdownPreviewImpl({
     // the toolbar) keep the last one, so "double-click a word, then switch
     // to Edit" works with the mouse as well as with Ctrl+E.
     const onReaderSelectionRef = useRef(onReaderSelection);
-    onReaderSelectionRef.current = onReaderSelection;
+    useLayoutEffect(() => { onReaderSelectionRef.current = onReaderSelection; }, [onReaderSelection]);
     useEffect(() => {
         const onChange = () => {
             const el = mainRef.current;
             const sel = window.getSelection();
-            if (!el || !sel || !sel.anchorNode || !el.contains(sel.anchorNode)) return;
-            if (sel.isCollapsed) {
+            if (!el || !visibleRef.current || !sel || (!el.contains(sel.anchorNode) && !el.contains(sel.focusNode))) return;
+            const text = sel.toString().trim();
+            if (!text || !sel.rangeCount || !el.contains(sel.anchorNode) || !el.contains(sel.focusNode)) {
                 onReaderSelectionRef.current?.(null);
                 return;
             }
-            const anchorEl = sel.anchorNode.nodeType === Node.ELEMENT_NODE ? (sel.anchorNode as Element) : sel.anchorNode.parentElement;
-            const block = anchorEl?.closest("[data-source-line]");
-            const text = sel.toString().trim();
-            if (!block || !text) return;
+            // A backward drag starts at the anchor but selects text from
+            // the earlier endpoint. Source lookup only searches forward.
+            const range = sel.getRangeAt(0);
+            const start = range.startContainer;
+            const node = start.nodeType === Node.ELEMENT_NODE ? start.childNodes[range.startOffset] ?? start : start;
+            const element = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
+            const block = element?.closest("[data-source-line]") ?? element?.querySelector("[data-source-line]");
+            if (!block) {
+                onReaderSelectionRef.current?.(null);
+                return;
+            }
             onReaderSelectionRef.current?.({ line: sourceLineOf(block) + fmOffsetRef.current, text });
         };
         document.addEventListener("selectionchange", onChange);
@@ -2238,18 +2475,25 @@ function MarkdownPreviewImpl({
     useEffect(() => {
         if (!registerScroller) return;
         registerScroller({
+            isPartial: () => !wholeNoteShownRef.current,
+            cancelPendingScroll: cancelPendingJump,
             setFraction: (f: number) => {
-                pendingLineRef.current = null;
+                cancelPendingJump();
                 const el = mainRef.current;
                 if (!el) return;
-                // PERF-B2: reuse cached scrollMaxRef instead of forcing reflow.
-                const max = scrollMaxRef.current || (el.scrollHeight - el.clientHeight);
-                if (max > 0) el.scrollTop = max * f;
+                const snap = () => {
+                    const max = scrollMaxRef.current || (el.scrollHeight - el.clientHeight);
+                    if (max > 0) el.scrollTop = max * f;
+                };
+                // End in the editor means the real end of this note, not
+                // the temporary bottom of a progressive preview.
+                if (isBottomFraction(f) && awaitLine(Infinity, snap)) return;
+                snap();
             },
             getTopLine: () => {
                 const el = mainRef.current;
                 const list = anchorList();
-                return el && list && list.count > 0 ? offsetToLine(list, el.scrollTop) : null;
+                return el && list ? offsetToLine(list, el.scrollTop) : null;
             },
             scrollToLine: (line: number) => {
                 const el = mainRef.current;
@@ -2260,7 +2504,7 @@ function MarkdownPreviewImpl({
             },
         });
         return () => registerScroller(null);
-    }, [registerScroller, anchorList, awaitLine]);
+    }, [registerScroller, anchorList, awaitLine, cancelPendingJump]);
 
     // Block-by-block (PERF-02 + PERF-A4): each wrapper is display:contents (no
     // layout box) and carries the block's line offset; stable keys reconcile
@@ -2286,15 +2530,22 @@ function MarkdownPreviewImpl({
         <>
             <main
                 ref={mainRef}
+                data-preview-pane=""
                 // Focusable (not in the Tab order) so Space / PageDown /
                 // arrows scroll the reader after a tab switch. FOCUS-01.
                 tabIndex={-1}
                 onKeyDown={(event) => {
-                    if (reader.active && !(event.target as HTMLElement).closest("input,textarea,select") && matchesBinding(event.nativeEvent, "link")) {
+                    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                    if (readerLink !== null && event.key === "Escape") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setReaderLink(null);
+                        reader.active?.element.focus({ preventScroll: true });
+                    } else if (reader.active && !(event.target as HTMLElement).closest("input,textarea,select") && matchesBinding(event.nativeEvent, "link")) {
                         event.preventDefault(); openReaderLink();
                     } else if (readerEditing && !reader.active && event.key === "Escape") {
                         // First Escape leaves the block (the hook), the next one the session.
-                        event.preventDefault(); stopReaderEditing();
+                        event.preventDefault(); event.stopPropagation(); stopReaderEditing();
                     } else reader.keyDown(event);
                 }}
                 className="flex-1 overflow-y-auto bg-[var(--bg-primary)] transition-colors outline-none"
@@ -2338,17 +2589,22 @@ function MarkdownPreviewImpl({
                             key={docKey ?? "__no_doc__"}
                             data={frontmatter}
                             complexKeys={complexKeys}
-                            editable={!!onContentChange && !editingBlock}
-                            onChangeKey={(key, val) => {
-                                if (!onContentChange) return;
-                                const edited = updateFrontmatterKey(previewContent, key, val);
-                                const next = rebaseEdit(previewContent, edited, getLiveContent?.() ?? contentRef.current);
-                                if (next !== null) onContentChange(next);
+                            editable={allowPropertyEditing && !!onContentChange && !editingBlock}
+                            onChangeKey={(key, expected, val) => {
+                                if (!onContentChange || !allowPropertyEditing) return false;
+                                const live = getLiveContent?.() ?? contentRef.current;
+                                const current = parseFrontmatter(live);
+                                if (!current.hasFrontmatter || current.complexKeys?.includes(key) ||
+                                    JSON.stringify(current.data[key]) !== JSON.stringify(expected)) return false;
+                                const next = updateFrontmatterKey(live, key, val);
+                                return next !== live && onContentChange(next) !== false;
                             }}
                         />
                     )}
                     <div
                         className="markdown-body"
+                        data-pending={ready && !reader.frozen ? undefined : ""}
+                        aria-busy={!ready}
                         ref={markdownBodyRef}
                         dir={textDirection === "auto" ? undefined : textDirection}
                         onPointerDown={(event) => reader.begin(event.target as HTMLElement, { x: event.clientX, y: event.clientY })}
@@ -2367,7 +2623,12 @@ function MarkdownPreviewImpl({
                         }}
                         onDrop={(event) => { if (reader.active) event.preventDefault(); }}
                         onClickCapture={(event) => {
-                            if (!readerEditing) return;
+                            if (!readerEditing) {
+                                // A link can force the rest of a long note to render
+                                // synchronously, completing an older jump mid-click.
+                                if ((event.target as Element).closest("a")) cancelPendingJump();
+                                return;
+                            }
                             if ((event.target as HTMLElement).closest("a")) { event.preventDefault(); event.stopPropagation(); }
                             if (!reader.active) return;
                             if ((event.target as HTMLElement).closest("a, button, input")) event.preventDefault();
@@ -2375,6 +2636,7 @@ function MarkdownPreviewImpl({
                         }}
                         // #tag pills: search the folder for the tag. SYNTAX-02.
                         onClick={(e) => {
+                            if ((e.target as HTMLElement).closest("a")) return;
                             const tag = (e.target as HTMLElement).closest<HTMLElement>(".md-tag")?.dataset.tag;
                             if (tag) window.dispatchEvent(new CustomEvent("paperling:search", { detail: { query: `#${tag}` } }));
                         }}
@@ -2382,9 +2644,11 @@ function MarkdownPreviewImpl({
                         <LanguageContext.Provider value={`${locale} ${t("preview.copyCode")}`}>
                         <PreviewActionsContext.Provider value={actionsRef}>
                         <BaseDirContext.Provider value={baseDir}>
+                        <TasksEditableContext.Provider value={!!onContentChange && allowPropertyEditing && !readerEditing}>
                         <TocContext.Provider value={tocValue}>
                         {bodyElements}
                         </TocContext.Provider>
+                        </TasksEditableContext.Provider>
                         </BaseDirContext.Provider>
                         </PreviewActionsContext.Provider>
                         </LanguageContext.Provider>
@@ -2422,14 +2686,14 @@ function MarkdownPreviewImpl({
     );
 }
 
-// Custom comparator ignores unused legacy props (`fileName`, `fileSize`,
-// `onEditClick`) so App re-renders that only update `fileSize` on live typing
-// don't re-render MarkdownPreview while `content` is still debounced.
 function arePreviewPropsEqual(prev: MarkdownPreviewProps, next: MarkdownPreviewProps): boolean {
     return (
         prev.content === next.content &&
+        prev.visible === next.visible &&
         prev.liveContent === next.liveContent &&
         prev.allowReaderEditing === next.allowReaderEditing &&
+        prev.allowPropertyEditing === next.allowPropertyEditing &&
+        prev.getLiveContent === next.getLiveContent &&
         prev.readableLineLength === next.readableLineLength &&
         prev.onLineChange === next.onLineChange &&
         prev.filePath === next.filePath &&
@@ -2442,6 +2706,7 @@ function arePreviewPropsEqual(prev: MarkdownPreviewProps, next: MarkdownPreviewP
         prev.onNavigateRelative === next.onNavigateRelative &&
         prev.onRendered === next.onRendered &&
         prev.docKey === next.docKey &&
+        prev.docSwapId === next.docSwapId &&
         prev.onReaderSelection === next.onReaderSelection
     );
 }

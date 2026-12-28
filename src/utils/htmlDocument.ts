@@ -25,6 +25,7 @@ import { isUnsafeRelativePath } from "./documentPaths";
  *  thousands of assets can't stall the app or balloon the srcdoc string. */
 const MAX_LOCAL_IMAGES = 200;
 const MAX_LOCAL_STYLESHEETS = 20;
+const MAX_STYLESHEET_BYTES = 1024 * 1024; // Mirrors the scoped native read_file limit.
 const MAX_LOCAL_ASSET_BYTES = 32 * 1024 * 1024;
 
 const IMAGE_MIME: Record<string, string> = {
@@ -57,7 +58,7 @@ export interface HtmlDocumentOptions {
 /** The policy written into the page's head. */
 export function htmlViewCsp(allowRemoteImages: boolean): string {
     const images = allowRemoteImages ? "data: https:" : "data:";
-    return `default-src 'none'; img-src ${images}; style-src 'unsafe-inline'; font-src data:; media-src data:`;
+    return `default-src 'none'; img-src ${images}; style-src 'unsafe-inline'; font-src data:; media-src data:; base-uri 'none'; form-action 'none'`;
 }
 
 /** A relative reference that may be read from the document's folder, cleaned
@@ -69,7 +70,8 @@ export function localAssetPath(ref: string | null): string | null {
     let decoded = path;
     try { decoded = decodeURIComponent(path); } catch { /* keep the raw path */ }
     // One spelling per file: `a/./b.png` and `a//b.png` are the same picture.
-    return isUnsafeRelativePath(decoded) ? null : decoded.split("/").filter((part) => part !== "" && part !== ".").join("/");
+    if (isUnsafeRelativePath(decoded) || /[:\u0000-\u001f]/.test(decoded)) return null;
+    return decoded.split(/[\\/]/).filter((part) => part !== "" && part !== ".").join("/") || null;
 }
 
 function bytesToDataUrl(bytes: ArrayBuffer, mime: string): string {
@@ -100,12 +102,16 @@ async function inlineLocalAssets(doc: Document, baseDir: string, assets: HtmlAss
     const sheets = [...doc.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet"][href]')].slice(0, MAX_LOCAL_STYLESHEETS);
     await Promise.all(sheets.map(async (link) => {
         const rel = localAssetPath(link.getAttribute("href"));
-        if (!rel || !/\.css$/i.test(rel)) return;
+        if (!rel || !/\.css$/i.test(rel) || link.hasAttribute("disabled") || link.relList.contains("alternate")) return;
         try {
             const css = await readTextOnce(rel);
-            if (css.length > budget) return;
-            budget -= css.length;
+            if (css.length > MAX_STYLESHEET_BYTES) return;
+            const size = new TextEncoder().encode(css).byteLength;
+            if (size > MAX_STYLESHEET_BYTES || size > budget) return;
+            budget -= size;
             const style = doc.createElement("style");
+            const media = link.getAttribute("media");
+            if (media) style.setAttribute("media", media);
             // Neutralize any literal `</style` sequence so HTML serialization of the
             // srcdoc document cannot break out of the <style> element. SEC-05.
             style.textContent = css.replace(/(<\/)(style)/gi, "\\3c /$2");
@@ -140,7 +146,7 @@ async function inlineLocalAssets(doc: Document, baseDir: string, assets: HtmlAss
         const rel = localAssetPath(img.getAttribute("src"));
         if (!rel) return;
         const mime = IMAGE_MIME[rel.split(".").pop()?.toLowerCase() ?? ""];
-        if (!mime) return;
+        if (typeof mime !== "string") return;
         try {
             const image = await readImageOnce(rel, mime);
             if (!image || image.byteLength > budget) return;
@@ -148,6 +154,32 @@ async function inlineLocalAssets(doc: Document, baseDir: string, assets: HtmlAss
             img.setAttribute("src", image.dataUrl);
         } catch { /* the broken-image icon is the honest result */ }
     }
+}
+
+/**
+ * A srcdoc has no URL for files beside the page. A matching <source> or
+ * srcset containing one of those references can hide a working <img src>
+ * even after we embed it. Keep only resolved candidates. URL tokens can
+ * contain commas (notably data:image/...), so plain split(",") loses data.
+ */
+function resolvedImageCandidates(srcset: string): string {
+    const candidates: string[] = [];
+    const url = /[^,\t\n\f\r ][^\t\n\f\r ]*/g;
+    let token: RegExpExecArray | null;
+    while ((token = url.exec(srcset))) {
+        let end = url.lastIndex;
+        if (token[0].endsWith(",")) {
+            while (srcset[end - 1] === ",") end--;
+        } else {
+            const comma = srcset.indexOf(",", end);
+            end = comma < 0 ? srcset.length : comma;
+            url.lastIndex = end;
+        }
+        if (/^(?:https:\/\/|data:image\/)/i.test(token[0])) {
+            candidates.push(srcset.slice(token.index, end).trimEnd());
+        }
+    }
+    return candidates.join(", ");
 }
 
 function doctypeOf(doc: Document): string {
@@ -164,7 +196,21 @@ function doctypeOf(doc: Document): string {
 export async function buildHtmlDocument(html: string, options: HtmlDocumentOptions): Promise<string> {
     const doc = new DOMParser().parseFromString(html, "text/html");
 
-    doc.querySelectorAll("script, base, meta[http-equiv]").forEach((el) => el.remove());
+    doc.querySelectorAll('script, base, meta[http-equiv], meta[name="referrer"], iframe, object, embed').forEach((el) => el.remove());
+    const policy = doc.createElement("meta");
+    policy.name = "referrer";
+    policy.content = "no-referrer";
+    doc.head.prepend(policy);
+    doc.querySelectorAll("img").forEach((img) => {
+        img.setAttribute("referrerpolicy", "no-referrer");
+        if (localAssetPath(img.getAttribute("src"))) img.removeAttribute("srcset");
+    });
+    doc.querySelectorAll("img[srcset], picture source").forEach((el) => {
+        const candidates = options.allowRemoteImages ? resolvedImageCandidates(el.getAttribute("srcset") ?? "") : "";
+        if (candidates) el.setAttribute("srcset", candidates);
+        else if (el.localName === "source") el.remove();
+        else el.removeAttribute("srcset");
+    });
 
     if (options.baseDir && options.assets) {
         await inlineLocalAssets(doc, options.baseDir, options.assets);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { buildHtmlDocument, type HtmlAssetReader } from "../utils/htmlDocument";
 import { parentDirectory } from "../utils/documentPaths";
@@ -15,7 +15,12 @@ const assets: HtmlAssetReader = {
     readImage: (baseDir, relPath) => invoke<ArrayBuffer>("read_image_file", { baseDir, relPath }),
     readText: async (baseDir, relPath) => {
         const sep = baseDir.includes("\\") ? "\\" : "/";
-        const data = await invoke<{ content: string }>("read_file", { path: `${baseDir.replace(/[/\\]+$/, "")}${sep}${relPath}` });
+        // HTML-08. The native reader also checks containment after resolving
+        // symlinks. The lexical checks in localAssetPath are only the first pass.
+        const data = await invoke<{ content: string }>("read_file", {
+            path: `${baseDir.replace(/[/\\]+$/, "")}${sep}${relPath}`,
+            stylesheetRoot: baseDir,
+        });
         return data.content;
     },
 };
@@ -29,9 +34,14 @@ const assets: HtmlAssetReader = {
  */
 export function HtmlPreview({ content, fileName, filePath }: HtmlPreviewProps) {
     const { t } = useI18n();
-    const [srcDoc, setSrcDoc] = useState<string | null>(null);
-    const [failed, setFailed] = useState(false);
     const [remoteImages, setRemoteImages] = useState(getRemoteImages);
+    // A single frame belongs to a specific file, revision and image policy.
+    // Hide it during the first render of a new request, before effects run.
+    const request = useMemo(() => ({ content, filePath, remoteImages }), [content, filePath, remoteImages]);
+    const [result, setResult] = useState<{ request: typeof request; srcDoc: string | null }>();
+    const current = result?.request === request ? result : undefined;
+    const srcDoc = current?.srcDoc ?? null;
+    const failed = current?.srcDoc === null;
 
     useEffect(() => {
         const onToggle = () => setRemoteImages(getRemoteImages());
@@ -41,14 +51,16 @@ export function HtmlPreview({ content, fileName, filePath }: HtmlPreviewProps) {
 
     useEffect(() => {
         let cancelled = false;
-        buildHtmlDocument(content, { baseDir: parentDirectory(filePath), allowRemoteImages: remoteImages, assets })
-            .then((doc) => { if (!cancelled) { setSrcDoc(doc); setFailed(false); } })
-            .catch((err) => {
-                console.error("Failed to prepare HTML view:", err);
-                if (!cancelled) setFailed(true);
-            });
+        buildHtmlDocument(request.content, {
+            baseDir: parentDirectory(request.filePath),
+            allowRemoteImages: request.remoteImages,
+            assets,
+        }).then(
+            (doc) => { if (!cancelled) setResult({ request, srcDoc: doc }); },
+            () => { if (!cancelled) setResult({ request, srcDoc: null }); },
+        );
         return () => { cancelled = true; };
-    }, [content, filePath, remoteImages]);
+    }, [request]);
 
     return (
         <main className="flex-1 min-h-0 flex flex-col bg-white" data-html-preview>
@@ -59,6 +71,7 @@ export function HtmlPreview({ content, fileName, filePath }: HtmlPreviewProps) {
                 <iframe
                     title={t("htmlPreview.renderedTitle", { name: fileName })}
                     sandbox=""
+                    referrerPolicy="no-referrer"
                     srcDoc={srcDoc}
                     className="flex-1 w-full border-0 bg-white"
                 />

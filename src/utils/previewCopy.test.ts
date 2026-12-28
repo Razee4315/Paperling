@@ -58,3 +58,12 @@ describe("preview copy. COPY-01", () => {
         expect(writeCleanSelection(sel, root, transfer)).toBe(false);
     });
 });
+
+it("does not carry hidden sources or editing controls in a partial selection", () => {
+    const root = mount('<p contenteditable="true" data-placeholder="Type"><a data-md-src="[[Private|Label]]" data-wikilink="Private">Label</a></p>');
+    const range = document.createRange();
+    range.selectNodeContents(root.querySelector("a")!);
+    const html = selectionFragment(range, root).innerHTML;
+    expect(html).toContain("Label");
+    expect(html).not.toMatch(/Private|contenteditable|data-placeholder|data-md-src/);
+});

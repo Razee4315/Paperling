@@ -5,7 +5,7 @@ const STYLE_ID = "paperling-custom-css";
 
 /** Last in <head>, so it wins over the app's own styles of equal specificity. */
 function applyCustomCss(css: string) {
-    const existing = document.getElementById(STYLE_ID);
+    const existing = document.head.querySelector<HTMLStyleElement>(`style#${STYLE_ID}`);
     if (!css.trim()) {
         existing?.remove();
         return;
@@ -16,12 +16,17 @@ function applyCustomCss(css: string) {
     if (!existing) document.head.appendChild(style);
 }
 
-/** Settings → Appearance → Custom CSS, the user's own styles. THEME-05. */
+/** Settings → Editor → Custom CSS, the user's own styles. THEME-05. */
 export function useCustomCss() {
     useEffect(() => {
         const apply = () => applyCustomCss(getCustomCss());
         apply();
         window.addEventListener("paperling:custom-css-change", apply);
-        return () => window.removeEventListener("paperling:custom-css-change", apply);
+        return () => {
+            window.removeEventListener("paperling:custom-css-change", apply);
+            // The crash-recovery UI must remain usable even if a custom
+            // stylesheet accidentally hid or restyled the entire workspace.
+            applyCustomCss("");
+        };
     }, []);
 }

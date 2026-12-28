@@ -57,3 +57,34 @@ describe("extractHeadings (TOC-03)", () => {
         expect(extractHeadings(crlf)).toEqual(expected);
     });
 });
+
+it("uses the same YAML, hidden comment and custom heading rules as Reader", () => {
+    const note = "---\n# Actual\n\n---\n%%\n# Private\n%%\n\nName {#custom}\n===\n\n# Bad {#2bad}";
+    expect(extractHeadings(note)).toEqual([
+        { text: "Actual", line: 2, level: 1 },
+        { text: "Name", line: 9, level: 1, customId: "custom" },
+        { text: "Bad {#2bad}", line: 12, level: 1 },
+    ]);
+});
+
+describe("HTML comment blocks (TOC-07)", () => {
+    it("omits hidden ATX and setext headings and keeps source lines after the comment", () => {
+        const note = [
+            "---", "name: note", "---", "# A", "  <!--", "# hidden", "Hidden", "===",
+            "```", "-->", "Real", "---", "%%", "<!--", "%%", "## B",
+        ].join("\r\n");
+        expect(extractHeadings(note)).toEqual([
+            { text: "A", level: 1, line: 4 },
+            { text: "Real", level: 2, line: 11 },
+            { text: "B", level: 2, line: 16 },
+        ]);
+    });
+
+    it("keeps comment openers in code literal and handles single-line and unclosed comments", () => {
+        const note = [
+            "~~~html", "<!--", "~~~", "    <!--", "`<!--`", "<!-- toc -->", "## Real",
+            "<!-- unfinished", "# private",
+        ].join("\n");
+        expect(extractHeadings(note)).toEqual([{ text: "Real", level: 2, line: 7 }]);
+    });
+});

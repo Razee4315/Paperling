@@ -15,7 +15,8 @@ interface Options {
     contentRef: RefObject<string>;
     renderedContentRef: RefObject<string>;
     mainRef: RefObject<HTMLElement | null>;
-    onChange?: (content: string) => void;
+    getLiveContent?: () => string;
+    onChange?: (content: string) => boolean | void;
     onRendered?: (content: string) => void;
 }
 
@@ -64,18 +65,33 @@ function stampIslands(element: HTMLElement, source: string, precomputed?: readon
  * task list. Items that appear during the edit get an unchecked box; an
  * existing item whose box the user deleted on purpose is left alone. */
 const knownItems = new WeakSet<Element>();
+const newTaskBoxes = new WeakMap<Element, HTMLInputElement>();
 function completeTaskItems(element: HTMLElement) {
+    const name = (item: Element) => item.textContent?.trim().split("\n", 1)[0] || t("formatToolbar.taskList");
     element.querySelectorAll("li").forEach((item) => {
-        const fresh = !knownItems.has(item);
+        if (knownItems.has(item)) {
+            // Only boxes created by this session need a live name. Avoid
+            // walking every existing task's subtree on each keystroke.
+            const box = newTaskBoxes.get(item);
+            if (box && item.contains(box)) {
+                const label = name(item);
+                if (box.getAttribute("aria-label") !== label) box.setAttribute("aria-label", label);
+            }
+            return;
+        }
         knownItems.add(item);
-        if (!fresh || !item.classList.contains("task-list-item") || item.querySelector(":scope > input[type='checkbox']")) return;
+        if (!item.classList.contains("task-list-item") ||
+            item.querySelector(":scope > input[type='checkbox'], :scope > p > input[type='checkbox']")) return;
+        // A browser-created item has no source line until the block is
+        // committed. Expose its state but don't advertise an inert action.
         const box = document.createElement("input");
         box.type = "checkbox";
-        box.className = "mr-2 cursor-pointer accent-[var(--accent)]";
+        box.disabled = true;
+        box.className = "me-2 accent-[var(--accent)]";
+        box.setAttribute("aria-label", name(item));
+        newTaskBoxes.set(item, box);
         box.setAttribute(READER_ISLAND_ATTR, "[ ]");
         box.setAttribute("contenteditable", "false");
-        // Not React's checkbox: it has no source line until the edit is saved.
-        box.addEventListener("click", (event) => event.preventDefault());
         // An empty new item holds only the browser's placeholder <br> with the
         // caret in front of it. Left alone, typing would land before the box
         // and the <br> would be saved as a hard line break.
@@ -106,14 +122,24 @@ function textOffset(element: HTMLElement, node: Node, offset: number): number {
 function textPoint(element: HTMLElement, offset: number): [Node, number] {
     let remaining = Math.max(0, offset);
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    // Cursor offsets count island text too (including KaTeX's nested
+    // nodes). Keep that coordinate system but land on an editable edge.
+    // A caret inside a leading highlight cannot accept keyboard input.
+    const point = (node: Node, index: number): [Node, number] => {
+        const island = node.parentElement?.closest<HTMLElement>('[contenteditable="false"]');
+        if (!island?.parentNode || !element.contains(island)) return [node, index];
+        const parent = island.parentNode;
+        const before = Array.prototype.indexOf.call(parent.childNodes, island);
+        return [parent, before + (textOffset(island, node, index) > 0 ? 1 : 0)];
+    };
     let node: Node | null, last: Node | null = null;
     while ((node = walker.nextNode())) {
         const length = node.textContent?.length ?? 0;
-        if (remaining <= length) return [node, remaining];
+        if (remaining <= length) return point(node, remaining);
         remaining -= length;
         last = node;
     }
-    return last ? [last, last.textContent?.length ?? 0] : [element, 0];
+    return last ? point(last, last.textContent?.length ?? 0) : [element, 0];
 }
 
 function selectText(element: HTMLElement, anchor: number, focus = anchor) {
@@ -128,7 +154,9 @@ function selectText(element: HTMLElement, anchor: number, focus = anchor) {
  * per tab and survives finishing; decorations never enter editable content. */
 export function useReaderEditor(options: Options) {
     const latest = useRef(options);
-    latest.current = options;
+    // A concurrent render can be abandoned. Its callbacks do not own the
+    // currently focused DOM block until React actually commits it.
+    useLayoutEffect(() => { latest.current = options; });
     const active = useRef<Active | null>(null);
     const ranges = useRef(new Map<HTMLElement, ReaderEditRange>());
     const uneditable = useRef(new WeakSet<HTMLElement>());
@@ -146,6 +174,7 @@ export function useReaderEditor(options: Options) {
     const [notice, setNotice] = useState("");
     const touch = () => refresh((value) => value + 1);
     const source = () => latest.current.contentRef.current;
+    const sourceCurrent = () => !latest.current.getLiveContent || source() === latest.current.getLiveContent();
     const root = () => latest.current.mainRef.current?.querySelector<HTMLElement>(".markdown-body");
 
     useEffect(() => {
@@ -234,6 +263,7 @@ export function useReaderEditor(options: Options) {
      *  island stamping until an element is actually clicked, navigated to, or
      *  restored by undo/redo. */
     function initialize(): boolean {
+        if (!sourceCurrent()) return false;
         if (snapshot.current != null) return true;
         if (source() !== latest.current.renderedContentRef.current) return false;
         void preloadReaderConverter().catch(() => {});
@@ -325,7 +355,7 @@ export function useReaderEditor(options: Options) {
     }
 
     function begin(target: HTMLElement, point?: { x: number; y: number }) {
-        if (!latest.current.enabled || target.closest("button,input,textarea,select")) return;
+        if (!latest.current.enabled || target.closest("button,input,textarea,select,[role=button],.mermaid-rendered")) return;
         const element = target.closest<HTMLElement>("[data-source-line],[data-reader-block]");
         if (!element) {
             if (target === root() && !parseFrontmatter(source()).body.trim()) appendParagraph();
@@ -357,12 +387,26 @@ export function useReaderEditor(options: Options) {
         while (h.undo.length > 200 || h.undo.reduce((size, entry) => size + entry.change.before.length + entry.change.after.length, 0) > 1_000_000) h.undo.shift();
     }
 
-    function publish(next: string) {
+    function publish(next: string): boolean {
+        // READ-09. The shell can reject a write, e.g. when an AI review
+        // arrives during an input event. Never report that DOM as saved or
+        // leave an undo entry for a change the document did not receive.
+        // READ-11: another input can update the session's live text before
+        // React re-renders, even outside the edited range. Check the entire
+        // basis of this write, including undo, style and structural changes.
+        if (!latest.current.enabled || !latest.current.onChange || !sourceCurrent() || latest.current.onChange(next) === false) {
+            pending.current = null;
+            histories.current.delete(latest.current.docKey);
+            finish();
+            setNotice(t("preview.changedClickAgain"));
+            touch();
+            return false;
+        }
         latest.current.contentRef.current = next;
         history().expected = next;
-        latest.current.onChange?.(next);
         latest.current.onRendered?.(next);
         touch();
+        return true;
     }
 
     function replace(range: ReaderEditRange, replacement: string): { before: string; after: string } | null {
@@ -380,22 +424,22 @@ export function useReaderEditor(options: Options) {
         return { before, after };
     }
 
-    function write(type?: string) {
+    function write(type?: string): boolean {
         const edit = active.current;
-        if (!edit) return;
+        if (!edit) return false;
         completeTaskItems(edit.element);
         const html = cleanHtml(edit.element);
-        if (html === edit.html) return;
+        if (html === edit.html) return true;
         const from = beforeInput.current?.cursor ?? edit.selection;
         const kind = type ?? beforeInput.current?.type ?? "input";
         const changed = replace(edit.range, readerHtmlToMarkdown(html, source().includes("\r\n")));
-        if (!changed) return;
+        if (!changed) return false;
         edit.html = html;
         const to = cursor();
         const group = /^(insertText|deleteContentBackward|deleteContentForward)$/.test(kind) ? `${edit.range.start}:${kind}` : "";
         record(changed.before, changed.after, from, to, group);
         beforeInput.current = null;
-        publish(changed.after);
+        return publish(changed.after);
     }
 
     function undo(redo = false) {
@@ -416,7 +460,11 @@ export function useReaderEditor(options: Options) {
         const position = cursor();
         beforeInput.current = { cursor: position, type: "format" };
         selectText(edit.element, position.anchor, position.focus);
-        document.execCommand(name, false, value);
+        if (!document.execCommand?.(name, false, value)) {
+            beforeInput.current = null;
+            setNotice(t("preview.readerSpecial"));
+            return;
+        }
         write("format");
     }
 
@@ -441,7 +489,8 @@ export function useReaderEditor(options: Options) {
         if (current) current.element.after(paragraph); else root()?.append(paragraph);
         ranges.current.set(paragraph, { start, end: start, source: "" });
         record(before, after, from, { start, anchor: 0, focus: 0 }, "");
-        publish(after); activate(paragraph);
+        if (!publish(after)) return;
+        activate(paragraph);
         paragraph.scrollIntoView?.({ block: "nearest" });
     }
 
@@ -466,7 +515,7 @@ export function useReaderEditor(options: Options) {
         deactivate(); ranges.current.delete(previous); previous.replaceWith(element);
         ranges.current.set(element, { start, end: start + replacement.length, source: replacement });
         record(changed.before, changed.after, from, { ...from, start }, "");
-        publish(changed.after); activate(element, from);
+        if (publish(changed.after)) activate(element, from);
     }
 
     function styleOptions(): string[] {
@@ -504,6 +553,13 @@ export function useReaderEditor(options: Options) {
         if (!edit || !selection?.rangeCount || !/^(P|H[1-6])$/.test(edit.element.tagName)) return false;
         const selected = selection.getRangeAt(0);
         if (!edit.element.contains(selected.commonAncestorContainer)) return false;
+        // A browser may place a selection endpoint inside a non-editable
+        // wikilink or formula. Cloning that range would duplicate its source.
+        const insideIsland = (node: Node) => (node instanceof Element ? node : node.parentElement)?.closest(`[${READER_ISLAND_ATTR}]`);
+        if (insideIsland(selected.startContainer) || insideIsland(selected.endContainer)) {
+            setNotice(t("preview.readerSpecial"));
+            return true;
+        }
         const from = cursor();
         const left = document.createRange(), right = document.createRange();
         left.selectNodeContents(edit.element); left.setEnd(selected.startContainer, selected.startOffset);
@@ -525,8 +581,7 @@ export function useReaderEditor(options: Options) {
         ranges.current.set(nextNode, { start: nextStart, end: nextStart + tail.length, source: tail });
         deactivate();
         record(changed.before, changed.after, from, { start: nextStart, anchor: 0, focus: 0 }, "");
-        publish(changed.after);
-        activate(nextNode);
+        if (publish(changed.after)) activate(nextNode);
         return true;
     }
 
@@ -537,7 +592,12 @@ export function useReaderEditor(options: Options) {
         const item = parent?.closest(edit.element.tagName === "BLOCKQUOTE" ? "p,div" : "li");
         if (!item || item.parentElement !== edit.element || item !== edit.element.lastElementChild || item.textContent?.trim() || item.querySelector("ul,ol,pre,img,table")) return false;
         if (edit.element.children.length === 1) style("P");
-        else { item.remove(); write("structure"); appendParagraph(); }
+        else {
+            item.remove();
+            // A refused list edit ends the session. Do not try to append
+            // a paragraph at the end of the untouched note afterwards.
+            if (write("structure")) appendParagraph();
+        }
         return true;
     }
 
@@ -560,7 +620,13 @@ export function useReaderEditor(options: Options) {
         if (!edit || !neighbor || !/^(P|H[1-6])$/.test(edit.element.tagName) || !/^(P|H[1-6])$/.test(neighbor.tagName)) return false;
         const first = direction < 0 ? neighbor : edit.element, second = direction < 0 ? edit.element : neighbor;
         const a = ranges.current.get(first)!, b = ranges.current.get(second)!;
-        if (!/^\s*$/.test(source().slice(a.end, b.start))) return false; // never erase hidden comments/definitions/media
+        const doc = source();
+        if (a.end > b.start || doc.slice(a.start, a.end) !== a.source || doc.slice(b.start, b.end) !== b.source) {
+            finish();
+            setNotice(t("preview.changedClickAgain"));
+            return true;
+        }
+        if (!/^\s*$/.test(doc.slice(a.end, b.start))) return false; // never erase hidden comments/definitions/media
         const firstText = first.cloneNode(true) as HTMLElement;
         firstText.querySelectorAll("button").forEach((button) => button.remove());
         const from = cursor(), caret = firstText.textContent?.length ?? 0;
@@ -575,13 +641,13 @@ export function useReaderEditor(options: Options) {
         first.replaceChildren(...Array.from(merged.childNodes));
         ranges.current.set(first, { start: a.start, end: a.start + replacement.length, source: replacement });
         record(changed.before, changed.after, from, { start: a.start, anchor: caret, focus: caret }, "");
-        publish(changed.after); activate(first, { anchor: caret, focus: caret });
+        if (publish(changed.after)) activate(first, { anchor: caret, focus: caret });
         return true;
     }
 
     function keyDown(event: ReactKeyboardEvent) {
-        if (!latest.current.enabled || event.nativeEvent.isComposing) return;
-        if ((event.target as HTMLElement).closest("input,textarea,select")) return;
+        if (!latest.current.enabled || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+        if ((event.target as HTMLElement).closest("input,textarea,select,button,[role=button]")) return;
         const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
         if (mod && !event.altKey && (event.key.toLowerCase() === "z" || (!isMac && event.key.toLowerCase() === "y"))) {
             event.preventDefault(); undo(event.shiftKey || event.key.toLowerCase() === "y"); return;
@@ -626,6 +692,9 @@ export function useReaderEditor(options: Options) {
         const main = options.mainRef.current;
         const input = (event: InputEvent) => {
             if (!latest.current.enabled || !active.current || !active.current.element.contains(event.target as Node)) return;
+            // During composition the platform owns the candidate history.
+            // An IME's undo must not undo a committed Reader change.
+            if (event.isComposing && (event.inputType === "historyUndo" || event.inputType === "historyRedo")) return;
             beforeInput.current = { cursor: cursor(), type: event.inputType };
             if (!event.isComposing && event.inputType === "insertParagraph" && /^(P|H[1-6])$/.test(active.current.element.tagName)) { event.preventDefault(); splitParagraph(); }
             else if (!event.isComposing && event.inputType === "insertParagraph" && leaveEmptyItem()) event.preventDefault();
@@ -654,6 +723,7 @@ export function useReaderEditor(options: Options) {
     useLayoutEffect(() => {
         if (shownKey.current !== options.docKey) {
             shownKey.current = options.docKey;
+            setNotice("");
             pending.current = null;
             if (snapshot.current !== null || active.current !== null || ranges.current.size > 0) {
                 finish();

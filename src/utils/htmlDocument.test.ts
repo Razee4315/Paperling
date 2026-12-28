@@ -141,10 +141,60 @@ describe("localAssetPath", () => {
     it("accepts plain relative paths", () => {
         expect(localAssetPath("./a/b.png")).toBe("a/b.png");
         expect(localAssetPath("b.css?x=1#y")).toBe("b.css");
+        expect(localAssetPath("img/a%23b%3Fc.png?v=2#crop")).toBe("img/a#b?c.png");
+        expect(localAssetPath("%2e%2e/hidden.png?v=2")).toBeNull();
     });
     it("refuses URLs, fragments and escapes", () => {
         for (const ref of ["https://x.test/a.png", "data:image/png;base64,AA", "//x.test/a.png", "#a", "", null, "../a.png", "a/../../b.png"]) {
             expect(localAssetPath(ref)).toBeNull();
         }
     });
+});
+
+it("keeps conditional styles conditional and ignores disabled/alternate sheets", async () => {
+    const readText = vi.fn(async () => "p{color:red}");
+    const page = await buildHtmlDocument('<link rel="stylesheet" href="print.css" media="print"><link rel="stylesheet" href="off.css" disabled><link rel="alternate stylesheet" href="alternate.css">', {
+        baseDir: "/site", allowRemoteImages: false, assets: { readText, readImage: vi.fn() },
+    });
+    expect(readText).toHaveBeenCalledTimes(1);
+    expect(parse(page).querySelector("style")?.getAttribute("media")).toBe("print");
+});
+
+it("skips stylesheets larger than one MiB in UTF-8 without suppressing smaller sheets", async () => {
+    const readText = vi.fn(async (_base: string, path: string) => path === "big.css" ? "é".repeat(524289) : "p{color:blue}");
+    const page = await buildHtmlDocument('<link rel="stylesheet" href="big.css"><link rel="stylesheet" href="small.css">', {
+        baseDir: "/site", allowRemoteImages: false, assets: { readText, readImage: vi.fn() },
+    });
+    expect(parse(page).querySelectorAll("style")).toHaveLength(1);
+    expect(parse(page).querySelector("style")?.textContent).toBe("p{color:blue}");
+});
+
+it("avoids sending a referrer and strips competing sources for a local image", async () => {
+    const doc = parse(await build('<meta name="referrer" content="unsafe-url"><img src="local.png" srcset="https://example.com/a.png 2x">'));
+    expect(doc.querySelector('meta[name="referrer"]')?.getAttribute("content")).toBe("no-referrer");
+    expect(doc.querySelector("img")?.hasAttribute("srcset")).toBe(false);
+    expect(localAssetPath("nested%5Cimage.png")).toBe("nested/image.png");
+    expect(localAssetPath("relative/%3Astylesheet.css")).toBeNull();
+});
+
+it.each([true, false])("keeps an embedded fallback usable with unresolved picture sources (remote images: %s)", async (allowRemoteImages) => {
+    const readImage = vi.fn(async () => new TextEncoder().encode("abc").buffer as ArrayBuffer);
+    const page = await buildHtmlDocument(
+        '<picture><source type="image/webp" srcset="image.webp 1x, image@2x.webp 2x"><img src="fallback.png"></picture>',
+        { baseDir: "/site", allowRemoteImages, assets: { readImage, readText: vi.fn() } },
+    );
+    const doc = parse(page);
+    expect(doc.querySelector("picture source")).toBeNull();
+    expect(doc.querySelector("picture img")?.getAttribute("src")).toBe("data:image/png;base64,YWJj");
+    expect(readImage).toHaveBeenCalledExactlyOnceWith("/site", "fallback.png");
+});
+
+it("filters mixed responsive candidates while preserving complete data URLs and permitted HTTPS sources", async () => {
+    const content = '<picture><source media="(min-width: 600px)" srcset="missing.png 1x, https://example.com/a.png 2x">' +
+        '<img src="https://example.com/b.png" srcset="data:image/png;base64,YWJj, ../bad.png 2x, https://example.com/c.png 3x"></picture>';
+    const enabled = parse(await build(content));
+    expect(enabled.querySelector("source")?.getAttribute("srcset")).toBe("https://example.com/a.png 2x");
+    expect(enabled.querySelector("source")?.getAttribute("media")).toBe("(min-width: 600px)");
+    expect(enabled.querySelector("img")?.getAttribute("srcset")).toBe("data:image/png;base64,YWJj, https://example.com/c.png 3x");
+    expect(parse(await build(content, false)).querySelector("source, [srcset]")).toBeNull();
 });

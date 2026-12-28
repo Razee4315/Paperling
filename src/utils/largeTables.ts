@@ -9,12 +9,12 @@
  * with a batch of rows at a time and puts the rows back into one table.
  */
 
+import { tableHeaderWidth } from "./tableModel";
+
 /** Tables with fewer cells than this parse fast enough whole. */
 const LARGE_TABLE_CELLS = 800;
 const BATCH_CELLS = 400;
-const SEPARATOR = /^ {0,3}\|(?:[ \t]*:?-+:?[ \t]*\|)*[ \t]*(?::?-+:?[ \t]*)?$/;
 const ROW = /^ {0,3}\|/;
-const columnCount = (separator: string) => Math.max(1, separator.split("|").length - 2);
 
 export interface TableBatches {
     /** Markdown of each batch: header, separator, some rows, then `tail`. */
@@ -23,14 +23,21 @@ export interface TableBatches {
     lineCount: number;
 }
 
+// TABLE-10. A final pipe is optional. Count delimiter cells exactly,
+// including the last one, and never split an invalid GFM table.
+function batchWidth(lines: readonly string[], start: number, end: number): number {
+    if (end - start < 12 || !ROW.test(lines[start]) || !ROW.test(lines[start + 1])) return 0;
+    const width = tableHeaderWidth(lines[start], lines[start + 1]);
+    if ((end - start) * width < LARGE_TABLE_CELLS) return 0;
+    for (let i = start + 2; i < end; i++) if (!ROW.test(lines[i])) return 0;
+    return width;
+}
+
 /** True when `lines[start..end)` is nothing but one table worth batching.
  *  Every line has to start with a pipe: no other block can begin that way, so
  *  a row can never turn out to be a list, quote or heading that ends the table. */
 export function isLargeTable(lines: readonly string[], start: number, end: number): boolean {
-    if (end - start < 12 || !ROW.test(lines[start]) || !SEPARATOR.test(lines[start + 1])) return false;
-    if ((end - start) * columnCount(lines[start + 1]) < LARGE_TABLE_CELLS) return false;
-    for (let i = start; i < end; i++) if (!ROW.test(lines[i])) return false;
-    return true;
+    return batchWidth(lines, start, end) > 0;
 }
 
 /** Batches for a block that is one large table, optionally followed by a blank
@@ -40,10 +47,11 @@ export function splitLargeTable(text: string): TableBatches | null {
     const lines = text.split("\n");
     let end = lines.findIndex((line) => line.trim() === "");
     if (end === -1) end = lines.length;
-    if (!isLargeTable(lines, 0, end)) return null;
+    const width = batchWidth(lines, 0, end);
+    if (!width) return null;
     const head = `${lines[0]}\n${lines[1]}\n`;
     const tail = end < lines.length ? `\n${lines.slice(end).join("\n")}` : "";
-    const rowsPerBatch = Math.max(5, Math.floor(BATCH_CELLS / columnCount(lines[1])));
+    const rowsPerBatch = Math.max(5, Math.floor(BATCH_CELLS / width));
     const parts: string[] = [];
     for (let row = 2; row < end; row += rowsPerBatch) {
         parts.push(head + lines.slice(row, Math.min(end, row + rowsPerBatch)).join("\n") + tail);

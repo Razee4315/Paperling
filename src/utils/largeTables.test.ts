@@ -27,6 +27,21 @@ describe("splitLargeTable (PERF-D2)", () => {
         for (const part of split.parts) expect(part.endsWith("\n\n[id]: https://example.com")).toBe(true);
     });
 
+    it("counts every column when a large table omits the final pipe", () => {
+        const text = table(200).replace(/\|$/gm, "");
+        const split = splitLargeTable(text)!;
+        expect(split.lineCount).toBe(202);
+        expect(split.parts.map((part) => part.split("\n").length)).toEqual([102, 102]);
+        expect(split.parts.flatMap((part) => part.split("\n").slice(2))).toEqual(text.split("\n").slice(2));
+    });
+
+    it("never batches a bare pipe or mismatched delimiter as a GFM table", () => {
+        const [header, , ...rows] = table(850).split("\n");
+        for (const delimiter of ["|", "|  ", "| --- | --- | --- |", "| - | - | - | - | - |"]) {
+            expect(splitLargeTable([header, delimiter, ...rows].join("\n"))).toBeNull();
+        }
+    });
+
     it("leaves small tables, prose and mixed blocks alone", () => {
         expect(splitLargeTable(table(20))).toBeNull();
         expect(splitLargeTable("text\n" + table(500))).toBeNull();

@@ -18,7 +18,7 @@ const showsPreview = (m: ViewMode) => m === "preview" || m === "split";
  * register/notify callbacks are stable so wiring them into child effects doesn't
  * cause re-registration churn.
  */
-export function useScrollSync(mode: ViewMode): ScrollSyncControls {
+export function useScrollSync(mode: ViewMode, docSwapId = 0): ScrollSyncControls {
   const scrollSyncRef = useRef<ScrollSync | null>(null);
   if (scrollSyncRef.current === null) {
     scrollSyncRef.current = createScrollSync();
@@ -27,10 +27,24 @@ export function useScrollSync(mode: ViewMode): ScrollSyncControls {
   // Dev-only handle for browser-driven verification (see src/dev/fakeTauri.ts).
   if (import.meta.env.DEV) (window as unknown as { __paperlingScrollSync?: unknown }).__paperlingScrollSync = sync;
 
-  // Enable/disable based on view mode.
-  useEffect(() => {
-    scrollSyncRef.current!.setEnabled(mode === "split");
-  }, [mode]);
+  // SYNC-03. Both panes throttle native scroll events to an animation frame,
+  // too late to tell a fresh gesture from the echo of our last write. Record
+  // the gesture at its source, including keyboard and scrollbar scrolling.
+  useLayoutEffect(() => {
+    sync.setEnabled(mode === "split");
+    const intent = (event: Event) => {
+      if (!(event.target instanceof Element)) return;
+      if (event.type === "keydown" && !/^(?:ArrowUp|ArrowDown|PageUp|PageDown|Home|End| |Tab|Enter)$/.test((event as KeyboardEvent).key)) return;
+      if (event.type === "wheel" && (event as WheelEvent).ctrlKey) return;
+      const pane = event.target.closest(".cm-editor, [data-preview-pane]");
+      if (pane) sync.userInput(pane.hasAttribute("data-preview-pane") ? "preview" : "code");
+    };
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"];
+    for (const event of events) document.addEventListener(event, intent, { capture: true, passive: true });
+    return () => {
+      for (const event of events) document.removeEventListener(event, intent, true);
+    };
+  }, [mode, sync]);
 
   // Keep the reader's place across view-mode switches (MODE-01). The pane
   // that was on screen hands its top line to the pane being shown: reading
@@ -45,6 +59,8 @@ export function useScrollSync(mode: ViewMode): ScrollSyncControls {
   // the browser paints: it used to run in a passive effect plus an animation
   // frame, so the first painted frame showed the editor at line 1 and the
   // next one jumped to the reading position.
+  const documentRef = useRef(docSwapId);
+  useEffect(() => () => sync.beginLayout(true), [sync]);
   const prevModeRef = useRef(mode);
   const capturedForRef = useRef(mode);
   if (capturedForRef.current !== mode) {
@@ -55,8 +71,13 @@ export function useScrollSync(mode: ViewMode): ScrollSyncControls {
   useLayoutEffect(() => {
     const prev = prevModeRef.current;
     prevModeRef.current = mode;
-    if (prev === mode) return;
+    const changed = docSwapId !== documentRef.current;
+    if (!changed && prev === mode) return;
+    documentRef.current = docSwapId;
     const controller = scrollSyncRef.current!;
+    controller.beginLayout(changed);
+    // Tab restoration owns the caret and position of a different note.
+    if (changed) return;
     if (showsCode(mode)) {
       // Entering the editor from the reader lands on the paragraph being
       // read and takes focus, so typing starts right there.
@@ -67,7 +88,7 @@ export function useScrollSync(mode: ViewMode): ScrollSyncControls {
       if (!showsPreview(prev)) controller.handoff("code", "preview");
       else controller.handoff("preview", "preview");
     }
-  }, [mode]);
+  }, [mode, docSwapId]);
 
   const registerCodeScroller = useCallback(
     (s: Scroller | null) => scrollSyncRef.current!.register("code", s),

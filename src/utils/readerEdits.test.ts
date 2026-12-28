@@ -1,7 +1,22 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { applyReaderChange, applyReaderEdit, computeLineStarts, preloadReaderConverter, readerChange, readerEditRange, readerHtmlToMarkdown, readerIslands } from "./readerEdits";
+import { stripNoteComments } from "./remarkNoteSyntax";
+
+const splitPercent = "<p>50% <span>%</span><span>%</span> visible <code>%%</code></p>";
+const visiblePercent = "50% &#37;&#37; visible `%%`";
+
+// Never let a previous test's asynchronous preload turn a fallback test
+// into a second assertion against the warm converter.
+async function coldReader() {
+    vi.resetModules();
+    return import("./readerEdits");
+}
 
 describe("Reader block edits (READ-02)", () => {
+    it("keeps split percentages literal before loading the converter (READ-10)", async () => {
+        const { readerHtmlToMarkdown } = await coldReader();
+        expect(readerHtmlToMarkdown(splitPercent, false)).toBe(visiblePercent);
+    });
     it("changes only the selected duplicate paragraph, preserving CRLF, frontmatter and diagrams", () => {
         const original = "---\r\ntitle: Keep\r\n---\r\n\r\nsame **text**\r\n\r\nsame **text**\r\n\r\n```mermaid\r\ngraph TD; A-->B\r\n```\r\n";
         const range = readerEditRange(original, 7, 7, "P")!;
@@ -90,6 +105,7 @@ describe("Reader block edits (READ-02)", () => {
     });
 
     it("produces matching Markdown before and after lazy-loading Turndown (PERF-A3)", async () => {
+        const { readerHtmlToMarkdown, preloadReaderConverter } = await coldReader();
         const samples = [
             "<p>Hello <strong>world</strong> and <em>italic</em> <code>code</code> <del>old</del></p>",
             '<h3>Heading <a href="https://example.com">link</a></h3>',
@@ -100,6 +116,15 @@ describe("Reader block edits (READ-02)", () => {
         await preloadReaderConverter();
         const after = samples.map((html) => readerHtmlToMarkdown(html, false));
         expect(before).toEqual(after);
+    });
+
+    it("keeps loose paragraphs distinct and indented before and after loading Turndown (READ-12)", async () => {
+        const reader = await coldReader();
+        const html = '<ol start="10"><li>\n<p>First</p>\n<p>Second <em>paragraph</em></p>\n</li><li><p>Next</p></li></ol>';
+        const expected = "10. First\r\n\r\n    Second *paragraph*\r\n\r\n11. Next";
+        expect(reader.readerHtmlToMarkdown(html, true)).toBe(expected);
+        await reader.preloadReaderConverter();
+        expect(reader.readerHtmlToMarkdown(html, true)).toBe(expected);
     });
 });
 
@@ -112,6 +137,7 @@ describe("nothing gets lost in a Reader edit", () => {
     });
 
     it("keeps text that looks like HTML or math as text, with both converters (READ-07)", async () => {
+        const { readerHtmlToMarkdown, preloadReaderConverter } = await coldReader();
         const page = "<p>Vec&lt;String&gt; &amp;lt; costs $5 to $10, a &lt; b</p><ol start=\"0\"><li>zero</li></ol>";
         const expected = "Vec\\<String> \\&lt; costs \\$5 to \\$10, a < b\n\n0. zero";
         const before = readerHtmlToMarkdown(page, false);
@@ -121,5 +147,30 @@ describe("nothing gets lost in a Reader edit", () => {
         // Counted over the whole block: the second sign is in bold (READ-08).
         expect(readerHtmlToMarkdown("<p>$5 and <strong>$10</strong></p>", false)).toBe("\\$5 and **\\$10**");
         expect(readerHtmlToMarkdown("<p>only $5</p>", false)).toBe("only $5");
+    });
+});
+
+describe("guarded Reader updates (READ-09)", () => {
+    it("rejects empty stale insertion offsets instead of appending or slicing from the end", () => {
+        for (const start of [-1, 9, 1.5, NaN]) {
+            expect(applyReaderEdit("note", { start, end: start, source: "" }, "!")).toBeNull();
+        }
+    });
+
+    it("does not rewrite substituted emoji names or hide subsequent prose", async () => {
+        expect(readerEditRange("Ship :rocket: now", 1, 1, "P")).toBeNull();
+        expect(readerEditRange("Use `:rocket:` here", 1, 1, "P")).not.toBeNull();
+        const { readerHtmlToMarkdown, preloadReaderConverter } = await coldReader();
+        const literal = "<p>Keep %% visible</p>";
+        expect(readerHtmlToMarkdown(literal, false)).toBe("Keep &#37;&#37; visible");
+        await preloadReaderConverter();
+        expect(readerHtmlToMarkdown(literal, true)).toBe("Keep &#37;&#37; visible");
+    });
+
+    it("protects percentages split across transparent spans after loading the converter (READ-10)", async () => {
+        await preloadReaderConverter();
+        const output = readerHtmlToMarkdown(splitPercent, true);
+        expect(output).toBe(visiblePercent);
+        expect(stripNoteComments(output + "\r\n\r\nNext page")).toBe(output + "\r\n\r\nNext page");
     });
 });

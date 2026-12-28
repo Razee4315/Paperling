@@ -1,14 +1,18 @@
 import { Theme, FontFamily, FontSize } from '../context/ThemeContext';
 import { save } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
+import { checkExportTarget, prepareSaveTarget } from './fileIO';
+import { ReadyMadeError } from './fileErrors';
+import { getRemoteImages } from './persistence';
 import { getFontName, getFontStack } from './fontFamily';
 import { t, formatDate, getLocale } from "../i18n";
 
 // All export writes go through the validated Rust command `write_export_file`
 // (dialog-chosen path, atomic write) instead of the fs plugin, so the webview
 // carries no filesystem permission at all. Issue #91, item 1.
-async function writeExportFile(path: string, data: Uint8Array): Promise<void> {
-    await invoke('write_export_file', { path, data: Array.from(data) });
+async function writeExportFile(path: string, data: Uint8Array, expectedRevision?: string): Promise<void> {
+    checkExportTarget(path);
+    await invoke('write_export_file', { path, data: Array.from(data), expectedRevision });
 }
 
 // Theme color definitions for export
@@ -179,50 +183,10 @@ function generateExportCSS(theme: Theme, font: FontFamily, fontSize: FontSize, c
             margin: 18mm 16mm;
         }
 
-        @media print {
-            html, body {
-                background: #ffffff;
-            }
-            body {
-                padding: 0;
-                max-width: none;
-                color: #171717;
-            }
-            h1, h2, h3, h4, h5, h6, strong, b {
-                color: #111111;
-            }
-            a {
-                color: #0969da;
-            }
-            pre, code {
-                background: #f6f8fa;
-                color: #171717;
-                border-color: #d0d7de;
-            }
-            th {
-                background: #f3f4f6;
-                color: #111111;
-            }
-            blockquote {
-                color: #374151;
-                border-left-color: #d1d5db;
-                background: #f9fafb;
-            }
-            /* Browsers drop background fills when printing unless asked; keep
-               code blocks, table headers and blockquote tints visible. */
-            pre, code, th, blockquote, .hljs, mark {
-                -webkit-print-color-adjust: exact;
-                print-color-adjust: exact;
-            }
-            /* Keep atomic blocks and their headings from splitting awkwardly. */
-            pre, blockquote, table, img, tr, .mermaid-rendered {
-                page-break-inside: avoid;
-                break-inside: avoid;
-            }
-            h1, h2, h3, h4, h5, h6 {
-                page-break-after: avoid;
-                break-after: avoid;
-            }
+        article { overflow-wrap: anywhere; }
+        .table-scroll { overflow-x: auto; }
+        @media screen and (max-width: 600px) {
+            body { padding: 1rem; }
         }
 
         h1 {
@@ -451,7 +415,7 @@ function generateExportCSS(theme: Theme, font: FontFamily, fontSize: FontSize, c
         .mermaid-rendered {
             margin: 1rem 0;
         }
-.mermaid-rendered > svg,
+        .mermaid-rendered > svg,
         .mermaid-sizer > svg {
             width: 100%;
             height: auto;
@@ -492,6 +456,62 @@ function generateExportCSS(theme: Theme, font: FontFamily, fontSize: FontSize, c
             font-size: 0.75rem;
             color: ${colors.textSecondary};
         }
+
+        /* Last in the cascade, including rules with more specific selectors
+           than the bare element names, so dark-theme exports print on white. */
+        @media print {
+            html, body {
+                background: #ffffff;
+            }
+            body {
+                padding: 0;
+                max-width: none;
+                color: #171717;
+            }
+            h1, h2, h3, h4, h5, h6, strong, b {
+                color: #111111;
+            }
+            a {
+                color: #0969da;
+            }
+            pre, code {
+                background: #f6f8fa;
+                color: #171717;
+                border-color: #d0d7de;
+            }
+            th {
+                background: #f3f4f6;
+                color: #111111;
+            }
+            blockquote {
+                color: #374151;
+                border-left-color: #d1d5db;
+                background: #f9fafb;
+            }
+            /* Browsers drop background fills when printing unless asked; keep
+               code blocks, table headers and blockquote tints visible. */
+            pre, code, th, blockquote, .hljs, mark {
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+            /* Keep atomic blocks and their headings from splitting awkwardly. */
+            pre, blockquote, table, img, tr, .mermaid-rendered {
+                page-break-inside: avoid;
+                break-inside: avoid;
+            }
+            h1, h2, h3, h4, h5, h6 {
+                page-break-after: avoid;
+                break-after: avoid;
+            }
+            pre, pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
+            pre code, pre code *, .hljs, .hljs *, .export-footer, dt, .md-tag, .callout, .callout-title {
+                color: #171717;
+                background: transparent;
+            }
+            .table-scroll { overflow: visible; }
+            tr, td, th { border-color: #d0d7de; }
+            img, .mermaid-rendered { max-height: 240mm; object-fit: contain; }
+        }
     `;
 }
 
@@ -509,7 +529,7 @@ export interface PrepareExportOptions {
     lightDiagrams?: boolean;
     /** Optional diagram renderer override (primarily for tests). */
     renderMermaid?: (code: string) => Promise<string>;
-    /** Fold DOCX-specific KaTeX/checkbox flattening into the same DOMParser pass. */
+    /** Fold DOCX-specific KaTeX/checkbox flattening into the same inert parsing pass. */
     forDocx?: boolean;
 }
 
@@ -532,11 +552,10 @@ function applyDocxTransforms(doc: Document, root: HTMLElement): void {
     });
 }
 
-/** The stylesheet prepared for the document being exported. */
+/** All successfully embedded faces. Prepare calls can finish out of order,
+ * so a slower first export must never overwrite a later export's fonts. */
 let katexCssCache: string | null = null;
-/** Every font family asked for so far: an export that is still being prepared must
- *  not lose its letters to a second one that needs other fonts. */
-const katexFamilies = new Set<string>();
+const katexFaces = new Map<string, string>();
 const katexFontCache = new Map<string, string>();
 const KATEX_FONT_URLS = import.meta.glob<string>("/node_modules/katex/dist/fonts/*.woff2", { query: "?url", import: "default" });
 
@@ -561,18 +580,16 @@ export function usedKatexFamilies(css: string, html: string): Set<string> {
  */
 async function loadKatexCss(html: string): Promise<string> {
     const css = (await import("katex/dist/katex.min.css?raw")).default;
-    usedKatexFamilies(css, html).forEach((family) => katexFamilies.add(family));
-    const used = new Set(katexFamilies);
-    const faces = await Promise.all((css.match(/@font-face\{[^}]*\}/g) ?? []).map(async (face) => {
+    const used = usedKatexFamilies(css, html);
+    await Promise.all((css.match(/@font-face\{[^}]*\}/g) ?? []).map(async (face) => {
         const file = /url\(fonts\/(KaTeX_[\w-]+\.woff2)\)/.exec(face)?.[1];
         const family = /font-family:\s*"?(KaTeX_\w+)/.exec(face)?.[1];
-        if (!file || !family || !used.has(family)) return "";
+        if (!file || !family || !used.has(family) || katexFaces.has(file)) return;
         const data = await loadKatexFont(file).catch(() => null);
-        return data ? face.replace(/src:.*(?=\})/, `src:url(${data}) format("woff2")`) : "";
+        if (data) katexFaces.set(file, face.replace(/src:.*(?=\})/, `src:url(${data}) format("woff2")`));
     }));
-    const result = faces.join("") + css.replace(/@font-face\{[^}]*\}/g, "");
-    if (used.size === katexFamilies.size) katexCssCache = result;
-    return result;
+    katexCssCache = Array.from(katexFaces.values()).join("") + css.replace(/@font-face\{[^}]*\}/g, "");
+    return katexCssCache;
 }
 
 async function loadKatexFont(file: string): Promise<string | null> {
@@ -583,7 +600,9 @@ async function loadKatexFont(file: string): Promise<string | null> {
     // The build puts the smallest font into the program as a data address, which
     // our own content policy doesn't let us fetch. It is what we need already.
     if (url.startsWith("data:")) return url;
-    const data = await blobToDataUrl(await (await fetch(url)).blob());
+    const response = await fetch(url);
+    if (!response.ok) return null;
+    const data = await blobToDataUrl(await response.blob());
     katexFontCache.set(file, data);
     return data;
 }
@@ -597,24 +616,56 @@ function blobToDataUrl(blob: Blob): Promise<string> {
     });
 }
 
+function incompleteExport(): ReadyMadeError {
+    return new ReadyMadeError(t("toast.exportIncomplete"));
+}
+
+// EXPORT-15. A queued diagram, save dialog or print frame can outlive the
+// permission in force when the preview was captured. Never publish a stale
+// drawing or start a conversion with different permissions.
+function watchImagePermission(html: string, allowed: boolean) {
+    const relevant = /<(?:img|image|svg)\b|data-mermaid-source=/i.test(html);
+    return () => {
+        if (relevant && getRemoteImages() !== allowed) throw incompleteExport();
+    };
+}
+
 export async function prepareExportHtml(rawHtml: string, opts: PrepareExportOptions = {}): Promise<string> {
-    const doc = new DOMParser().parseFromString(`<div id="__export_root">${rawHtml}</div>`, "text/html");
-    const root = doc.getElementById("__export_root");
-    if (!root) return rawHtml;
+    const { html, checkPermission } = await prepareExport(rawHtml, opts);
+    checkPermission();
+    return html;
+}
 
-    // Preload KaTeX CSS on demand only when the exported HTML actually contains KaTeX markup.
-    const katexCssPromise = !opts.forDocx && rawHtml.includes("katex") ? loadKatexCss(rawHtml) : null;
+async function prepareExport(rawHtml: string, opts: PrepareExportOptions = {}, inlineImages?: Set<string>) {
+    const allowed = getRemoteImages();
+    const checkPermission = watchImagePermission(rawHtml, allowed);
+    // Parse in the inert template document. No live <img> or <picture>
+    // should make a request just because we're inspecting a captured note.
+    const doc = document.createElement("template").content.ownerDocument;
+    const root = doc.createElement("div");
+    root.innerHTML = rawHtml;
+    if (root.querySelector("[data-pending]")) throw incompleteExport();
 
-    root.querySelectorAll("button").forEach((b) => b.remove());
+    root.querySelectorAll("button, [data-copy-exclude]").forEach((b) => b.remove());
     root.querySelectorAll(".material-symbols-outlined").forEach((s) => s.remove());
     // An export started while a paragraph is being edited in Reader carried the
     // editor along: that paragraph could be typed into in the exported page.
     root.querySelectorAll("[contenteditable]").forEach((el) => {
-        ["contenteditable", "role", "tabindex", "aria-label", "spellcheck"].forEach((name) => el.removeAttribute(name));
+        ["contenteditable", "role", "tabindex", "aria-label", "aria-multiline", "spellcheck"].forEach((name) => el.removeAttribute(name));
     });
-    root.querySelectorAll("[data-md-src]").forEach((el) => el.removeAttribute("data-md-src"));
-    // The print view is off screen, where a lazy image may never load. EXPORT-08.
-    root.querySelectorAll("img[loading]").forEach((img) => img.removeAttribute("loading"));
+    root.querySelectorAll("[data-md-src], [data-placeholder], [data-reader-block], [data-line-offset], [data-tag], [tabindex]").forEach((el) => {
+        ["data-md-src", "data-placeholder", "data-reader-block", "data-line-offset", "data-tag", "tabindex"].forEach((name) => el.removeAttribute(name));
+    });
+    root.querySelectorAll('img[role="button"], .md-tag[role="button"]').forEach((el) => {
+        ["role", "aria-label", "aria-haspopup"].forEach((name) => el.removeAttribute(name));
+    });
+    root.querySelectorAll('input[type="checkbox"]').forEach((box) => box.setAttribute("disabled", ""));
+    // Keep the drawing without the zoom transform, keyboard instructions
+    // and scroll position of its interactive viewport.
+    root.querySelectorAll("[data-diagram-view]").forEach((view) => {
+        const drawing = view.querySelector(".mermaid-rendered");
+        if (drawing) view.replaceWith(drawing);
+    });
 
     if (opts.lightDiagrams) {
         const diagrams = Array.from(root.querySelectorAll<HTMLElement>(".mermaid-rendered[data-mermaid-source]"));
@@ -622,14 +673,38 @@ export async function prepareExportHtml(rawHtml: string, opts: PrepareExportOpti
             try {
                 const render = opts.renderMermaid ?? (await import("../components/MermaidBlock")).renderLightMermaidSvg;
                 for (const diagram of diagrams) {
+                    checkPermission();
                     const source = diagram.getAttribute("data-mermaid-source");
-                    if (!source) continue;
-                    try {
-                        diagram.innerHTML = await render(source);
-                    } catch { /* keep the already-rendered SVG if light re-render fails */ }
+                    if (!source?.trim()) throw incompleteExport();
+                    const svg = await render(source);
+                    checkPermission();
+                    diagram.innerHTML = svg;
+                    if (diagram.childElementCount !== 1 || diagram.firstElementChild?.localName !== "svg") {
+                        throw incompleteExport();
+                    }
                 }
-            } catch { /* degrade gracefully when Mermaid isn't available */ }
+            } catch {
+                // The screen SVG can contain HTML labels, a dark palette or
+                // images captured before an opt-out. Never silently reuse it.
+                throw incompleteExport();
+            }
         }
+    }
+
+    // The hidden print view can't rely on lazy loading, or on a browser
+    // choosing the same source we checked. Keep only the actual fallback.
+    root.querySelectorAll("picture source").forEach((source) => source.remove());
+    root.querySelectorAll("[srcset]").forEach((el) => el.removeAttribute("srcset"));
+    for (const image of root.querySelectorAll("img, image")) {
+        image.removeAttribute("loading");
+        const src = imageSource(image);
+        // With auto-loading off, a user can still opt into a single picture.
+        // Distinguish it from a stale capture made before the setting changed.
+        const approved = image.localName === "img" && image.hasAttribute("data-remote-approved") && !image.closest("svg");
+        if (!allowed && /^(?:https?:)?\/\//i.test(src) && !approved) {
+            throw incompleteExport();
+        }
+        image.removeAttribute("data-remote-approved");
     }
 
     // The preview renders wikilinks as href="#" + data-wikilink (the old
@@ -654,7 +729,7 @@ export async function prepareExportHtml(rawHtml: string, opts: PrepareExportOpti
     });
     // The preview renders block by block inside display:contents wrappers
     // (PERF-02); unwrap them so exported HTML is plain markdown output.
-    root.querySelectorAll(".md-block").forEach((wrapper) => wrapper.replaceWith(...Array.from(wrapper.childNodes)));
+    root.querySelectorAll(".md-block, .md-whole").forEach((wrapper) => wrapper.replaceWith(...Array.from(wrapper.childNodes)));
 
     if (opts.forDocx) {
         applyDocxTransforms(doc, root);
@@ -670,20 +745,29 @@ export async function prepareExportHtml(rawHtml: string, opts: PrepareExportOpti
                 const img = blobImages[nextIdx++];
                 const src = img.getAttribute("src") || "";
                 try {
-                    img.setAttribute("src", await blobToDataUrl(await (await fetch(src)).blob()));
-                } catch (err) {
-                    // Blob already revoked or unreadable — leave the src; the alt text
-                    // still communicates what belonged there.
-                    console.warn("Could not inline blob image for export:", err);
+                    const response = await fetch(src);
+                    if (!response.ok) throw new Error("Image unavailable");
+                    img.setAttribute("src", await blobToDataUrl(await response.blob()));
+                } catch {
+                    // A blob URL cannot outlive the app. Fail the export rather
+                    // than reporting a broken, session-dependent file as saved.
+                    throw incompleteExport();
                 }
             }
         });
         await Promise.all(workers);
     }
 
-    if (katexCssPromise) await katexCssPromise;
+    if (!opts.forDocx && root.querySelector(".katex")) await loadKatexCss(rawHtml);
 
-    return root.innerHTML;
+    checkPermission();
+    if (inlineImages) {
+        for (const image of root.querySelectorAll("img, image")) {
+            const src = imageSource(image);
+            if (/^data:image\//i.test(src)) inlineImages.add(src);
+        }
+    }
+    return { html: root.innerHTML, checkPermission };
 }
 
 // Escape HTML entities to prevent XSS in generated HTML
@@ -731,6 +815,7 @@ export function generateHTML(
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Content-Security-Policy" content="${EXPORT_CSP}">
+    <meta name="referrer" content="no-referrer">
     <meta name="generator" content="Paperling">
     <meta name="date" content="${new Date().toISOString()}">
     <title>${safeTitle}</title>
@@ -757,8 +842,8 @@ export async function exportToHTML(
     fontSize: FontSize,
     customFont: string = ''
 ): Promise<boolean> {
-    const title = fileName.replace(/\.(md|markdown)$/i, '');
-    const cleaned = await prepareExportHtml(htmlContent);
+    const title = fileName.replace(/\.(md|markdown|mdown|mkd|mdx|txt|text)$/i, '');
+    const { html: cleaned, checkPermission } = await prepareExport(htmlContent);
     const fullHTML = generateHTML(cleaned, title, theme, font, fontSize, true, customFont);
 
     // Use Tauri save dialog
@@ -768,7 +853,10 @@ export async function exportToHTML(
     });
 
     if (!filePath) return false;
-    await writeExportFile(filePath, new TextEncoder().encode(fullHTML));
+    const target = await prepareSaveTarget(filePath, true);
+    if (!target) return false;
+    checkPermission();
+    await writeExportFile(filePath, new TextEncoder().encode(fullHTML), target.expectedRevision);
     return true;
 }
 
@@ -836,8 +924,8 @@ export async function exportToDocx(
         return false;
     }
 
-    const title = fileName.replace(/\.(md|markdown)$/i, '');
-    const cleaned = await prepareExportHtml(htmlContent, { forDocx: true, lightDiagrams: true });
+    const title = fileName.replace(/\.(md|markdown|mdown|mkd|mdx|txt|text)$/i, '');
+    const { html: cleaned, checkPermission } = await prepareExport(htmlContent, { forDocx: true, lightDiagrams: true });
     // A minimal, unthemed document — the converter maps semantic HTML to Word
     // styles, so we deliberately don't inject the screen theme's colors here.
     const docHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body><article>${cleaned}</article></body></html>`;
@@ -850,12 +938,16 @@ export async function exportToDocx(
     });
     if (!filePath) return false;
 
+    const target = await prepareSaveTarget(filePath, true);
+    if (!target) return false;
+    checkPermission();
     await ensureDocxRuntime();
     const mod = await import('@turbodocx/html-to-docx');
     // The package uses `export =`; the function is the default export under the
     // browser/ESM build. Fall back to the namespace itself for the CJS shape.
     const convert = ((mod as { default?: HtmlToDocx }).default ?? (mod as unknown as HtmlToDocx)) as HtmlToDocx;
 
+    checkPermission();
     const out = await convert(docHtml, null, {
         title,
         creator: 'Paperling',
@@ -871,7 +963,8 @@ export async function exportToDocx(
         out instanceof Blob ? new Uint8Array(await out.arrayBuffer())
         : out instanceof Uint8Array ? out
         : new Uint8Array(out as ArrayBuffer);
-    await writeExportFile(filePath, bytes);
+    checkPermission();
+    await writeExportFile(filePath, bytes, target.expectedRevision);
     return true;
 }
 
@@ -893,21 +986,57 @@ export async function exportToDocx(
 
 const PRINT_FRAME_ID = '__paperling_print_frame';
 
-// Resolve once every <img> has finished loading (or failed) so the print job
-// never captures half-decoded images. Sources are inlined as data: URIs by
-// prepareExportHtml, so this usually settles almost immediately.
-function waitForImages(doc: Document): Promise<void> {
-    const imgs = Array.from(doc.images ?? []);
-    return Promise.all(
-        imgs.map((img) =>
-            img.complete
-                ? Promise.resolve()
-                : new Promise<void>((resolve) => {
-                      img.addEventListener('load', () => resolve(), { once: true });
-                      img.addEventListener('error', () => resolve(), { once: true });
-                  })
-        )
-    ).then(() => undefined);
+function imageSource(image: Element): string {
+    const src = image.localName === "img" ? image.getAttribute("src")
+        : image.getAttribute("href") ?? image.getAttribute("xlink:href");
+    return src?.trim() ?? "";
+}
+
+/** A successful load alone doesn't guarantee that the pixels can be drawn. */
+async function decodeImage(img: HTMLImageElement): Promise<void> {
+    try {
+        if (typeof img.decode === "function") await img.decode();
+        else if (!img.complete) await new Promise<void>((resolve, reject) => {
+            img.addEventListener("load", () => resolve(), { once: true });
+            img.addEventListener("error", () => reject(incompleteExport()), { once: true });
+        });
+        if (!img.naturalWidth) throw incompleteExport();
+    } catch {
+        throw incompleteExport();
+    }
+}
+
+const PRINT_TIMEOUT_MS = 15000;
+
+// Native PDF bypasses the print frame. Decode each unique inline image in
+// isolation before hand-off, never cloning srcset, event handlers, or a
+// picture's <source>. No external URL is probed by this preflight.
+async function validateInlineImages(sources: Set<string>): Promise<void> {
+    if (!sources.size) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
+    const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(incompleteExport()), PRINT_TIMEOUT_MS);
+    });
+    const images = sources.values();
+    const worker = async () => {
+        while (!stopped) {
+            const next = images.next();
+            if (next.done) return;
+            const image = new Image();
+            image.src = next.value;
+            await decodeImage(image);
+        }
+    };
+    try {
+        const workers = Array.from({ length: Math.min(BLOB_INLINE_CONCURRENCY, sources.size) }, worker);
+        await Promise.race([Promise.all(workers), deadline]);
+    } catch {
+        throw incompleteExport();
+    } finally {
+        stopped = true;
+        clearTimeout(timer);
+    }
 }
 
 // Render `html` in a hidden iframe and invoke the webview's native print
@@ -918,7 +1047,8 @@ function waitForImages(doc: Document): Promise<void> {
 // terminal (EXPORT-01: the system dialog is its own feedback), so frame
 // cleanup happens in the background on afterprint or a long reap timer.
 export function printHtmlDocument(html: string): Promise<void> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
+        const checkPermission = watchImagePermission(html, getRemoteImages());
         // Remove any frame left over from a previous (e.g. cancelled) export.
         document.getElementById(PRINT_FRAME_ID)?.remove();
 
@@ -940,11 +1070,13 @@ export function printHtmlDocument(html: string): Promise<void> {
         });
 
         let settled = false;
-        const finish = () => {
-            if (!settled) {
-                settled = true;
-                resolve();
-            }
+        const fail = (reason: unknown) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(safetyTimer);
+            iframe.onload = null;
+            iframe.remove();
+            reject(reason);
         };
 
         // A srcdoc iframe fires `load` twice in WebKit engines: once for the
@@ -952,57 +1084,47 @@ export function printHtmlDocument(html: string): Promise<void> {
         // handler used to call print() on both, stacking two print dialogs
         // (#111). Trigger exactly once, and only on a load whose document
         // actually has content (about:blank has an empty body).
-        let printed = false;
-
-        // If a content-bearing load never arrives, give up instead of hanging
-        // the caller behind a spinner.
-        const safetyTimer = setTimeout(() => {
-            if (!printed) {
-                iframe.remove();
-                finish();
-            }
-        }, 15000);
+        let preparing = false;
+        // Cover the frame load AND fonts/images. A timeout must never hand
+        // off a partial print later, or resolve as if a dialog had appeared.
+        const safetyTimer = setTimeout(() => fail(incompleteExport()), PRINT_TIMEOUT_MS);
 
         iframe.onload = () => {
             const win = iframe.contentWindow;
-            if (!win) {
-                clearTimeout(safetyTimer);
-                iframe.remove();
-                finish();
-                return;
-            }
-            if (printed || !win.document.body || win.document.body.childNodes.length === 0) return;
-            printed = true;
-            clearTimeout(safetyTimer);
-
-            // The frame must outlive the dialog: the print engine reads the
-            // document lazily. Reap it on afterprint when the engine emits
-            // one, or by timer when it doesn't.
-            const reapTimer = setTimeout(() => iframe.remove(), 120000);
-            const reap = () => {
-                win.removeEventListener('afterprint', reap);
-                clearTimeout(reapTimer);
-                // Defer removal a tick: some engines read the document
-                // asynchronously after the dialog closes.
-                setTimeout(() => iframe.remove(), 300);
-            };
-            win.addEventListener('afterprint', reap);
-
+            if (!win) { fail(new ReadyMadeError(t("toast.printUnavailable"))); return; }
+            if (settled || preparing || !win.document.body?.childNodes.length) return;
+            preparing = true;
             Promise.all([
-                win.document.fonts?.ready?.catch(() => undefined),
-                waitForImages(win.document),
+                win.document.fonts?.ready,
+                Promise.all(Array.from(win.document.images, decodeImage)),
             ]).then(() => {
+                if (settled) return;
+                if (!iframe.isConnected || typeof win.print !== "function") {
+                    fail(new ReadyMadeError(t("toast.printUnavailable")));
+                    return;
+                }
+                clearTimeout(safetyTimer);
+
+                // The frame must outlive the dialog while the print engine
+                // reads the document. Some engines never send afterprint.
+                const reapTimer = setTimeout(() => iframe.remove(), 120000);
+                const reap = () => {
+                    win.removeEventListener("afterprint", reap);
+                    clearTimeout(reapTimer);
+                    setTimeout(() => iframe.remove(), 300);
+                };
+                win.addEventListener("afterprint", reap);
                 try {
                     win.focus();
+                    checkPermission();
                     win.print();
-                } catch {
+                    settled = true;
+                    resolve();
+                } catch (error) {
                     reap();
-                } finally {
-                    // Hand-off complete. Unblock the caller regardless of how,
-                    // or whether, the dialog closes.
-                    finish();
+                    fail(error);
                 }
-            });
+            }, fail);
         };
 
         document.body.appendChild(iframe);
@@ -1042,28 +1164,35 @@ export async function exportToPDF(
         return 'cancelled';
     }
 
-    const title = fileName.replace(/\.(md|markdown)$/i, '');
-
-    // Same cleanup as HTML export — strips UI chrome (copy buttons, heading
-    // anchor icons), re-renders diagrams in light palette, and inlines blob: images.
-    const cleaned = await prepareExportHtml(htmlContent, { lightDiagrams: true });
-    const fullHTML = generateHTML(cleaned, title, 'light', font, fontSize, true, customFont);
+    const title = fileName.replace(/\.(md|markdown|mdown|mkd|mdx|txt|text)$/i, '');
 
     const canSaveSilently =
         typeof navigator !== 'undefined' &&
         /Windows|Macintosh/i.test(navigator.userAgent);
+    const inlineImages = canSaveSilently ? new Set<string>() : undefined;
 
-    if (canSaveSilently) {
+    // Same cleanup as HTML export — strips UI chrome (copy buttons, heading
+    // anchor icons), re-renders diagrams in light palette, and inlines blob: images.
+    const { html: cleaned, checkPermission } = await prepareExport(htmlContent, { lightDiagrams: true }, inlineImages);
+    const fullHTML = generateHTML(cleaned, title, 'light', font, fontSize, true, customFont);
+
+    if (inlineImages) {
         const filePath = await save({
             defaultPath: `${title}.pdf`,
             filters: [{ name: 'PDF', extensions: ['pdf'] }],
         });
         // Dialog cancelled — nothing to do.
         if (!filePath) return 'cancelled';
-        await invoke('export_pdf', { html: fullHTML, path: filePath });
+        const target = await prepareSaveTarget(filePath, true);
+        if (!target) return 'cancelled';
+        checkPermission();
+        await validateInlineImages(inlineImages);
+        checkPermission();
+        await invoke('export_pdf', { html: fullHTML, path: filePath, expectedRevision: target.expectedRevision });
         return 'saved';
     }
 
+    checkPermission();
     await printHtmlDocument(fullHTML);
     return 'printing';
 }

@@ -1,16 +1,19 @@
-import { describe, it, expect, vi, type Mock } from "vitest";
+import { afterEach, describe, it, expect, vi, type Mock } from "vitest";
 
 // exportUtils imports Tauri plugins at module load; stub them so the pure
 // HTML-generation helpers can be tested without a Tauri runtime. The functions
 // under test (generateHTML, prepareExportHtml) never call these. Exports write
 // through the Rust command `write_export_file` via invoke (issue #91, item 1) —
 // the fs plugin no longer participates at all.
-vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(), ask: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
-import { save } from "@tauri-apps/plugin-dialog";
+import { ask, save } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
-import { exportToDocx, generateHTML, prepareDocxHtml, prepareExportHtml, printHtmlDocument } from "./exportUtils";
+import { exportToHTML, exportToDocx, exportToPDF, generateHTML, prepareDocxHtml, prepareExportHtml, printHtmlDocument } from "./exportUtils";
+import { describeExportError, ReadyMadeError } from "./fileErrors";
+import { setRemoteImages } from "./persistence";
+import { t } from "../i18n";
 
 const invokeMock = invoke as Mock;
 
@@ -158,6 +161,30 @@ describe("prepareDocxHtml & print contrast", () => {
     });
 });
 
+describe("export destination checks", () => {
+    const path = "C:/tmp/out.html";
+    const run = () => exportToHTML("<p>hi</p>", "out.md", "light", "inter", "medium");
+
+    it("publishes a new HTML file only for a definite missing path", async () => {
+        (save as Mock).mockResolvedValueOnce(path);
+        invokeMock.mockReset().mockRejectedValueOnce("File not found: out.html");
+        expect(await run()).toBe(true);
+        expect(invokeMock).toHaveBeenLastCalledWith("write_export_file", {
+            path, data: expect.any(Array), expectedRevision: undefined,
+        });
+    });
+
+    it("does not convert a failed stat or a denied replacement into permission", async () => {
+        (save as Mock).mockResolvedValueOnce(path).mockResolvedValueOnce(path);
+        invokeMock.mockReset().mockRejectedValueOnce("Failed to read file: denied")
+            .mockResolvedValueOnce({ revision: "one" });
+        (ask as Mock).mockResolvedValueOnce(false);
+        await expect(run()).rejects.toBe("Failed to read file: denied");
+        await expect(run()).resolves.toBe(false);
+        expect(invokeMock.mock.calls.map(([cmd]) => cmd)).toEqual(["get_file_info", "get_file_info"]);
+    });
+});
+
 describe("exportToDocx", () => {
     it("returns false and writes nothing when the save dialog is cancelled", async () => {
         (save as Mock).mockResolvedValueOnce(null);
@@ -169,17 +196,21 @@ describe("exportToDocx", () => {
 
     it("converts the HTML and writes a valid OOXML .docx to the chosen path", async () => {
         (save as Mock).mockResolvedValueOnce("C:/tmp/out.docx");
-        invokeMock.mockClear();
+        (ask as Mock).mockResolvedValueOnce(true);
+        invokeMock.mockReset().mockResolvedValueOnce({ revision: "one" });
         const ok = await exportToDocx(
             "<h1>Title</h1><p>Hello <strong>world</strong></p><ul><li>a</li><li>b</li></ul>",
             "doc.md",
             "dark", "inter", "medium"
         );
         expect(ok).toBe(true);
-        expect(invokeMock).toHaveBeenCalledOnce();
-        // Export writes go through the validated Rust command, not the fs plugin.
-        expect(invokeMock.mock.calls[0][0]).toBe("write_export_file");
-        const { path, data } = invokeMock.mock.calls[0][1];
+        expect(invokeMock).toHaveBeenCalledTimes(2);
+        expect(invokeMock).toHaveBeenNthCalledWith(1, "get_file_info", {
+            path: "C:/tmp/out.docx", withRevision: true, forExport: true,
+        });
+        expect(invokeMock.mock.calls[1][0]).toBe("write_export_file");
+        const { path, data, expectedRevision } = invokeMock.mock.calls[1][1];
+        expect(expectedRevision).toBe("one");
         expect(path).toBe("C:/tmp/out.docx");
         expect(data).toBeInstanceOf(Array);
         // A .docx is a ZIP archive — it must start with the local-file-header
@@ -195,4 +226,167 @@ describe("exportToDocx", () => {
     // takes the runner down); it was verified against the built bundle in a
     // real browser, where conversion fails without the shims and succeeds
     // with them.
+});
+
+describe("export readiness and portability (EXPORT-13)", () => {
+    it("fails if the capture still has placeholders or a stale local image", async () => {
+        await expect(prepareExportHtml('<span data-pending="">Loading</span>')).rejects.toThrow();
+        vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("expired"); }));
+        try {
+            await expect(prepareExportHtml('<img src="blob:expired">')).rejects.toThrow();
+        } finally { vi.unstubAllGlobals(); }
+    });
+
+    it("removes Reader interaction and diagrams' viewport UI but keeps the drawing", async () => {
+        const html = '<div class="md-whole"><p role="textbox" tabindex="0" contenteditable="true" data-placeholder="Type" aria-multiline="true">Text</p>' +
+            '<img role="button" alt="Photo" src="data:image/png,abc" tabindex="0" aria-haspopup="dialog">' +
+            '<div data-diagram-view=""><div data-copy-exclude="">100%</div><div style="width:4000px"><div class="mermaid-rendered"><svg><text>Plot</text></svg></div></div></div></div>';
+        const out = await prepareExportHtml(html);
+        expect(out).toContain("Plot");
+        expect(out).toContain('alt="Photo"');
+        expect(out).not.toMatch(/md-whole|data-placeholder|textbox|tabindex|contenteditable|aria-multiline|aria-haspopup|role="button"|100%|4000px/);
+    });
+
+    it("places print rules after dark code colors and wraps lines on paper", () => {
+        const html = generateHTML("<p>text</p>", "Doc", "dark", "inter", "medium");
+        expect(html.lastIndexOf("@media print")).toBeGreaterThan(html.lastIndexOf(".hljs-keyword"));
+        expect(html).toContain("white-space: pre-wrap");
+    });
+
+    it("rejects a print frame that never becomes ready and cleans it up", async () => {
+        vi.useFakeTimers();
+        try {
+            const rejection = expect(printHtmlDocument("<html><body></body></html>")).rejects.toThrow();
+            await vi.advanceTimersByTimeAsync(15001);
+            await rejection;
+            expect(document.getElementById("__paperling_print_frame")).toBeNull();
+        } finally { vi.useRealTimers(); }
+    });
+});
+
+describe("export hand-off (EXPORT-15)", () => {
+    const drawing = '<div class="mermaid-rendered" data-mermaid-source="graph TD; A-->B"><svg>screen</svg></div>';
+    const inline = "data:image/png;base64,AAAA";
+    const remote = '<img src="https://example.test/photo.png">';
+    const pdf = (html: string) => exportToPDF(html, "out.md", "dark", "inter", "medium");
+
+    afterEach(() => {
+        localStorage.removeItem("paperling:remoteImages");
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+    });
+
+    it("reports a translated failure instead of saving the screen drawing on a light render error", async () => {
+        for (const renderMermaid of [
+            async () => { throw new Error("internal renderer detail"); },
+            async () => "",
+            async () => "<p>not a drawing</p>",
+        ]) {
+            const error = await prepareExportHtml(drawing, { lightDiagrams: true, renderMermaid }).catch((e) => e);
+            expect(error).toBeInstanceOf(ReadyMadeError);
+            expect(describeExportError(error, "PDF")).toBe(t("toast.exportIncomplete"));
+        }
+        expect(await prepareExportHtml(drawing)).toContain("<svg>screen</svg>");
+    });
+
+    it("stops between renderers when automatic loading is revoked", async () => {
+        setRemoteImages(true);
+        const renderMermaid = vi.fn(async () => {
+            setRemoteImages(false);
+            return "<svg>stale</svg>";
+        });
+        await expect(prepareExportHtml(drawing + drawing, { lightDiagrams: true, renderMermaid }))
+            .rejects.toThrow(t("toast.exportIncomplete"));
+        expect(renderMermaid).toHaveBeenCalledOnce();
+        await expect(prepareExportHtml(remote)).rejects.toThrow(t("toast.exportIncomplete"));
+        await expect(prepareExportHtml(remote.replace("<img", '<img data-remote-approved=""'))).resolves.toBe(remote);
+    });
+
+    it.each(["html", "docx"])("does not convert or write a stale %s snapshot after consent changes in the save dialog", async (format) => {
+        setRemoteImages(true);
+        (save as Mock).mockImplementationOnce(async () => {
+            setRemoteImages(false);
+            return "C:/tmp/out." + format;
+        });
+        invokeMock.mockReset().mockRejectedValueOnce("File not found: out." + format);
+        const run = format === "docx" ? exportToDocx : exportToHTML;
+        await expect(run(remote, "out.md", "light", "inter", "medium")).rejects.toThrow(t("toast.exportIncomplete"));
+        expect(invokeMock.mock.calls.map(([cmd]) => cmd)).not.toContain("write_export_file");
+    });
+
+    function nativePdf(decodeProbe: () => Promise<void>) {
+        vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows");
+        (save as Mock).mockResolvedValueOnce("C:/tmp/out.pdf");
+        invokeMock.mockReset().mockRejectedValueOnce("File not found: out.pdf");
+        const probes: string[] = [];
+        vi.stubGlobal("Image", class {
+            complete = true;
+            naturalWidth = 10;
+            set src(value: string) { probes.push(value); }
+            decode = decodeProbe;
+        });
+        return probes;
+    }
+
+    it("checks inline fallback pixels once without probing remote or responsive candidates", async () => {
+        const fetch = vi.fn();
+        vi.stubGlobal("fetch", fetch);
+        const decode = vi.fn(async () => {
+            expect(invokeMock.mock.calls.map(([cmd]) => cmd)).not.toContain("export_pdf");
+        });
+        const probes = nativePdf(decode);
+        const html = '<picture><source srcset="https://example.test/alternate"><img src="' + inline +
+            '" srcset="https://example.test/alternate2"></picture>' + remote + '<svg><image href="' + inline + '"/></svg>';
+        await expect(pdf(html)).resolves.toBe("saved");
+        expect(probes).toEqual([inline]);
+        expect(decode).toHaveBeenCalledOnce();
+        expect(fetch).not.toHaveBeenCalled();
+        const [command, payload] = invokeMock.mock.calls[1];
+        expect(command).toBe("export_pdf");
+        expect(payload.html).toContain(inline);
+        expect(payload.html).toContain("https://example.test/photo.png");
+        expect(payload.html).not.toMatch(/srcset|example\.test\/alternate/);
+    });
+
+    it.each(["failed", "revoked"])("blocks native PDF on %s image decode", async (reason) => {
+        setRemoteImages(true);
+        nativePdf(async () => {
+            if (reason === "failed") throw new Error("decode failed");
+            setRemoteImages(false);
+        });
+        await expect(pdf('<img src="' + inline + '">' + remote)).rejects.toThrow(t("toast.exportIncomplete"));
+        expect(invokeMock.mock.calls.map(([cmd]) => cmd)).toEqual(["get_file_info"]);
+    });
+
+    it("times out an unresponsive decode without any late native hand-off", async () => {
+        vi.useFakeTimers();
+        let finish!: () => void;
+        nativePdf(() => new Promise<void>((resolve) => { finish = resolve; }));
+        const rejection = expect(pdf('<img src="' + inline + '">')).rejects.toThrow(t("toast.exportIncomplete"));
+        await vi.advanceTimersByTimeAsync(15001);
+        await rejection;
+        finish();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(invokeMock.mock.calls.map(([cmd]) => cmd)).toEqual(["get_file_info"]);
+    });
+
+    it("does not print even a complete image if the browser cannot decode it", async () => {
+        const rejection = expect(printHtmlDocument("<body>Photo</body>")).rejects.toThrow(t("toast.exportIncomplete"));
+        const frame = document.getElementById("__paperling_print_frame") as HTMLIFrameElement;
+        const win = frame.contentWindow!;
+        const image = win.document.createElement("img");
+        const decode = vi.fn(async () => { throw new Error("decode failed"); });
+        Object.defineProperties(image, {
+            naturalWidth: { value: 10 }, complete: { value: true }, decode: { value: decode },
+        });
+        win.document.body.appendChild(image);
+        const print = vi.fn();
+        win.print = print;
+        frame.dispatchEvent(new Event("load"));
+        await rejection;
+        expect(decode).toHaveBeenCalledOnce();
+        expect(print).not.toHaveBeenCalled();
+        expect(frame.isConnected).toBe(false);
+    });
 });
