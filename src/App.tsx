@@ -457,9 +457,11 @@ function AppContent() {
   const [savePulse, setSavePulse] = useState(0);
   const zenActiveRef = useRef(false);
   const handleManualSaved = useCallback(() => {
-    if (zenActiveRef.current || IS_MOBILE) showToast(t("toast.saved"), "success");
+    // MOB-09. Match Save As so a quick follow-up save refreshes the same toast.
+    if (IS_MOBILE) showToast(t("toast.fileSaved"), "success");
+    else if (zenActiveRef.current) showToast(t("toast.saved"), "success");
     else setSavePulse((n) => n + 1);
-  }, [showToast]);
+  }, [showToast, t]);
 
   // Restore a tab's mode in the SAME commit as the tab change. Otherwise
   // scroll sync treats the second render as an explicit mode change and

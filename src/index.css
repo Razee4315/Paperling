@@ -1214,8 +1214,10 @@ html.mobile .preview-column {
   padding: 1rem !important;
 }
 
+/* Include editable properties without enlarging task list checkboxes. */
 html.mobile .reader-edit-toolbar :is(button, select, input),
-html.mobile .preview-column button {
+html.mobile .preview-column button,
+html.mobile .preview-column input[type="text"] {
   min-width: 44px;
   min-height: 44px;
 }

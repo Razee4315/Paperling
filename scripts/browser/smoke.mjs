@@ -915,6 +915,9 @@ async function mobile(page) {
     const strip = await bounds(fileStrip(page));
     await bounds(button(page, "Close Welcome.md"), { parent: strip, minimum: 44 });
     await bounds(button(page.locator(".mobile-titlebar"), "Find"), { minimum: 44 });
+    for (const name of ["title", "Add a value to tags"]) {
+        await bounds(page.getByRole("textbox", { name, exact: true }), { minimum: 44 });
+    }
     await capture(page, "phone-reader");
     await menu.tap();
     const popup = page.locator("#mobile-app-menu");
@@ -1198,6 +1201,11 @@ async function phoneSave(page) {
     assert.equal(await saved.getAttribute("aria-disabled"), "true");
     assert.equal(await status.textContent(), "Saved");
     await fileButton(page, "Phone draft.md").waitFor();
+    // Keep the first confirmation alive through the screenshot and axe audit
+    // so a slow runner can still catch two rows for consecutive saves.
+    const stack = page.locator("[data-toast-stack]");
+    const confirmations = stack.getByRole("status");
+    await confirmations.filter({ hasText: /^File saved$/ }).hover();
     await capture(page, "phone-first-saved", { bytes });
 
     await editor.press("ControlOrMeta+End");
@@ -1205,6 +1213,7 @@ async function phoneSave(page) {
     await button(page, phoneSaveNow).press("Enter");
     await saved.waitFor();
     await focused(saved);
+    assert.deepEqual(await confirmations.allTextContents(), ["File saved"], "A second save should refresh one confirmation");
     await capture(page, "phone-keyboard-saved", { bytes: await verifyDisk(page, path, draft + "!") });
 
     // The last command must still scroll into view by keyboard when the
@@ -1214,8 +1223,7 @@ async function phoneSave(page) {
     await page.keyboard.insertText("?");
     await button(page, phoneSaveNow).press("Enter");
     await saved.waitFor();
-    const stack = page.locator("[data-toast-stack]");
-    await stack.getByRole("status").last().hover();
+    await confirmations.hover();
     await button(page, "More actions for Phone draft.md").press("Enter");
     const copy = page.getByRole("menuitem", { name: "Copy path", exact: true });
     await copy.waitFor();
