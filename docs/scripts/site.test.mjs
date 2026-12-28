@@ -11,7 +11,7 @@ import { comparisons } from "../src/lib/comparisons.ts";
 import { parseHTML } from "linkedom";
 import { renderNote, sample } from "../src/lib/note.ts";
 import { releaseFiles } from "../../scripts/release-files.mjs";
-import { assetPath, checkDownloads, checkSitemap, requestUrl } from "./verify-site.mjs";
+import { assetPath, checkDownloads, checkProseSpacing, checkSitemap, requestUrl } from "./verify-site.mjs";
 
 function preview(source) {
   const { document } = parseHTML("<html><body></body></html>");
@@ -96,6 +96,19 @@ test("WEB-03: resolve 404 links at the requested depth and keep screenshots in t
   assert.notEqual(assetPath(new URL(shot, missing)), shot);
   assert.throws(() => assetPath(new URL("/" + shot, missing)), /Asset base/);
   assert.throws(() => assetPath(new URL("https://example.org/Paperling/" + shot)), /Self-hosted/);
+});
+test("WEB-50: keep spaces around prose links and multi-word controls", () => {
+  function check(html) {
+    const { document } = parseHTML(
+      `<html><body><article class="prose"><p>${html}</p></article></body></html>`,
+    );
+    checkProseSpacing(document, "guide/");
+  }
+  assert.throws(() => check("in<strong>Settings → AI</strong>"), /Missing space before/);
+  assert.throws(() => check("<strong>Save a copy…</strong>to keep both"), /Missing space after/);
+  assert.throws(() => check('<a href="#android">backup steps</a>before uninstalling'), /Missing space after/);
+  check('Choose <strong>Save a copy…</strong> to keep both. See <a href="#android">backup steps</a>.');
+  check("Paper<strong>ling</strong> accepts <strong>Markdown editor</strong>-specific shortcuts.");
 });
 test("WEB-48: download cards match release links and both Windows installer architectures", () => {
   const link = "https://github.com/Razee4315/Paperling/releases/latest";

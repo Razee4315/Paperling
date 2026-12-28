@@ -30,6 +30,25 @@ export function assetPath(url) {
   return file;
 }
 
+// WEB-50. Astro can remove a line break beside an inline label. Check the
+// rendered paragraphs, leaving single-word fragments and code alone.
+export function checkProseSpacing(document, path) {
+  for (const inline of document.querySelectorAll(".prose p > a, .prose p > strong")) {
+    const label = inline.textContent;
+    if (!/\S\s+\S/.test(label)) continue;
+    if (/^[a-z]/i.test(label))
+      assert.doesNotMatch(
+        inline.previousSibling?.nodeValue ?? "", /[a-z]$/i,
+        `Missing space before “${label}” on ${path}`,
+      );
+    if (/[a-z…]$/i.test(label))
+      assert.doesNotMatch(
+        inline.nextSibling?.nodeValue ?? "", /^[a-z]/i,
+        `Missing space after “${label}” on ${path}`,
+      );
+  }
+}
+
 async function readRemote(url, status = 200) {
   const response = await fetch(url, { redirect: "manual" });
   assert.equal(response.status, status, `HTTP status for ${url}`);
@@ -53,6 +72,7 @@ async function checkPage(path, parseHTML) {
   const base = requestUrl(path);
   const { document } = parseHTML(await read(path));
   docs.set(path, document);
+  checkProseSpacing(document, path);
   const meta = (selector) => document.head.querySelector(selector)?.getAttribute("content");
   const title = document.querySelector("title")?.textContent;
   const description = meta('meta[name="description"]');
