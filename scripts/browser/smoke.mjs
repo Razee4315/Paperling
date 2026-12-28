@@ -215,8 +215,9 @@ async function cancelClose(page, draft, saveLabel = saveNow) {
 }
 
 function recoveryIncludes(draft) {
+    const { content, filePath } = typeof draft === "string" ? { content: draft } : draft;
     return JSON.parse(localStorage.getItem("paperling.buffer-backup.v1") ?? "[]")
-        .some((entry) => entry.content === draft);
+        .some((entry) => entry.content === content && (filePath === undefined || entry.filePath === filePath));
 }
 
 // UPD-10. Recover an edit on launch so even a slow runner has unsaved
@@ -232,7 +233,8 @@ async function updater(page) {
     await editorText(page, "Build a better");
     await page.locator(".cm-content:visible").first().press("ControlOrMeta+End");
     await page.keyboard.insertText(edit);
-    await page.waitForFunction(recoveryIncludes, draft);
+    const backup = { content: draft, filePath: ideas };
+    await page.waitForFunction(recoveryIncludes, backup);
 
     await page.goto(url + "&update=1");
     const offer = page.getByRole("dialog", { name: "Update available", exact: true });
@@ -241,10 +243,15 @@ async function updater(page) {
     await page.evaluate(() => { window.__fakefs.updateFails = true; });
     await button(offer, "Update now").click();
     await focused(prompt);
+    await offer.waitFor({ state: "hidden" });
     await prompt.getByText("Ideas.md", { exact: true }).waitFor();
     await button(prompt, "Don't Save").click();
     await offer.getByRole("alert").filter({ hasText: "The installer could not be started" }).waitFor();
-    assert.equal(await page.evaluate(recoveryIncludes, draft), true, "A failed install must restore recovery");
+    // UPD-11. The warning must give focus back to the update dialog.
+    // The restored edit must still belong to its original file.
+    await prompt.waitFor({ state: "hidden" });
+    await focused(offer);
+    assert.equal(await page.evaluate(recoveryIncludes, backup), true, "A failed install must restore recovery");
     await verifyDisk(page, ideas, original);
     await capture(page, "updater-failed");
 
@@ -252,6 +259,7 @@ async function updater(page) {
     // the new decision holds it paused so the next write needs no keystroke.
     await button(offer, "Try Again").click();
     await focused(prompt);
+    await offer.waitFor({ state: "hidden" });
     await page.evaluate(() => {
         localStorage.setItem("paperling:autoSave", "true");
         window.dispatchEvent(new CustomEvent("paperling:autosave-toggle", { detail: { enabled: true } }));
