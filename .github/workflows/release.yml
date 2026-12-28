@@ -99,7 +99,7 @@ jobs:
             echo "- **Portable Windows (x64):** Extract \`Paperling_${VERSION}_x64-portable.zip\` into a new folder. For a Scoop installation, run \`scoop update paperling\` once the bucket lists this version."
             echo "- **Linux (x86-64):** \`.deb\`, \`.rpm\` or \`.AppImage\`"
             echo "- **macOS:** \`.dmg\` (Apple Silicon + Intel, universal)"
-            echo "- **Android (ARM64):** \`Paperling_${VERSION}_aarch64.apk\`. On 1.0.50, back up private notes before uninstalling. See the full notes. On newer versions, update in place."
+            echo "- **Android (ARM64):** \`Paperling_${VERSION}_aarch64.apk\`. On 1.0.50, back up private notes and edits to device files. Verify every copy before uninstalling. See the full notes. On newer versions, update in place."
             echo ""
             echo "See the [CHANGELOG](https://github.com/Razee4315/Paperling/blob/main/CHANGELOG.md) for the full history."
             echo "__PAPERLING_NOTES__"

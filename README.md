@@ -192,7 +192,7 @@ Download the latest release from the [Releases](https://github.com/Razee4315/Pap
 | **Linux**, x86_64 Debian or Ubuntu | `amd64.deb` |
 | **Linux**, x86_64 Fedora or openSUSE | `x86_64.rpm` |
 | **Linux**, x86_64 with AppImage support | `amd64.AppImage` |
-| **Android**, arm64 | `aarch64.apk` (Android 10+ for Downloads and HTML export) |
+| **Android 7.0+**, arm64 | `aarch64.apk` (Android 10+ for Downloads and HTML export) |
 
 Not sure about your Windows PC? Open _Settings → System → About_. "x64-based
 processor" means x64, and "ARM-based processor" means arm64.

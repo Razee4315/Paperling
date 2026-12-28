@@ -1,0 +1,37 @@
+name: Check package manifests
+
+# PKG-05. Packaging-only updates skip desktop CI. Check them against the
+# published version they name, even while a newer release is still a draft.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "packaging/**"
+      - "scripts/update-packaging*.mjs"
+      - ".github/workflows/check-packages.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packaging/**"
+      - "scripts/update-packaging*.mjs"
+      - ".github/workflows/check-packages.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  manifests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+      - run: node --test scripts/update-packaging.test.mjs
+      - name: Compare the five manifests with published asset metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/update-packaging.mjs --check

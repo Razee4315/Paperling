@@ -29,7 +29,7 @@ const platforms = [
   },
   {
     name: "Android",
-    note: "For arm64 phones and tablets. Saving to Downloads and exporting HTML require Android 10 or later.",
+    note: "The arm64 APK requires Android 7.0 or later to install. Saving to Downloads and exporting HTML require Android 10 or later.",
     formats: "aarch64.apk",
     steps:
       "Download the APK from this project’s release page on your phone. If Android asks to allow installs from your browser, review that permission and turn it off again afterwards.",
@@ -70,17 +70,22 @@ const platforms = [
           <p>{p.note}</p>
           <p>{p.steps}</p>
           {p.name === "Android" && (
-            <p>
-              <strong>Updating from 1.0.50?</strong> The signing key changed.
-              Before uninstalling, open each private note. On Android 10 or later,
-              choose Menu → Save As → Save to Downloads. On older devices,
-              copy the full text in Edit and save it in another trusted app.
-              Back up linked images separately. Check each copy outside Paperling.
-              If you cannot verify a backup, keep the old installation.
-              Once backed up, uninstall the old version, install the new APK
-              and use Menu → Open from device to reopen your copies.
-              For text saved inside another app, paste it into a new note and save it.
-            </p>
+            <>
+              <p>
+                <strong>Updating from 1.0.50?</strong> The signing key changed.
+                Check open tabs, recent files and private Notes before reopening
+                any originals. Edits to device files may exist only in Paperling.
+                In Edit, copy the full text of each note into a trusted app and
+                save it there. Back up linked images separately. Save to Downloads
+                can fail in 1.0.50.
+              </p>
+              <p>
+                <strong>Keep 1.0.50 until you verify every backup.</strong> Open
+                each copy outside Paperling and check your latest edits. Only then
+                uninstall 1.0.50 and install the new APK. Reopen files with
+                Menu → Open from device, or paste saved text into new notes and save them.
+              </p>
+            </>
           )}
           <a class="text-link" href={SITE.releases}>
             Find {p.name} downloads ↗

@@ -67,8 +67,17 @@ jobs:
 
       - uses: cachix/install-nix-action@d9186cbdca7adedf113a159fa91f725a27866771 # v31
 
+      # PKG-04. A local checkout can hide a missing lock by creating one.
+      # Exercise the same read-only GitHub source people pass to nix run.
       - name: Build the flake package
-        run: nix build --print-build-logs .#paperling
+        env:
+          REMOTE: ${{ github.event_name == 'workflow_dispatch' && inputs.smoke }}
+        run: |
+          source_ref=.
+          if [[ "$REMOTE" == true ]]; then
+            source_ref="github:$GITHUB_REPOSITORY/$GITHUB_SHA"
+          fi
+          nix build --no-update-lock-file --print-build-logs "$source_ref#paperling"
 
       - name: Check the store link and executable
         run: |

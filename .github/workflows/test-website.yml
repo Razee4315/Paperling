@@ -11,6 +11,7 @@ on:
       - "src/utils/platform.ts"
       - "src/index.css"
       - "scripts/browser/**"
+      - "scripts/release-files.mjs"
       - ".github/workflows/test-website.yml"
       - ".github/workflows/deploy-docs.yml"
 permissions:

@@ -4,6 +4,14 @@ import { resolve } from "node:path";
 
 const read = (path: string) => readFileSync(resolve(__dirname, "../..", path), "utf8");
 
+// LEGAL-02. A correct heading once hid a different, shorter licence.
+it("ships the MIT notice condition under MIT, separately from MIT-0", () => {
+    const notices = read("src/assets/third-party-notices.txt").replace(/\r\n/g, "\n");
+    const section = notices.split("\nMIT\n" + "=".repeat(72) + "\n")[1]?.split("\n" + "=".repeat(72))[0];
+    expect(section?.trim()).toBe(read("node_modules/react/LICENSE").replace(/\r\n/g, "\n").trim());
+    expect(section?.replace(/\s+/g, " ")).toContain("this permission notice shall be included in all copies");
+});
+
 // LEGAL-01: the licences have to ship with the app and keep up with it.
 it("lists every direct dependency (run scripts/make-notices.mjs after a change)", () => {
     const notices = read("src/assets/third-party-notices.txt");

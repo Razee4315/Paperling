@@ -1,13 +1,8 @@
 name: Refresh Cargo lockfile
 
-# Resolve RustSec advisories in Cargo.lock on CI, for the case where no local
-# Rust toolchain is available. Updates the named crates to the newest version
-# their dependency ranges allow, re-runs cargo-deny in the same job so the
-# advisories' status is visible immediately, then pushes the lockfile back to
-# the branch the run was dispatched from. GitHub starts no other workflow for a
-# push made by a workflow, so nothing has compiled the result yet: push something
-# yourself or re-run CI before merging. It refuses to run on main for that reason.
-# Collaborator-triggered only; no secrets involved.
+# CI-13. Refresh selected crates on the dispatched branch. Cargo metadata
+# and cargo-deny must pass before the lockfile can be pushed. The workflow
+# token's push does not start CI. Run CI on the new commit before merging.
 on:
   workflow_dispatch:
 
@@ -22,10 +17,10 @@ jobs:
   update:
     runs-on: ubuntu-24.04
     steps:
-      - name: Refuse to change main directly
-        if: github.ref == 'refs/heads/main'
+      - name: Require a branch other than main
+        if: github.ref_type != 'branch' || github.ref == 'refs/heads/main'
         run: |
-          echo "::error::Start this on a branch. Its push is not checked by CI, so it must not land on main."
+          echo "::error::Choose a working branch other than main."
           exit 1
 
       - name: Checkout repository
@@ -34,21 +29,8 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
 
-      # Crates named by open RUSTSEC advisories / yanked-crate warnings on the
-      # current lock (cookie nonces across fork, url Url::origin stack overflow,
-      # yanked async-executor, tokio AsyncFd I/O safety, rustls-webpki emSign
-      # verification, webpki-root-certs distrusted intermediates). The zip 4.x
-      # advisories are accepted in deny.toml with a documented rationale — no
-      # released tauri-plugin-updater allows zip 9 yet, so -p zip cannot clear
-      # them. `cargo update -p` only moves a crate within the ranges its
-      # dependents allow; crates that are already newest (or absent) are
-      # skipped so one stuck crate can't block the others.
-      - name: Update advisory-named crates
-        working-directory: src-tauri
-        run: |
-          for crate in cookie url async-executor tokio rustls-webpki webpki-root-certs webpki-roots; do
-            cargo update -p "$crate" || echo "::notice::skipped $crate (not in the lockfile, or already newest within its ranges)"
-          done
+      - name: Update selected locked crates
+        run: python3 -I -B scripts/refresh_cargo.py
 
       - name: Verify the resolved manifest
         working-directory: src-tauri
@@ -61,13 +43,21 @@ jobs:
         run: cargo deny --manifest-path src-tauri/Cargo.toml check advisories bans sources
 
       - name: Commit and push the refreshed lockfile
+        shell: bash
         run: |
+          changed=$(git diff --name-only -- src-tauri/Cargo.lock)
+          if [[ -z "$changed" ]]; then
+            echo "Cargo.lock is unchanged. Nothing to push."
+            exit 0
+          fi
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git config user.name "Paperling CI"
           git config user.email "actions@users.noreply.github.com"
-          git add src-tauri/Cargo.lock
-          if git diff --cached --quiet; then
-            echo "Lockfile unchanged — nothing to push."
-          else
-            git commit -m "chore(deps): refresh Cargo.lock for open RustSec advisories" -m "cargo update for cookie, url, async-executor, tokio, rustls-webpki and webpki roots, resolving the advisory set cargo-deny flagged on the current lock (RUSTSEC-2026-0594 cookie nonces across fork, RUSTSEC-2026-0592 url nested blob origin stack overflow, yanked async-executor). Ran from the Refresh Cargo lockfile workflow; not compiled yet."
-            git push
-          fi
+          git commit -m "chore(deps): refresh selected Cargo dependencies" \
+            -m "CI-13. Refresh the locked versions allowed by the current manifests. Cargo metadata and cargo-deny passed. Compilation and tests are pending." \
+            -- src-tauri/Cargo.lock
+          # Require a direct successor and compare the remote atomically.
+          # A normal push could recreate a branch deleted during the build.
+          test "$(git rev-parse HEAD^)" = "$GITHUB_SHA"
+          git push --force-with-lease="$GITHUB_REF:$GITHUB_SHA" origin "HEAD:$GITHUB_REF"
+          echo "::notice::Pushed $(git rev-parse HEAD). Run CI for this commit before merging."

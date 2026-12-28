@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMit, mitCondition, mitZero, requiredTexts } from "./notice-licences.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const json = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -49,7 +50,7 @@ function npmPackages() {
         let licence = typeof pkg.license === "string" ? pkg.license : pkg.license?.type ?? pkg.licenses?.map((l) => l.type).join(" OR ");
         if (!licence) {
             const file = readdirSync(dir).find((f) => LICENCE_FILE.test(f));
-            if (file && /MIT License|Permission is hereby granted, free of charge/i.test(readFileSync(join(dir, file), "utf8"))) licence = "MIT";
+            if (file && isMit(readFileSync(join(dir, file), "utf8"))) licence = "MIT";
         }
         seen.set(dir, { name: pkg.name, version: pkg.version, licence: licence ?? "UNKNOWN", copyright: copyrights(dir), source: `https://www.npmjs.com/package/${pkg.name}` });
         for (const dep of Object.keys(pkg.dependencies ?? {})) visit(dep, dir);
@@ -86,10 +87,10 @@ function crates() {
 
 /** One full text per licence, taken from a package that carries it. */
 const TEXTS = [
-    // These two contain the MIT sentence, so they come first.
     ["OFL-1.1", /SIL OPEN FONT LICENSE\s+Version 1\.1/i],
     ["Unicode-3.0", /UNICODE LICENSE V3/i],
-    ["MIT", /Permission is hereby granted, free of charge/i],
+    ["MIT", mitCondition],
+    ["MIT-0", mitZero],
     ["Apache-2.0", /Apache License\s+Version 2\.0, January 2004/i],
     ["ISC", /Permission to use, copy, modify, and\/or distribute this software for any\s+purpose with or without fee is hereby granted/i],
     ["BSD-2-Clause", /Redistribution and use in source and binary forms/i],
@@ -131,6 +132,9 @@ const npmDirs = readdirSync(join(root, "node_modules")).flatMap((name) => name.s
     : [join(root, "node_modules", name)]);
 // Include nested dependencies when looking up full licence texts.
 const texts = licenceTexts([...new Set([...npmDirs, ...javascript.keys(), ...cargoDirs])]);
+// LEGAL-02. Use a single, locked source for MIT. Check its grant, required
+// notice and warranty clause before replacing the last good notices file.
+texts.set("MIT", readFileSync(join(root, "node_modules", "react", "LICENSE"), "utf8").replace(/\r\n/g, "\n").trim());
 
 const list = (packages) => packages
     .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version))
@@ -140,16 +144,14 @@ const list = (packages) => packages
     }).join("\n");
 
 const all = [...npm, ...rust];
-const used = new Set(all.flatMap((p) => p.licence.replace(/[()]/g, " ").split(/\s+(?:OR|AND|WITH)\s+|\s+/i)).filter(Boolean));
-const missing = [...used].filter((id) => !texts.has(id));
-const unknown = all.filter((p) => p.licence === "UNKNOWN").map((p) => p.name);
+const used = requiredTexts(all, texts);
 
 const out = `THIRD-PARTY SOFTWARE IN PAPERLING
 
 Paperling is licensed under the Apache License 2.0. It contains the software and
-fonts listed here. Each keeps its own licence. Where a package offers a choice
-("OR"), Paperling uses the most permissive one. The full licence texts follow
-the lists.
+fonts listed here. Each keeps its own licence. The entries show the alternatives
+offered by each package. Paperling uses the MIT option for jszip, linux-raw-sys
+and rustix. The licence texts follow the lists.
 
 Source code of packages under the Mozilla Public License 2.0 and the Eclipse
 Public License 2.0, used unmodified, is available from the address of that
@@ -178,5 +180,4 @@ ${TEXTS.map(([id]) => id).filter((id) => texts.has(id) && used.has(id)).map((id)
 `;
 writeFileSync(join(root, "src", "assets", "third-party-notices.txt"), out.replace(/[ \t]+$/gm, ""));
 console.log(`${npm.length} npm packages, ${rust.length} crates, ${(out.length / 1024).toFixed(0)} KB`);
-console.log("No text found for:", missing.join(", ") || "none");
-console.log("Unknown licence:", unknown.join(", ") || "none");
+console.log(`${used.size} licence texts checked`);

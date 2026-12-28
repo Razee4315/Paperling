@@ -93,14 +93,14 @@ async function capture(page, name, details = {}, audit = true) {
     }
 }
 
-async function scenario(name, width, height, run, { touch = false, motion = "reduce", ai = false, fresh = false } = {}) {
+async function scenario(name, width, height, run, { touch = false, motion = "reduce", ai = false, fresh = false, userAgent } = {}) {
     const started = performance.now();
     const errorsBefore = failures.length;
     let context, page;
     try {
         context = await browser.newContext({
             viewport: { width, height }, locale: "en-US", colorScheme: "light",
-            reducedMotion: motion, hasTouch: touch, serviceWorkers: "block",
+            reducedMotion: motion, hasTouch: touch, serviceWorkers: "block", userAgent,
         });
         // Only the local fixture server is in scope, including in AI scenarios.
         await context.route("**/*", (route) => {
@@ -1637,6 +1637,23 @@ async function touchHome(page) {
         return rect.top >= document.querySelector(".site-header").getBoundingClientRect().bottom && rect.bottom <= innerHeight;
     });
     await bounds(title);
+
+    // WEB-47. Touch input alone still identifies the Linux runner. Android
+    // must win over Linux in the user agent and open the correct instructions.
+    await page.goto(base);
+    const download = page.getByRole("link", { name: "Android downloads", exact: true });
+    await download.tap();
+    await page.waitForURL(base + "download/#android");
+    const card = page.locator("#android[open]");
+    await card.waitFor();
+    const summary = card.locator("summary");
+    // The entry transition can still cover the newly expanded section.
+    // Wait for an actionable target without actually collapsing the card.
+    await summary.tap({ trial: true });
+    await bounds(summary);
+    assert.match(await card.innerText(), /aarch64\.apk/);
+    assert.match(await card.innerText(), /verify every backup/i);
+    await capture(page, "website-android-download");
 }
 
 async function site(page, phone) {
@@ -1919,7 +1936,7 @@ try {
         const probe = spawnSync(python, ["-I", "-c", "import sys, zipfile; sys.exit(sys.version_info < (3, 6))"], { timeout: 5000 });
         assert.equal(probe.status, 0, "The Word export check needs Python 3.6 or newer. Make sure " + python + " is on your path.");
     }
-    const { chromium } = await import("playwright-core");
+    const { chromium, devices } = await import("playwright-core");
     axe = createRequire(import.meta.url).resolve("axe-core/axe.min.js");
     await waitForServer();
     browser = await chromium.launch({ channel: "chrome" });
@@ -1941,7 +1958,9 @@ try {
     } else {
         await scenario("public-site", 1280, 800, (page) => site(page, false), { motion: "no-preference" });
         await scenario("public-site-mobile", 375, 760, (page) => site(page, true), { touch: true });
-        await scenario("touch-home", 390, 844, touchHome, { touch: true, motion: "no-preference" });
+        await scenario("touch-home", 390, 844, touchHome, {
+            touch: true, motion: "no-preference", userAgent: devices["Pixel 5"].userAgent,
+        });
         await scenario("website-demo-fallback", 375, 760, demoFallback, { touch: true });
         await scenario("website-guides", 1280, 800, siteGuides);
         await scenario("website-guides-mobile", 375, 760, siteGuides, { touch: true });

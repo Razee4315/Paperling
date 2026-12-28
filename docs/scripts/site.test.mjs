@@ -10,7 +10,8 @@ import {
 import { comparisons } from "../src/lib/comparisons.ts";
 import { parseHTML } from "linkedom";
 import { renderNote, sample } from "../src/lib/note.ts";
-import { assetPath, checkSitemap, requestUrl } from "./verify-site.mjs";
+import { releaseFiles } from "../../scripts/release-files.mjs";
+import { assetPath, checkDownloads, checkSitemap, requestUrl } from "./verify-site.mjs";
 
 function preview(source) {
   const { document } = parseHTML("<html><body></body></html>");
@@ -95,6 +96,29 @@ test("WEB-03: resolve 404 links at the requested depth and keep screenshots in t
   assert.notEqual(assetPath(new URL(shot, missing)), shot);
   assert.throws(() => assetPath(new URL("/" + shot, missing)), /Asset base/);
   assert.throws(() => assetPath(new URL("https://example.org/Paperling/" + shot)), /Self-hosted/);
+});
+test("WEB-48: download cards match release links and both Windows installer architectures", () => {
+  const link = "https://github.com/Razee4315/Paperling/releases/latest";
+  const card = (name, labels) => `<details class="platform" id="${name.toLowerCase()}">
+    <summary><strong>${name}</strong><span>${labels}</span><span aria-hidden="true">+</span></summary>
+    <a class="text-link" href="${link}">Download</a></details>`;
+  const { document } = parseHTML(`<html><body><div class="packages">
+    <div class="release"><a class="button" href="${link}">Releases</a></div>
+    ${card("Windows", "x64-setup.exe · arm64-setup.exe · .msi · x64-portable.zip")}
+    ${card("macOS", "universal.dmg")}
+    ${card("Linux", "amd64.AppImage · amd64.deb · x86_64.rpm")}
+    ${card("Android", "aarch64.apk")}
+  </div></body></html>`);
+  const files = releaseFiles("1.6.0").EXPECTED;
+  checkDownloads(document, files);
+  const noArmMsi = files.filter((file) => !file.endsWith("arm64_en-US.msi"));
+  assert.throws(() => checkDownloads(document, noArmMsi), /arm64_en-US\.msi/);
+  const android = document.querySelector("#android a");
+  android.setAttribute("href", link + "/download/latest.json");
+  assert.throws(() => checkDownloads(document, files), /Android release link/);
+  android.setAttribute("href", link);
+  document.querySelector("#windows summary span").textContent = "x64-setup.exe · .msi · x64-portable.zip";
+  assert.throws(() => checkDownloads(document, files), /Windows formats/);
 });
 test("WEB-18: every sitemap row owns one location and a genuine UTC calendar date", () => {
   const locations = paths.map((path) => `<loc>${absolute(path)}</loc>`);

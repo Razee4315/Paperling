@@ -166,10 +166,10 @@ jobs:
         with:
           node-version: 24
 
-      - name: Check release versions and manifest generation without publishing
+      - name: Test release, packaging, notice and lockfile checks offline
         run: |
-          python3 -I -B -m unittest discover -s scripts -p test_release_version.py
-          node --test scripts/write-updater.test.mjs
+          python3 -I -B -m unittest discover -s scripts -p 'test_*.py'
+          node --test scripts/*.test.mjs
 
       - name: Regenerate notices from locked dependencies
         id: notices

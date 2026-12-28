@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile, access } from "node:fs/promises";
 import { resolve, extname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { releaseFiles } from "../../scripts/release-files.mjs";
 import { paths, absolute, faqs, SITE } from "../src/lib/site.ts";
 import { moreProjects } from "../src/lib/projects.ts";
 
@@ -197,6 +198,31 @@ async function checkLinks(path, document) {
     } else assert.fail(`Missing internal page: ${path} → ${href}`);
   }
 }
+// WEB-48. The public release can still be one version behind this preview.
+// Compare the rendered cards with the inventory checked for this build.
+export function checkDownloads(page, files) {
+  const packages = {
+    Windows: ["x64-setup.exe", "arm64-setup.exe", "x64_en-US.msi", "arm64_en-US.msi", "x64-portable.zip"],
+    macOS: ["universal.dmg"],
+    Linux: ["amd64.AppImage", "amd64.deb", "x86_64.rpm"],
+    Android: ["aarch64.apk"],
+  };
+  const link = SITE.repo + "/releases/latest";
+  assert.equal(page.querySelector(".packages .release a.button")?.getAttribute("href"), link);
+  assert.equal(page.querySelectorAll(".packages details.platform").length, Object.keys(packages).length);
+  for (const [platform, suffixes] of Object.entries(packages)) {
+    const card = page.querySelector(`.packages details.platform#${platform.toLowerCase()}`);
+    assert.equal(card?.querySelector("summary strong")?.textContent.trim(), platform);
+    assert.equal(card.querySelector("a.text-link")?.getAttribute("href"), link, `${platform} release link`);
+    // Both Windows architectures share one visible .msi label.
+    const labels = new Set(suffixes.map((name) => name.endsWith(".msi") ? ".msi" : name));
+    const text = card.querySelector("summary span:not([aria-hidden])")?.textContent;
+    assert.deepEqual(text?.split("·").map((s) => s.trim()).sort(), [...labels].sort(), `${platform} formats`);
+    for (const suffix of suffixes)
+      assert.ok(files.some((file) => file.endsWith(suffix)), `Missing ${platform} installer ending in ${suffix}`);
+  }
+}
+
 export function checkSitemap(xml) {
   // The generated format is one loc followed by one date per URL. Checking
   // their totals separately lets one entry borrow its neighbour's location.
@@ -227,14 +253,13 @@ function checkFooter(document) {
     "WEB-17: footer links to the other projects",
   );
 }
-async function checkHome(home) {
+async function checkHome(home, version) {
   // WEB-28: the languages named to search engines are the ones the app ships.
   const app = [...home.querySelectorAll('script[type="application/ld+json"]')]
     .flatMap((script) => JSON.parse(script.textContent)["@graph"])
     .find((node) => node["@type"] === "SoftwareApplication");
-  const pkg = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
   assert.ok(app, "Missing SoftwareApplication");
-  assert.equal(app.softwareVersion, pkg.version, "Published app version");
+  assert.equal(app.softwareVersion, version, "Published app version");
   assert.equal(app.installUrl, absolute("download/"));
   const screenshot = assetPath(new URL(app.screenshot));
   if (!remote) await access(resolve(dist, screenshot));
@@ -326,7 +351,9 @@ if (import.meta.main ?? process.argv[1] === fileURLToPath(import.meta.url)) {
     checkFooter(document);
   }
   checkSitemap(await read("sitemap.xml"));
-  await checkHome(docs.get(""));
+  const { version } = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
+  await checkHome(docs.get(""), version);
+  checkDownloads(docs.get("download/"), releaseFiles(version).EXPECTED);
   checkRobots(await read("robots.txt"), SITE.base + "robots.txt");
   // Only the host-root file controls crawling. It belongs to the separate
   // GitHub Pages hub, so local previews and artifact checks stay offline.
