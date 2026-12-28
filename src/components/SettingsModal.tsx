@@ -1,5 +1,6 @@
 import { CloseIcon } from "./CloseIcon";
 import { Children, Fragment, useId, useLayoutEffect, type KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState, useCallback, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { useAppearanceKeys, ZoomButtons } from "./SettingsMenu";
 import { useTheme, ACCENT_CHOICES, type Theme, type FontFamily, type FontSize } from "../context/ThemeContext";
 import { ShortcutSettings, shortcutMatches } from "./ShortcutSettings";
@@ -318,7 +319,8 @@ function ClearButton({ label, onClear, cancelRequest, failureKey = "settings.cle
     useLayoutEffect(() => {
         if (!IS_MOBILE || state !== "asking") return;
         const cancel = () => {
-            setState("idle");
+            // SET-18. Restore the original accessible name before focus.
+            flushSync(() => setState("idle"));
             button.current?.focus({ preventScroll: true });
         };
         cancelRequest.current = cancel;
@@ -857,16 +859,18 @@ export function SettingsModal({ isOpen, onClose, onReady, coveredByConflict = fa
             if (event.defaultPrevented) return;
             // Handle a pending confirmation before its filter in the same
             // listener. A Back must dismiss exactly one of them.
+            // SET-18. The native bridge dispatches outside React. Commit the
+            // new state before focus announces the disclosure or section.
             if (cancelClear.current) {
                 event.preventDefault();
                 cancelClear.current();
             } else if (section === "about" && !noResults && licencesOpen) {
                 event.preventDefault();
-                setLicencesOpen(false);
+                flushSync(() => setLicencesOpen(false));
                 dialogRef.current?.querySelector<HTMLElement>("[data-licences]")?.focus();
             } else if (filter) {
                 event.preventDefault();
-                changeSearch("");
+                flushSync(() => changeSearch(""));
                 // The results can lose their focused row. Return to a
                 // visible section button without bringing up the IME.
                 const nav = dialogRef.current?.querySelector("nav");

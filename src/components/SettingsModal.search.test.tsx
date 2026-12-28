@@ -548,10 +548,15 @@ it("uses phone Back for confirmation and licences before clearing search and ret
         input.focus();
         fireEvent.change(input, { target: { value: history } });
         const clear = screen.getByRole("button", { name: history });
-        clear.focus();
+        // Simulate a tap that leaves focus in the search field.
         fireEvent.click(clear);
         expect(clear).toHaveAccessibleName(`${t("search.confirm")}: ${history}`);
+        // SET-18. Assertions after fireEvent alone miss stale state at
+        // the exact instant assistive technology receives the focus event.
+        const returned: (string | null)[] = [];
+        clear.addEventListener("focus", () => returned.push(clear.getAttribute("aria-label")), { once: true });
         expect(back()).toBe(true);
+        expect(returned).toEqual([history]);
         expect(clear).toHaveAccessibleName(history);
         expect(clear).toHaveFocus();
         expect(input).toHaveValue(history);
@@ -565,11 +570,15 @@ it("uses phone Back for confirmation and licences before clearing search and ret
         const disclosure = screen.getByRole("button", { name: licences });
         fireEvent.click(disclosure);
         screen.getByRole("region", { name: licences }).focus();
+        disclosure.addEventListener("focus", () => returned.push(disclosure.getAttribute("aria-expanded")), { once: true });
         expect(back()).toBe(true);
+        expect(returned).toEqual([history, "false"]);
         expect(disclosure).toHaveAttribute("aria-expanded", "false");
         expect(disclosure).toHaveFocus();
         expect(input).toHaveValue(licences);
+        editor.addEventListener("focus", () => returned.push(editor.getAttribute("aria-current")), { once: true });
         expect(back()).toBe(true);
+        expect(returned).toEqual([history, "false", "true"]);
         expect(input).toHaveValue("");
         expect(editor).toHaveAttribute("aria-current", "true");
         expect(editor).toHaveFocus();
