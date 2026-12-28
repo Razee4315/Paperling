@@ -7,7 +7,21 @@
 // dist/, which CI builds before testing; skips locally when dist is absent.
 import { beforeAll, describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { resolve, join } from "node:path";
+
+// CI-15. Run even without dist/. The app loads mhchem from its own KaTeX
+// package, so rehype-katex must resolve that same copy to render chemistry.
+it("shares one exact KaTeX version with rehype-katex", () => {
+    const appRequire = createRequire(resolve(__dirname, "../../package.json"));
+    const { dependencies, overrides } = appRequire("./package.json");
+    const { version } = appRequire("katex/package.json");
+    expect(dependencies.katex).toBe(version);
+    expect(overrides.katex).toBe(version);
+
+    const rehypeRequire = createRequire(appRequire.resolve("rehype-katex"));
+    expect(rehypeRequire.resolve("katex")).toBe(appRequire.resolve("katex"));
+});
 
 const ASSETS = resolve(__dirname, "../../dist/assets");
 // Appears exactly twice in @codemirror/state's source, so copies = count / 2.
