@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider, useTheme } from "./ThemeContext";
 
 function FontControls() {
@@ -161,6 +161,26 @@ describe("ThemeProvider system theme and zoom", () => {
         render(<ThemeProvider><ThemeControls /></ThemeProvider>);
         expect(screen.getByTestId("follow")).toHaveTextContent("false");
         expect(screen.getByTestId("theme")).toHaveTextContent("paper");
+    });
+
+    it("continues in memory when preference storage is unavailable", () => {
+        const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
+        const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+        try {
+            render(<ThemeProvider><ThemeControls /></ThemeProvider>);
+            fireEvent.click(screen.getByText("Use nord"));
+            fireEvent.click(screen.getByText("Zoom in"));
+            expect(screen.getByTestId("theme")).toHaveTextContent("nord");
+            expect(screen.getByTestId("zoom")).toHaveTextContent("1.1");
+        } finally { read.mockRestore(); write.mockRestore(); }
+    });
+
+    it("treats malformed theme and prototype names as invalid preferences", () => {
+        localStorage.setItem("paperling-theme", "broken");
+        localStorage.setItem("paperling-accent", "constructor");
+        render(<ThemeProvider><ThemeControls /><AccentControls /></ThemeProvider>);
+        expect(screen.getByTestId("follow")).toHaveTextContent("true");
+        expect(screen.getByTestId("accent")).toHaveTextContent("default");
     });
 
     it("steps, persists and applies the zoom (ZOOM-01)", async () => {

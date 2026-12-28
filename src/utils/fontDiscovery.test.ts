@@ -60,11 +60,12 @@ describe("fontDiscovery (SET-03)", () => {
         expect(Array.isArray(fonts)).toBe(true);
     });
 
-    it("falls back to probing when the API rejects (permission denied)", async () => {
+    it("respects denied local font permission without a second probe", async () => {
         (window as unknown as { queryLocalFonts?: unknown }).queryLocalFonts =
-            vi.fn().mockRejectedValue(new Error("denied"));
-        const fonts = await getInstalledFontFamilies();
-        expect(Array.isArray(fonts)).toBe(true);
+            vi.fn().mockRejectedValue(new DOMException("denied", "NotAllowedError"));
+        const probe = vi.spyOn(HTMLCanvasElement.prototype, "getContext");
+        expect(await getInstalledFontFamilies()).toEqual([]);
+        expect(probe).not.toHaveBeenCalled();
     });
 
     it("caches: the second call does not re-enumerate", async () => {

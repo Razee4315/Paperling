@@ -17,9 +17,10 @@ export interface AiHttpResponse {
     body: string;
 }
 
-// Ids only need to be unique among in-flight requests within this webview, so
-// a module counter suffices (the Rust map is keyed per id).
-let nextRequestId = 0;
+// AI-29: the native process can outlive this webview. Start each counter
+// at a different offset so a late cancel from a former view cannot routinely
+// match the new view's first request. The IPC contract uses a u32.
+let nextRequestId = Math.floor(Math.random() * 0x1_0000_0000);
 
 /**
  * POST `body` to the AI endpoint via the Rust transport. Resolves with the
@@ -43,10 +44,16 @@ export async function aiFetch(
     const abortError = () => new DOMException("The operation was aborted.", "AbortError");
     if (opts.signal?.aborted) throw abortError();
 
-    const id = ++nextRequestId;
+    nextRequestId = (nextRequestId + 1) >>> 0;
+    const id = nextRequestId;
     let status = 0;
     let responseBody = "";
+    let finished = false;
     let markDone: () => void = () => {};
+    let interrupt!: (reason: unknown) => void;
+    // The IPC command can outlive the view or be waiting for registration.
+    // Stop accepting callbacks and return to the UI as soon as we abort.
+    const interrupted = new Promise<never>((_, reject) => { interrupt = reject; });
     // Channel messages ride a separate IPC lane from the invoke response, so
     // the command can resolve before the last events land — wait for the
     // explicit Done marker before trusting the accumulated body.
@@ -73,14 +80,12 @@ export async function aiFetch(
     };
     const channel = new Channel<AiEvent>();
     channel.onmessage = (event) => {
-        if (handlerError) {
-            if (event.type === "done") markDone();
-            return;
-        }
+        if (finished || handlerError || opts.signal?.aborted) return;
         try {
             handle(event);
         } catch (error) {
             handlerError = { error };
+            interrupt(error);
             void invoke("ai_cancel", { id }).catch(() => {});
         }
     };
@@ -89,14 +94,14 @@ export async function aiFetch(
     };
 
     const onAbort = () => {
-        // Fire-and-forget: the request itself rejects with "cancelled".
+        interrupt(abortError());
         void invoke("ai_cancel", { id }).catch(() => {});
     };
     opts.signal?.addEventListener("abort", onAbort);
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-        await invoke("ai_request", {
+        const request = invoke("ai_request", {
             id,
             endpoint,
             apiKey: apiKey || null,
@@ -105,16 +110,19 @@ export async function aiFetch(
             totalTimeoutMs: opts.totalTimeoutMs ?? null,
             channel,
         });
-        // Done follows the command result almost immediately; the race guards
-        // against a lost event wedging this promise (webview teardown edge).
+        await Promise.race([request, interrupted]);
+        // A lost Done is an incomplete reply, even if some valid text made
+        // it through first. Never hand that partial reply to the editor.
         await Promise.race([
             done,
-            new Promise<void>((r) => {
-                timer = setTimeout(r, 5000);
+            interrupted,
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error("AI response stream failed: missing completion")), 5000);
             }),
         ]);
-        // An abort that landed after the Rust side already finished resolves
-        // normally (ai_cancel no-ops) — without this, a stale suggestion could
+        if (!status) throw new Error("AI response stream failed: missing status");
+        // An abort after the native request finished cannot change its
+        // result. Without this check, a stale suggestion could
         // surface in a bubble the user already dismissed.
         if (opts.signal?.aborted) throw abortError();
         throwHandlerError();
@@ -123,8 +131,9 @@ export async function aiFetch(
         // Tauri command rejections are plain strings, not Errors.
         const msg = String(e);
         if (msg === "cancelled" || opts.signal?.aborted) throw abortError();
-        throw new Error(msg);
+        throw e instanceof Error ? e : new Error(msg);
     } finally {
+        finished = true;
         if (timer !== undefined) clearTimeout(timer);
         opts.signal?.removeEventListener("abort", onAbort);
     }

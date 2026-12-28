@@ -23,7 +23,8 @@ const DURATION: Record<ToastType, number> = {
 export const toastDuration = (message: string, type: ToastType): number =>
     type === "error" ? Math.min(Math.max(DURATION.error, message.length * 60), 12_000) : DURATION[type];
 
-// Cap the stack so a burst of failures can't bury the UI; the oldest drops off.
+// Limit interruptions. Repeated notifications refresh their own timer and
+// informational bursts cannot push an actionable save failure off screen.
 const MAX_TOASTS = 3;
 
 /** Toast notification state + show/dismiss helpers. Toasts stack (newest at the
@@ -35,8 +36,13 @@ export function useToast() {
     const showToast = useCallback((message: string, type: ToastType = "success") => {
         const id = nextId.current++;
         setToasts((prev) => {
-            const next = [...prev, { id, message, type, duration: toastDuration(message, type) }];
-            return next.length > MAX_TOASTS ? next.slice(next.length - MAX_TOASTS) : next;
+            const next = prev.filter((item) => item.type !== type || item.message !== message);
+            next.push({ id, message, type, duration: toastDuration(message, type) });
+            if (next.length > MAX_TOASTS) {
+                const expendable = next.findIndex((item) => item.type !== "error");
+                next.splice(expendable < 0 ? 0 : expendable, 1);
+            }
+            return next;
         });
     }, []);
 

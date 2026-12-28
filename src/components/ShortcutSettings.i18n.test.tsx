@@ -12,7 +12,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/re
 import { changeLocale, ensureAllLocalesLoaded } from "../i18n";
 import { getBinding, resetAllBindings } from "../config/keybindings";
 import { getDirectionChordEnabled } from "../utils/persistence";
-import { ShortcutSettings } from "./ShortcutSettings";
+import { shortcutMatches, ShortcutSettings } from "./ShortcutSettings";
 
 beforeAll(async () => {
     await ensureAllLocalesLoaded();
@@ -141,4 +141,72 @@ describe("Settings → Shortcuts translations", () => {
             window.removeEventListener("paperling:direction-chord-toggle", onChord);
         }
     });
+});
+
+it("uses the visible rows for Settings search in either language", () => {
+    changeLocale("zh-CN");
+    expect(shortcutMatches("加粗")).toBe(true);
+    expect(shortcutMatches("bold")).toBe(true);
+    expect(shortcutMatches("Ctrl+B")).toBe(true);
+    expect(shortcutMatches("unrelated text")).toBe(false);
+});
+
+it("focuses the persistent control and describes and announces its new binding after Disable and Reset", () => {
+    renderPanel();
+    const change = screen.getByRole("button", { name: "Change shortcut for New file" });
+    const disable = screen.getByRole("button", { name: "Disable shortcut for New file" });
+    disable.focus();
+    fireEvent.click(disable);
+    expect(change).toHaveFocus();
+    expect(change).toHaveAccessibleDescription("Disabled");
+    expect(screen.getByRole("status")).toHaveTextContent("New file — Disabled");
+    const reset = screen.getByRole("button", { name: "Restore the default shortcut — New file" });
+    reset.focus();
+    fireEvent.click(reset);
+    expect(change).toHaveFocus();
+    expect(change).toHaveAccessibleDescription("Ctrl+N");
+    expect(screen.getByRole("status")).toHaveTextContent("New file — Ctrl+N");
+    fireEvent.click(change);
+    fireEvent.keyDown(window, { key: "F8" });
+    expect(screen.getByRole("status")).toHaveTextContent("New file — F8");
+    const all = screen.getByRole("button", { name: "Reset all" });
+    all.focus();
+    fireEvent.click(all);
+    expect(change).toHaveFocus();
+    expect(change).toHaveAccessibleDescription("Ctrl+N");
+});
+
+it("labels hidden tab aliases and rejects app-reserved keys without changing the binding", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Change shortcut for New file" }));
+    fireEvent.keyDown(window, { key: "PageDown", ctrlKey: true });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Next tab");
+    expect(alert).not.toHaveTextContent("nextTabPage");
+    fireEvent.keyDown(window, { key: "2", code: "Digit2", ctrlKey: true });
+    expect(alert).toHaveTextContent(/reserved/i);
+    expect(getBinding("newFile")?.key).toBe("n");
+});
+
+it("leaves shortcut recording on Tab or blur without stealing the next shortcut", () => {
+    renderPanel();
+    const button = screen.getByRole("button", { name: "Change shortcut for New file" });
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(fireEvent.keyDown(button, { key: "Tab" })).toBe(true);
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(button);
+    fireEvent.blur(button);
+    fireEvent.keyDown(window, { key: "F8" });
+    expect(getBinding("newFile")?.key).toBe("n");
+});
+
+it("shows the logical punctuation conflict when recording across layouts", () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Change shortcut for New file" }));
+    fireEvent.keyDown(window, { key: ",", code: "KeyW", ctrlKey: true });
+    expect(screen.getByRole("alert")).toHaveTextContent('Ctrl+, is already used by "Settings"');
+    fireEvent.keyDown(window, { key: "=", code: "Digit0", shiftKey: true, ctrlKey: true });
+    expect(screen.getByRole("alert")).toHaveTextContent('Ctrl+= is already used by "Zoom in"');
+    expect(getBinding("newFile")?.key).toBe("n");
 });

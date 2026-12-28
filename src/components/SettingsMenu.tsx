@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { getInstalledFontFamilies } from '../utils/fontDiscovery';
 import { useTheme, Theme, FontFamily, FontSize } from '../context/ThemeContext';
 import { useDropdownKeyboard } from '../hooks/useDropdownKeyboard';
+import { dismissOnEscape } from '../utils/focusTrap';
 import { formatZoom, ZOOM_LEVELS } from '../utils/zoom';
 import { formatShortcut } from '../config/keybindings';
 import { useI18n, type TKey } from '../i18n';
@@ -90,7 +91,7 @@ export function SettingsMenu() {
             }
         };
         const handleKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') setIsOpen(false);
+            if (dismissOnEscape(e, panelRef.current)) setIsOpen(false);
         };
 
         if (isOpen) {
@@ -124,7 +125,7 @@ export function SettingsMenu() {
                 ties); the max-height lets the menu scroll on short screens
                 instead of running underneath it. */}
             {isOpen && (
-                <div ref={panelRef} onKeyDown={onMenuKeyDown} role="dialog" aria-label={t("settings.title")} className="absolute right-0 top-full mt-2 w-80 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl shadow-2xl overflow-y-auto max-h-[calc(100vh-5rem)] z-[70] animate-fade-in-down">
+                <div ref={panelRef} onKeyDown={onMenuKeyDown} role="dialog" aria-label={t("settings.title")} className="absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-1rem)] bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl shadow-2xl overflow-y-auto max-h-[calc(100dvh-5rem)] z-[70] animate-fade-in-down">
                     {/* Theme */}
                     <div className="px-4 pt-4 pb-3">
                         <div className={`${sectionTitle} mb-2`}>{t("settings.theme")}</div>
@@ -162,7 +163,8 @@ export function SettingsMenu() {
                                     value={customFont}
                                     maxLength={100}
                                     list="paperling-installed-fonts-menu"
-                                    onFocus={hydrateFontSuggestions}
+                                    onPointerDown={hydrateFontSuggestions}
+                                    onInput={hydrateFontSuggestions}
                                     onChange={(e) => setCustomFont(e.target.value)}
                                     onBlur={() => setCustomFont(customFont.trim())}
                                     placeholder={t("settings.fontCustomPlaceholder")}

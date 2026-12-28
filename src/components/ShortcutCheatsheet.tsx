@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { attachFocusTrap } from "../utils/focusTrap";
+import { attachFocusTrap, dismissOnEscape } from "../utils/focusTrap";
 import { formatShortcut, formatAliases, withMod, aiShortcutLabel, isMac } from "../config/keybindings";
-import { getDirectionChordEnabled } from "../utils/persistence";
+import { getAIEnabled, getAutoCloseBrackets, getDirectionChordEnabled } from "../utils/persistence";
+import { IS_MOBILE } from "../utils/platform";
 import { useI18n, type TKey } from "../i18n";
 import iconKeyboard from "../assets/mascot/icon-keyboard.png";
 
@@ -32,6 +33,8 @@ interface ShortcutGroup {
 // Settings → Shortcuts; see en.ts/zh-CN.ts for the wording.
 function buildGroups(directionChordEnabled: boolean, t: (key: TKey) => string): ShortcutGroup[] {
     const zoomKeys = [formatShortcut("zoomIn"), formatShortcut("zoomOut")].filter(Boolean).join(" / ");
+    const prevAlt = formatShortcut("prevTabAlt");
+    const nextAlt = formatShortcut("nextTabAlt");
     const raw: ShortcutGroup[] = [
     {
         titleKey: "shortcuts.group.file",
@@ -49,12 +52,11 @@ function buildGroups(directionChordEnabled: boolean, t: (key: TKey) => string): 
             { keys: formatShortcut("newFile"), descKey: "shortcuts.desc.newTab" },
             { keys: formatShortcut("closeTab"), descKey: "shortcuts.item.closeTab", alsoKeys: formatAliases("closeTab")[0] },
             { keys: formatShortcut("reopenClosedTab"), descKey: "shortcuts.item.reopenClosedTab" },
-            { keys: formatShortcut("nextTab"), descKey: "shortcuts.item.nextTab" },
-            { keys: formatShortcut("prevTab"), descKey: "shortcuts.item.prevTab" },
-            // macOS reserves Option+Arrows for word-wise caret movement in
-            // every text view, so the app doesn't bind tab switching to it
-            // there (SHC-02).
-            ...(isMac ? [] : [{ keys: "Alt+←/→", descKey: "shortcuts.desc.prevNextTab" as TKey }]),
+            { keys: formatShortcut("nextTab"), descKey: "shortcuts.item.nextTab",
+                alsoKeys: [formatShortcut("nextTabPage"), !prevAlt && nextAlt].filter(Boolean).join(" / ") },
+            { keys: formatShortcut("prevTab"), descKey: "shortcuts.item.prevTab",
+                alsoKeys: [formatShortcut("prevTabPage"), !nextAlt && prevAlt].filter(Boolean).join(" / ") },
+            { keys: prevAlt && nextAlt ? `${prevAlt} / ${nextAlt}` : "", descKey: "shortcuts.desc.prevNextTab" },
             { keys: withMod("1–8"), descKey: "shortcuts.desc.jumpTabN" },
             { keys: withMod("9"), descKey: "shortcuts.desc.jumpLastTab" },
             { keys: formatShortcut("navBack"), descKey: "shortcuts.desc.navBackLong" },
@@ -65,7 +67,7 @@ function buildGroups(directionChordEnabled: boolean, t: (key: TKey) => string): 
         titleKey: "shortcuts.group.view",
         items: [
             { keys: formatShortcut("toggleMode"), descKey: "shortcuts.item.toggleMode" },
-            { keys: formatShortcut("toggleSplit"), descKey: "shortcuts.item.toggleSplit" },
+            { keys: IS_MOBILE ? "" : formatShortcut("toggleSplit"), descKey: "shortcuts.item.toggleSplit" },
             { keys: formatShortcut("zenMode"), descKey: "shortcuts.desc.zenLong" },
             { keys: formatShortcut("fullscreen"), descKey: "shortcuts.desc.fullscreenLong" },
             // Zoom landed upstream in 1.1.1; keep the labels in the dictionary
@@ -83,7 +85,7 @@ function buildGroups(directionChordEnabled: boolean, t: (key: TKey) => string): 
     {
         titleKey: "shortcuts.group.ai",
         items: [
-            { keys: aiShortcutLabel, descKey: "shortcuts.desc.aiAssist" },
+            { keys: getAIEnabled() ? aiShortcutLabel : "", descKey: "shortcuts.desc.aiAssist" },
         ],
     },
     {
@@ -93,6 +95,7 @@ function buildGroups(directionChordEnabled: boolean, t: (key: TKey) => string): 
             { keys: formatShortcut("italic"), descKey: "shortcuts.desc.italicLong" },
             { keys: formatShortcut("link"), descKey: "shortcuts.item.link" },
             { keys: formatShortcut("blockquote"), descKey: "shortcuts.desc.blockquoteLong" },
+            { keys: "* _ ~ =", descKey: "shortcuts.desc.wrapEmphasis" },
         ],
     },
     {
@@ -111,20 +114,19 @@ function buildGroups(directionChordEnabled: boolean, t: (key: TKey) => string): 
             { keys: formatShortcut("inlineCode"), descKey: "shortcuts.item.inlineCode" },
             { keys: formatShortcut("toggleWordWrap"), descKey: "shortcuts.item.toggleWordWrap" },
             { keys: formatShortcut("toggleTextDirection"), descKey: "shortcuts.item.toggleTextDirection" },
-            ...(!isMac && directionChordEnabled
+            ...(!IS_MOBILE && !isMac && directionChordEnabled
                 ? [{ keys: "Ctrl+R-Shift/L-Shift", descKey: "shortcuts.desc.directionChord" as TKey }]
                 : []),
             { keys: isMac ? "⌘⌥[ / ⌘⌥]" : "Ctrl+Shift+[ / ]", descKey: "shortcuts.desc.foldSection" },
             { keys: isMac ? "⌥↑ / ⌥↓" : "Alt+↑ / Alt+↓", descKey: "shortcuts.desc.moveLine" },
             { keys: isMac ? "⇧⌥↓" : "Shift+Alt+↓", descKey: "shortcuts.desc.duplicateLine" },
-            { keys: withMod("Shift+K"), descKey: "shortcuts.desc.deleteLine" },
+            { keys: isMac ? "⇧⌘K" : "Ctrl+Shift+K", descKey: "shortcuts.desc.deleteLine" },
         ],
     },
     {
         titleKey: "shortcuts.group.autoPair",
         items: [
             { keys: "( [ { ` \" '", descKey: "shortcuts.desc.wrapPair" },
-            { keys: "* _ ~ =", descKey: "shortcuts.desc.wrapEmphasis" },
             { keys: ") ] } ` \" '", descKey: "shortcuts.desc.typePastCloser" },
             { keys: "Backspace", descKey: "shortcuts.desc.backspacePair" },
         ],
@@ -140,24 +142,25 @@ function buildGroups(directionChordEnabled: boolean, t: (key: TKey) => string): 
     },
     ];
     return raw
-        .map((g) => ({ ...g, items: g.items.filter((it) => Boolean(it.keys)) }))
+        .filter((g) => g.titleKey !== "shortcuts.group.autoPair" || getAutoCloseBrackets())
+        .map((g) => ({ ...g, items: g.items.flatMap((it) =>
+            it.keys ? [it] : it.alsoKeys ? [{ ...it, keys: it.alsoKeys, alsoKeys: undefined }] : [],
+        ) }))
         .filter((g) => g.items.length > 0);
 }
 
-const renderKey = (k: string): React.ReactNode => {
-    return k.split(/\s+/).map((part, i) => (
-        <span key={i} className="inline-flex items-center">
-            {i > 0 && <span className="mx-0.5 text-[var(--text-muted)]">+</span>}
-            <kbd className="px-1.5 py-0.5 text-[11px] font-mono rounded border border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-primary)] shadow-sm">
-                {part}
-            </kbd>
-        </span>
-    ));
-};
+// Prose such as "Paste URL" and alternative keys are not chords.
+const renderKey = (keys: string): React.ReactNode => (
+    <kbd className="px-1.5 py-0.5 text-[11px] font-mono rounded border border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-primary)] shadow-sm">
+        {keys}
+    </kbd>
+);
 
 export function ShortcutCheatsheet({ isOpen, onClose }: ShortcutCheatsheetProps) {
     const { t } = useI18n();
     const dialogRef = useRef<HTMLDivElement>(null);
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
     const [filter, setFilter] = useState("");
     const [, setBindingsVersion] = useState(0);
     const [directionChordEnabled, setDirectionChordEnabled] = useState(getDirectionChordEnabled);
@@ -166,9 +169,13 @@ export function ShortcutCheatsheet({ isOpen, onClose }: ShortcutCheatsheetProps)
         const bump = () => setBindingsVersion((v) => v + 1);
         const onChord = (e: Event) => setDirectionChordEnabled(!!(e as CustomEvent).detail?.enabled);
         window.addEventListener("paperling:keybindings-changed", bump);
+        window.addEventListener("paperling:ai-enabled-toggle", bump);
+        window.addEventListener("paperling:auto-close-brackets-toggle", bump);
         window.addEventListener("paperling:direction-chord-toggle", onChord);
         return () => {
             window.removeEventListener("paperling:keybindings-changed", bump);
+            window.removeEventListener("paperling:ai-enabled-toggle", bump);
+            window.removeEventListener("paperling:auto-close-brackets-toggle", bump);
             window.removeEventListener("paperling:direction-chord-toggle", onChord);
         };
     }, []);
@@ -180,10 +187,7 @@ export function ShortcutCheatsheet({ isOpen, onClose }: ShortcutCheatsheetProps)
     useEffect(() => {
         if (!isOpen) return;
         const handleKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                e.preventDefault();
-                onClose();
-            }
+            if (dismissOnEscape(e, dialogRef.current)) onCloseRef.current();
         };
         document.addEventListener("keydown", handleKey);
         // Trap first (captures the trigger for focus-restore on close), then
@@ -195,7 +199,7 @@ export function ShortcutCheatsheet({ isOpen, onClose }: ShortcutCheatsheetProps)
             document.removeEventListener("keydown", handleKey);
             detach();
         };
-    }, [isOpen, onClose]);
+    }, [isOpen]);
 
     if (!isOpen) return null;
 
@@ -219,9 +223,9 @@ export function ShortcutCheatsheet({ isOpen, onClose }: ShortcutCheatsheetProps)
 
             <div
                 ref={dialogRef}
-                className="cheatsheet-shell relative z-10 w-[min(640px,calc(100vw-1.5rem))] max-h-[80vh] flex flex-col bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl overflow-hidden animate-fade-in"
+                className="cheatsheet-shell relative z-10 w-[min(640px,calc(100vw-1.5rem))] max-h-[calc(90dvh-var(--keyboard-inset,0px))] flex flex-col bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl overflow-hidden animate-fade-in"
             >
-                <div className="flex items-center gap-3 px-5 py-4 border-b border-[var(--border)]">
+                <div className="flex flex-wrap items-center gap-3 px-5 py-4 border-b border-[var(--border)]">
                     <img src={iconKeyboard} alt="" aria-hidden="true" draggable={false} className="w-8 h-8 object-contain select-none" />
                     <h2 id="cheatsheet-title" className="text-base font-semibold text-[var(--text-primary)]">{t("shortcuts.title")}</h2>
                     <input
@@ -230,7 +234,7 @@ export function ShortcutCheatsheet({ isOpen, onClose }: ShortcutCheatsheetProps)
                         onChange={(e) => setFilter(e.target.value)}
                         placeholder={t("shortcuts.filterPlaceholder")}
                         aria-label={t("shortcuts.filterAria")}
-                        className="ml-auto px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded-[var(--radius-md)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] w-48"
+                        className="ml-auto min-w-0 flex-auto basis-36 px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded-[var(--radius-md)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                     />
                     <button
                         onClick={onClose}
@@ -253,9 +257,9 @@ export function ShortcutCheatsheet({ isOpen, onClose }: ShortcutCheatsheetProps)
                             </h3>
                             <ul className="space-y-1.5">
                                 {g.items.map((it, i) => (
-                                    <li key={i} className="flex items-center justify-between gap-3">
+                                    <li key={i} className="flex flex-wrap items-center justify-between gap-2">
                                         <span className="text-sm text-[var(--text-primary)]">{t(it.descKey)}</span>
-                                        <span className="flex items-center gap-1 shrink-0">
+                                        <span className="flex items-center gap-1 flex-wrap">
                                             {renderKey(it.keys)}
                                             {it.alsoKeys && (
                                                 <>

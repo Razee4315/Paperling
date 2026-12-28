@@ -5,13 +5,13 @@
  *  1. Local Font Access API (`queryLocalFonts`) — exact, near-instant. Needs
  *     a user gesture + permission; unavailable on Android/WebKitGTK, and the
  *     prompt can be denied anywhere.
- *  2. Width-probe fallback — the classic measurement technique: a font family
+ *  2. Width-probe fallback when the API isn't available. A font family
  *     is installed when a test string rendered in `"Family", <base>` measures
  *     differently from `<base>` alone. Permission-free, works everywhere the
  *     app runs.
  *
  * Efficiency contract (owner request): NOTHING runs at app startup. The list
- * is computed lazily on the first focus/typing in a font input, cached in a
+ * is computed lazily on the first click/typing in a font input, cached in a
  * module promise (one probe pass per session, ~50ms), and handed to a native
  * `<datalist>` — so filtering as the user types is the browser's job, not JS.
  */
@@ -56,17 +56,16 @@ const CANDIDATE_FAMILIES: readonly string[] = [...new Set([
 
 interface WideWindow { queryLocalFonts?: () => Promise<Array<{ family: string }>> }
 
-/** The API can show a permission PROMPT that never resolves (Chrome-family
- *  without a saved grant). A hung promise must not leave the input empty, so
- *  the call races this timeout and the probe covers the fallback. */
+/** A permission prompt may stay open indefinitely. Don't block manual
+ * typing or try to discover fonts another way after a user declines. */
 const API_TIMEOUT_MS = 2500;
 
 /** Strategy 1: exact enumeration where the API exists and is permitted. */
-async function viaLocalFontsApi(): Promise<string[]> {
+async function viaLocalFontsApi(): Promise<string[] | null> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
         const fonts = (window as WideWindow).queryLocalFonts;
-        if (typeof fonts !== "function") return [];
+        if (typeof fonts !== "function") return null;
         const list = await Promise.race([
             fonts.call(window),
             new Promise<never>((_, reject) => {
@@ -75,8 +74,8 @@ async function viaLocalFontsApi(): Promise<string[]> {
         ]);
         return [...new Set(list.map((f) => f.family))].sort((a, b) => a.localeCompare(b));
     } catch {
-        // Denied / unsupported / no gesture / hung prompt — fall through to
-        // probing.
+        // Permission was not granted. Leave the manually editable input
+        // available without probing behind the user's decision.
         return [];
     } finally {
         if (timer !== undefined) clearTimeout(timer);
@@ -167,7 +166,7 @@ export function getInstalledFontFamilies(): Promise<string[]> {
     if (!inFlight) {
         inFlight = (async () => {
             const fromApi = await viaLocalFontsApi();
-            cache = fromApi.length > 0 ? fromApi : viaProbing();
+            cache = fromApi ?? viaProbing();
             return cache;
         })();
     }

@@ -5,7 +5,7 @@
  * persisted preference and the window-event bridge.
  */
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { act, render, screen, cleanup, waitFor } from "@testing-library/react";
 import en from "./en";
 import zhCN from "./zh-CN";
 import zhTW from "./zh-TW";
@@ -174,6 +174,10 @@ describe("system locale detection", () => {
     it("maps each supported language tag and respects navigator.languages priority", () => {
         withLanguage("zh-CN", ["zh-CN", "en-US"], () => expect(detectSystemLocale()).toBe("zh-CN"));
         withLanguage("zh-Hans", ["zh-Hans"], () => expect(detectSystemLocale()).toBe("zh-CN"));
+        withLanguage("zh-Hans-TW", [], () => expect(detectSystemLocale()).toBe("zh-CN"));
+        withLanguage("zh_Hans_HK", [], () => expect(detectSystemLocale()).toBe("zh-CN"));
+        withLanguage("zh-Hant-CN", [], () => expect(detectSystemLocale()).toBe("zh-TW"));
+        withLanguage("zh-CN-x-hk", [], () => expect(detectSystemLocale()).toBe("zh-CN"));
         withLanguage("zh", ["zh"], () => expect(detectSystemLocale()).toBe("zh-CN"));
         withLanguage("zh-SG", ["zh-SG"], () => expect(detectSystemLocale()).toBe("zh-CN"));
         withLanguage("zh-TW", ["zh-TW", "en-US"], () => expect(detectSystemLocale()).toBe("zh-TW"));
@@ -235,6 +239,16 @@ describe("persistence and side effects", () => {
         expect(getLocalePreference()).toBe("zh-CN");
     });
 
+    it("ignores unsupported event values including inherited dictionary keys", () => {
+        changeLocale("fr");
+        for (const preference of ["constructor", "toString", "__proto__", "xx", "es-MX", 3, {}, null]) {
+            window.dispatchEvent(new CustomEvent("paperling:locale-change", { detail: { preference } }));
+        }
+        expect(getLocale()).toBe("fr");
+        expect(document.documentElement.lang).toBe("fr");
+        expect(storedPreference()).toBe("fr");
+    });
+
     it("formats numbers in the active locale", () => {
         expect(formatNumber(1234)).toBe((1234).toLocaleString("en"));
         changeLocale("zh-CN");
@@ -258,18 +272,74 @@ describe("persistence and side effects", () => {
         await expect(ensureLocaleLoaded("zh-CN")).resolves.toBe(zhCN);
         await expect(ensureLocaleLoaded("zh-TW")).resolves.toBe(zhTW);
     });
+
+    it("tags the fallback language correctly and retries the preferred dictionary on reselection", async () => {
+        const spanish = DICTS.es;
+        delete DICTS.es;
+        vi.doMock("./es", () => { throw new Error("offline"); });
+        try {
+            changeLocale("es");
+            const pending = ensureLocaleLoaded("es");
+            expect(ensureLocaleLoaded("es")).toBe(pending);
+            expect(await pending).toBe(en);
+            expect(t("settings.language")).toBe("Language");
+            expect(getLocale()).toBe("en");
+            expect(document.documentElement.lang).toBe("en");
+            expect(storedPreference()).toBe("es");
+            expect(DICTS.es).toBeUndefined();
+            vi.doUnmock("./es");
+            changeLocale("es");
+            await ensureLocaleLoaded("es");
+            expect(document.documentElement.lang).toBe("es");
+            expect(t("settings.language")).toBe("Idioma");
+        } finally {
+            vi.doUnmock("./es");
+            DICTS.es = spanish;
+        }
+    });
+
+    it("ignores both late failures and late arrivals for a previous selection", async () => {
+        const spanish = DICTS.es;
+        delete DICTS.es;
+        vi.doMock("./es", () => { throw new Error("offline"); });
+        try {
+            changeLocale("es");
+            changeLocale("de");
+            expect(await ensureLocaleLoaded("es")).toBe(en);
+            expect(getLocale()).toBe("de");
+            vi.doUnmock("./es");
+            await ensureLocaleLoaded("es");
+            expect(DICTS.es).toBeDefined();
+            expect(document.documentElement.lang).toBe("de");
+            expect(getLocale()).toBe("de");
+        } finally {
+            vi.doUnmock("./es");
+            DICTS.es = spanish;
+        }
+    });
 });
 
 describe("useI18n()", () => {
     function Probe() {
-        const { t: tr, locale } = useI18n();
+        const { t: tr, locale, preference } = useI18n();
         return (
             <div>
                 <span data-testid="locale">{locale}</span>
+                <span data-testid="preference">{preference}</span>
                 <span data-testid="label">{tr("settings.language")}</span>
             </div>
         );
     }
+
+    it("tracks preference changes even when both choices render English", () => {
+        render(<Probe />);
+        expect(screen.getByTestId("preference")).toHaveTextContent("system");
+        act(() => changeLocale("en"));
+        expect(screen.getByTestId("preference")).toHaveTextContent("en");
+        expect(screen.getByTestId("locale")).toHaveTextContent("en");
+        act(() => changeLocale("system"));
+        expect(screen.getByTestId("preference")).toHaveTextContent("system");
+    });
 
     // The store update lands outside React's own event system here, so the
     // re-render is scheduled rather than synchronous — assert with waitFor
@@ -300,6 +370,7 @@ describe("useI18n()", () => {
     });
 
     it("does not re-render when the same language is selected again", () => {
+        changeLocale("en");
         const spy = vi.fn();
         function Counting() {
             const { t: tr } = useI18n();

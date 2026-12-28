@@ -1,14 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { setSkippedUpdateVersion } from "../utils/persistence";
-import { attachFocusTrap } from "../utils/focusTrap";
+import { attachFocusTrap, dismissOnEscape } from "../utils/focusTrap";
 import { useI18n } from "../i18n";
 
-type Phase = "available" | "preparing" | "downloading" | "installed" | "error";
+type Phase = "available" | "preparing" | "downloading" | "checking" | "installing" | "installed" | "restartFailed" | "error";
+
+interface Attempt {
+    installing: boolean;
+    handedOff: boolean;
+}
 
 /** Where a copy that can't update itself gets the new version. UPD-04. */
 const DOWNLOAD_PAGE = "https://github.com/Razee4315/Paperling/releases/latest";
@@ -39,6 +44,20 @@ function cleanReleaseNotes(raw: string): string {
     return s.trim();
 }
 
+function ReleaseLink({ children, href }: { children?: ReactNode; href?: string }) {
+    const [failed, setFailed] = useState(false);
+    if (!href || !/^https?:\/\//i.test(href)) return <span>{children}</span>;
+    return (
+        <>
+            <button type="button" onClick={() => { void openUrl(href).catch(() => setFailed(true)); }}
+                title={href} className="text-[var(--accent-ink)] hover:underline">
+                {children}
+            </button>
+            {failed && <code tabIndex={0} role="alert" className="block break-all select-text">{href}</code>}
+        </>
+    );
+}
+
 // Compact, theme-aware renderers for the release notes. No rehype-raw, so any
 // HTML in the notes is inert — and links open in the OS browser, not the
 // webview. Headings collapse to small section labels; list items get an accent
@@ -58,15 +77,10 @@ const NOTES_COMPONENTS: Components = {
     ),
     strong: ({ children }) => <strong className="font-semibold text-[var(--text-primary)]">{children}</strong>,
     code: ({ children }) => <code className="rounded bg-[var(--bg-hover)] px-1 py-0.5 font-mono text-[11px] text-[var(--text-primary)]">{children}</code>,
-    a: ({ children, href }) => (
-        <button
-            type="button"
-            onClick={() => { if (href) openUrl(href).catch(() => {/* opener unavailable */}); }}
-            className="text-[var(--accent-ink)] hover:underline"
-        >
-            {children}
-        </button>
-    ),
+    // Checking for an update should not contact an image host. Relative,
+    // file and custom-scheme links are never handed to the OS opener.
+    img: ({ alt }) => alt ? <span>{alt}</span> : null,
+    a: ReleaseLink,
 };
 
 const NOTES_REMARK_PLUGINS = [remarkGfm];
@@ -78,7 +92,7 @@ const NOTES_REMARK_PLUGINS = [remarkGfm];
  * component and its `react-markdown` dependency load only when there is one,
  * and a store copy never gets here at all (STORE-01).
  */
-export function UpdateDialog({ initialUpdate, portable = false, hidden = false, onDismiss, readyToInstall, onInstalling }: {
+interface UpdateDialogProps {
     initialUpdate?: Update | null;
     /** A portable or Scoop copy: point to the download instead of installing. UPD-04. */
     portable?: boolean;
@@ -89,27 +103,95 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
     readyToInstall?: () => Promise<boolean>;
     /** True right before the installer may end the app, false when it failed. */
     onInstalling?: (installing: boolean) => void;
-} = {}) {
+    /** Release the attempt's save guard and discard decision exactly once on
+     * cancellation or failure, including when a download never settles. */
+    onAbort?: () => void;
+}
+
+export function UpdateDialog({ initialUpdate, ...props }: UpdateDialogProps = {}) {
+    return initialUpdate ? <UpdateOffer key={initialUpdate.version} update={initialUpdate} {...props} /> : null;
+}
+
+function UpdateOffer({ update, portable = false, hidden = false, onDismiss, readyToInstall, onInstalling, onAbort }:
+    Omit<UpdateDialogProps, "initialUpdate"> & { update: Update }) {
     const { t } = useI18n();
-    const [update, setUpdate] = useState<Update | null>(initialUpdate ?? null);
     const [phase, setPhase] = useState<Phase>("available");
+    const [dismissed, setDismissed] = useState(false);
     // 0..1 once the content length is known; -1 = indeterminate.
     const [progress, setProgress] = useState(0);
     const [error, setError] = useState("");
     const dialogRef = useRef<HTMLDivElement>(null);
-    /** Set when the user gives up on a download that is still running. UPD-07. */
-    const cancelledRef = useRef(false);
+    const active = useRef<Attempt | null>(null);
+    const mounted = useRef(false);
+    const closed = useRef(false);
+    const transferring = useRef(false);
+    const actions = useRef({ onAbort, onInstalling, readyToInstall, onDismiss });
+    useLayoutEffect(() => {
+        actions.current = { onAbort, onInstalling, readyToInstall, onDismiss };
+    });
 
-    const busy = phase === "preparing" || phase === "downloading" || phase === "installed";
+    // UPD-09: each retry is a new decision. Revoke immediately, before
+    // dismissing or showing an error. A late download or prompt response
+    // cannot revoke another attempt or start its installer.
+    const abortAttempt = useCallback((attempt: Attempt) => {
+        if (active.current !== attempt) return;
+        active.current = null;
+        try {
+            if (attempt.installing) actions.current.onInstalling?.(false);
+        } finally {
+            actions.current.onAbort?.();
+        }
+    }, []);
+    useLayoutEffect(() => {
+        mounted.current = true;
+        return () => {
+            mounted.current = false;
+            const attempt = active.current;
+            // An installer already running can still exit this process. Only
+            // an actual install/relaunch failure may restore the backups.
+            if (attempt && !attempt.handedOff) abortAttempt(attempt);
+        };
+    }, [abortAttempt]);
+
+    const checking = phase === "preparing" || phase === "checking";
+    const downloading = phase === "downloading";
+    const cancellable = downloading || phase === "checking";
+    const busy = checking || downloading || phase === "installing" || phase === "installed";
+    const [yieldedToSave, setYieldedToSave] = useState(false);
+    useLayoutEffect(() => {
+        // Once a save prompt takes focus, keep the update out of the way
+        // while its asynchronous save, picker or conflict check finishes.
+        if (!checking) setYieldedToSave(false);
+        else if (hidden) setYieldedToSave(true);
+    }, [checking, hidden]);
 
     // Boilerplate-stripped release notes. Empty when the body is only the
     // generic install blurb (old releases) — the dialog then just shows the
     // version line, never a wall of raw markdown.
-    const notes = useMemo(() => (update?.body ? cleanReleaseNotes(update.body) : ""), [update]);
+    const notes = useMemo(() => (update.body ? cleanReleaseNotes(update.body) : ""), [update]);
 
-    useEffect(() => {
-        if (initialUpdate !== undefined) setUpdate(initialUpdate);
-    }, [initialUpdate]);
+    const released = useRef(false);
+    const release = useCallback(async () => {
+        // Dropping a JS reference alone need not free the native download.
+        if (released.current) return;
+        released.current = true;
+        try { if ("close" in update && typeof update.close === "function") await update.close(); }
+        catch { /* the installer or process may already have released it */ }
+    }, [update]);
+    useEffect(() => () => {
+        // React can immediately replay a setup/cleanup pair in Strict Mode.
+        // A transfer still owns the handle until its promise settles.
+        queueMicrotask(() => {
+            if (!mounted.current && !transferring.current && !active.current?.handedOff) void release();
+        });
+    }, [release]);
+    const dismiss = useCallback(() => {
+        if (closed.current || active.current || !mounted.current) return;
+        closed.current = true;
+        if (!transferring.current) void release();
+        setDismissed(true);
+        actions.current.onDismiss?.();
+    }, [release]);
 
     // Tab stays inside the dialog for as long as it is on screen, a running
     // download included: letting go then sent Tab into the editor behind it.
@@ -117,7 +199,7 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
     // the note and not to a button that no longer exists. It lands on the dialog,
     // not on "Update now": this appears by itself while someone may be typing,
     // and the next Space started the update and restarted the app. UPD-07.
-    const open = !!update && !hidden;
+    const open = !dismissed && !hidden && !(checking && yieldedToSave);
     useEffect(() => {
         if (!open) return;
         const detach = attachFocusTrap(dialogRef.current);
@@ -134,69 +216,72 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
     // Escape dismisses like "Later". Not while the installer is about to run or
     // files are being saved; a download has its own Cancel.
     useEffect(() => {
-        if (!open || busy) return;
+        if (!open) return;
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                e.preventDefault();
-                setUpdate(null);
-                onDismiss?.();
-            }
+            if (dismissOnEscape(e, dialogRef.current) && !busy) dismiss();
         };
         document.addEventListener("keydown", onKey);
         return () => document.removeEventListener("keydown", onKey);
-    }, [open, busy, onDismiss]);
+    }, [open, busy, dismiss]);
 
-    if (!update || hidden) return null;
-
-    const dismiss = () => {
-        setUpdate(null);
-        onDismiss?.();
-    };
+    if (!open) return null;
 
     const skipVersion = () => {
+        if (closed.current || active.current) return;
         setSkippedUpdateVersion(update.version);
         dismiss();
     };
 
-    const openDownloadPage = () => {
-        openUrl(DOWNLOAD_PAGE).then(dismiss, (e) => {
+    const openDownloadPage = async () => {
+        try {
+            await openUrl(DOWNLOAD_PAGE);
+            dismiss();
+        } catch (e) {
+            if (closed.current || active.current || !mounted.current) return;
             setError(e instanceof Error ? e.message : String(e));
             setPhase("error");
-        });
+        }
     };
 
     // The updater can't stop a transfer, but nobody has to wait for it: the app
     // is usable again at once and the finished file is simply never installed.
     // A stalled download used to lock the whole window. UPD-07.
     const cancelDownload = () => {
-        cancelledRef.current = true;
+        const attempt = active.current;
+        if (!attempt || attempt.installing) return;
+        abortAttempt(attempt);
         dismiss();
-    };
-
-    const askAboutUnsaved = async (): Promise<boolean> => {
-        if (!readyToInstall || (await readyToInstall())) return true;
-        // Cancelled, or a save failed: back to the notes, where the message is.
-        // The update is offered again on the next start.
-        dismiss();
-        return false;
     };
 
     const install = async () => {
+        if (closed.current || active.current || !mounted.current) return;
+        const attempt = { installing: false, handedOff: false };
+        active.current = attempt;
+        const ready = () => actions.current.readyToInstall ? actions.current.readyToInstall() : true;
+        const proceed = (allowed: boolean) => {
+            if (active.current !== attempt) return false;
+            if (allowed) return true;
+            // The user cancelled, or saving failed. Return to the note.
+            abortAttempt(attempt);
+            dismiss();
+            return false;
+        };
+        setProgress(-1);
         let total = 0;
         let received = 0;
-        let installing = false;
-        cancelledRef.current = false;
+        let installed = false;
         try {
             // Busy from the first click: with files still being saved, "Later" only
             // hid the dialog and the update went ahead, and a second click
             // started a second one. UPD-06.
             setPhase("preparing");
-            // Asked before the download, so the user can walk away after it, and
-            // again after it: shortcuts still reach the editor meanwhile. UPD-05.
-            if (!(await askAboutUnsaved())) return;
+            // Disk or document state may change during the download. Read
+            // the latest guard both times, with no wait after final approval.
+            if (!proceed(await ready())) return;
             setPhase("downloading");
+            transferring.current = true;
             await update.download((event) => {
-                if (cancelledRef.current) return;
+                if (active.current !== attempt || !transferring.current) return;
                 if (event.event === "Started") {
                     total = event.data.contentLength ?? 0;
                     setProgress(total ? 0 : -1);
@@ -207,26 +292,43 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
                     setProgress(1);
                 }
             });
-            if (cancelledRef.current) return;
-            if (!(await askAboutUnsaved())) return;
-            setPhase("installed");
-            installing = true;
-            onInstalling?.(true);
+            if (active.current !== attempt) return;
+            transferring.current = false;
+            setPhase("checking");
+            if (!proceed(await ready())) return;
+            setPhase("installing");
+            attempt.installing = true;
+            actions.current.onInstalling?.(true);
+            if (active.current !== attempt) return;
+            attempt.handedOff = true;
             await update.install();
+            installed = true;
+            if (mounted.current) setPhase("installed");
             await relaunch();
+            active.current = null;
         } catch (e) {
-            if (cancelledRef.current) return;
-            if (installing) onInstalling?.(false);
+            if (active.current !== attempt) return;
+            abortAttempt(attempt);
+            if (!mounted.current) return;
+            if (installed) {
+                // UPD-08: the installer succeeded. A blocked relaunch needs
+                // a manual restart, not another download and installation.
+                setPhase("restartFailed");
+                return;
+            }
             setError(e instanceof Error ? e.message : String(e));
             setPhase("error");
+        } finally {
+            transferring.current = false;
+            if (closed.current || !mounted.current) void release();
         }
     };
 
     return (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center" role="dialog" aria-modal="true" aria-label={t("dialog.updateTitle")}>
+        <div className="fixed inset-0 z-[120] flex items-center justify-center">
             <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={busy ? undefined : dismiss} aria-hidden="true" />
 
-            <div ref={dialogRef} tabIndex={-1} className="outline-none relative z-10 w-[440px] max-w-[92vw] max-h-[90vh] overflow-y-auto bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl animate-fade-in">
+            <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("dialog.updateTitle")} className="outline-none relative z-10 w-[440px] max-w-[92vw] max-h-[90vh] overflow-y-auto bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl animate-fade-in">
                 <div className="px-5 pt-5 pb-4">
                     <div className="flex items-start gap-3">
                         <div className="w-10 h-10 shrink-0 rounded-[var(--radius-md)] bg-[var(--bg-hover)] flex items-center justify-center">
@@ -246,7 +348,7 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
                                 <span className="material-symbols-outlined text-[14px] text-[var(--accent-ink)]" aria-hidden="true">auto_awesome</span>
                                 {t("dialog.whatsNew")}
                             </div>
-                            <div className="max-h-52 overflow-y-auto pr-1 -mr-1">
+                            <div tabIndex={0} role="region" aria-label={t("dialog.whatsNew")} className="max-h-52 overflow-y-auto pr-1 -mr-1">
                                 <Markdown remarkPlugins={NOTES_REMARK_PLUGINS} components={NOTES_COMPONENTS}>
                                     {notes}
                                 </Markdown>
@@ -256,17 +358,21 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
 
                     {busy && (
                         <div className="mt-4">
-                            <div className="h-1.5 w-full rounded-full bg-[var(--bg-hover)] overflow-hidden">
+                            <div role="progressbar" aria-label={t("dialog.updateTitle")}
+                                aria-valuenow={downloading && progress >= 0 ? Math.round(progress * 100) : undefined}
+                                className="h-1.5 w-full rounded-full bg-[var(--bg-hover)] overflow-hidden">
                                 <div
-                                    className={`h-full rounded-full bg-[var(--accent)] transition-[width] duration-200 ${progress < 0 || phase === "preparing" ? "w-full animate-pulse" : ""}`}
-                                    style={progress >= 0 && phase !== "preparing" ? { width: `${Math.round(progress * 100)}%` } : undefined}
+                                    className={`h-full rounded-full bg-[var(--accent)] transition-[width] duration-200 ${progress < 0 || checking ? "w-full animate-pulse" : ""}`}
+                                    style={progress >= 0 && !checking ? { width: `${Math.round(progress * 100)}%` } : undefined}
                                 />
                             </div>
                             <p role="status" className="mt-2 text-[12px] text-[var(--text-muted)]">
-                                {phase === "preparing"
+                                {checking
                                     ? t("common.loading")
+                                    : phase === "installing"
+                                        ? t("dialog.installing")
                                     : phase === "installed"
-                                    ? t("dialog.installedRestarting")
+                                        ? t("dialog.installedRestarting")
                                     : progress >= 0
                                         ? t("dialog.downloadingPercent", { percent: Math.round(progress * 100) })
                                         : t("dialog.downloading")}
@@ -286,6 +392,9 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
                         </div>
                     )}
 
+                    {phase === "restartFailed" && (
+                        <p className="mt-3 text-sm text-[var(--text-primary)]" role="alert">{t("dialog.restartFailed")}</p>
+                    )}
                     {phase === "error" && (
                         <div className="mt-3 text-[12px] leading-relaxed break-words" role="alert">
                             <p className="text-[var(--danger)]">{t("dialog.updateFailed", { message: error })}</p>
@@ -294,9 +403,14 @@ export function UpdateDialog({ initialUpdate, portable = false, hidden = false, 
                     )}
                 </div>
 
-                {(!busy || phase === "downloading") && (
-                <div className="flex flex-wrap items-center justify-end gap-2 px-5 py-3 [&>button]:whitespace-nowrap bg-[var(--bg-secondary)] border-t border-[var(--border)]">
-                    {phase === "downloading" && (
+                {(!busy || cancellable) && (
+                <div className="flex flex-wrap items-center justify-end gap-2 px-5 py-3 bg-[var(--bg-secondary)] border-t border-[var(--border)]">
+                    {phase === "restartFailed" && (
+                        <button type="button" onClick={dismiss} className="px-3 py-1.5 text-sm rounded-md bg-[var(--accent)] text-[var(--accent-text)]">
+                            {t("common.close")}
+                        </button>
+                    )}
+                    {cancellable && (
                         <button
                             type="button"
                             onClick={cancelDownload}

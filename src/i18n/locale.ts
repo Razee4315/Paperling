@@ -53,17 +53,18 @@ const SUBTAG_TO_LOCALE: Record<string, Locale> = {
     pt: "pt-BR",
 };
 
-/** Chinese needs the script/region subtags: zh-TW, zh-Hant, zh-HK and zh-MO
- *  are Traditional, while zh-CN, zh-Hans, zh-SG and bare zh stay Simplified. */
+/** Honor an explicit Chinese script before a region. An extension such as
+ *  zh-CN-u-rg-twzzzz never changes the script. I18N-03. */
 function localeForTag(tag: string): Locale | undefined {
     const subtags = tag.trim().toLowerCase().split(/[-_]/).filter(Boolean);
     const primary = subtags[0];
     if (primary === "zh") {
-        return subtags.some((subtag) => ["hant", "tw", "hk", "mo"].includes(subtag))
-            ? "zh-TW"
-            : "zh-CN";
+        if (subtags[1] === "hans") return "zh-CN";
+        if (subtags[1] === "hant") return "zh-TW";
+        const region = subtags[subtags[1]?.length === 4 ? 2 : 1];
+        return ["tw", "hk", "mo"].includes(region) ? "zh-TW" : "zh-CN";
     }
-    return SUBTAG_TO_LOCALE[primary];
+    return Object.prototype.hasOwnProperty.call(SUBTAG_TO_LOCALE, primary) ? SUBTAG_TO_LOCALE[primary] : undefined;
 }
 
 /**
@@ -110,9 +111,24 @@ export const getLocale = (): Locale => current;
 export const getLocalePreference = (): LocalePreference => preference;
 export const getDictRevision = (): number => dictRevision;
 
-/** Notify React subscribers that a lazy locale dictionary finished loading. */
-export function notifyLocaleDictLoaded(): void {
+/** Only an active request can change the language. A late response from a
+ * previous selection must not replace the user's new choice. I18N-04. */
+export function notifyLocaleDictLoaded(locale: Locale): void {
+    if (resolveLocale(preference) !== locale) return;
+    if (current !== locale) {
+        current = locale;
+        applyDocumentLocale(current);
+    }
     dictRevision += 1;
+    emit();
+}
+
+/** Use English for pronunciation and formatting too. Preserve the preference
+ * so reselecting it can retry, including on the next app launch. */
+export function notifyLocaleLoadFailed(locale: Locale): void {
+    if (current !== locale || current === "en") return;
+    current = "en";
+    applyDocumentLocale(current);
     emit();
 }
 
@@ -128,12 +144,15 @@ export function subscribeLocale(listener: () => void): () => void {
  * locale) does nothing — avoiding redundant localStorage writes and DOM churn.
  */
 export function changeLocale(next: LocalePreference): void {
+    // Window events have no runtime type guarantee. In particular, never
+    // use inherited object names as dictionary keys or document languages.
+    if (next !== "system" && !LOCALES.includes(next)) return;
     const resolved = resolveLocale(next);
-    const changed = next !== preference || resolved !== current;
-    if (!changed) return;
+    if (next === preference && resolved === current) return;
+    const persist = next !== preference;
     preference = next;
     current = resolved;
-    storePreference(next);
+    if (persist) storePreference(next);
     applyDocumentLocale(current);
     emit();
 }

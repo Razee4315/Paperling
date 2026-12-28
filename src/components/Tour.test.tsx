@@ -28,6 +28,21 @@ describe("Tour by keyboard (TOUR-03)", () => {
         expect(onClose).toHaveBeenCalledTimes(1);
     });
 
+    it("keeps Back focused across steps, then returns to the primary action when Back disappears", () => {
+        render(<Tour onClose={vi.fn()} />);
+        fireEvent.click(button("Show me around"));
+        fireEvent.click(button("Next"));
+        const back = button("Back");
+        back.focus();
+        expect(fireEvent.keyDown(back, { key: "Enter" })).toBe(true);
+        fireEvent.click(back);
+        expect(screen.getByRole("dialog")).toHaveAccessibleDescription(/Step 2 of 6/);
+        expect(button("Back")).toHaveFocus();
+        expect(fireEvent.keyDown(back, { key: "Enter" })).toBe(true);
+        fireEvent.click(back);
+        expect(button("Show me around")).toHaveFocus();
+    });
+
     it("still advances on Enter from the main button and closes on Escape at every step", () => {
         const onClose = vi.fn();
         render(<Tour onClose={onClose} />);
@@ -37,5 +52,20 @@ describe("Tour by keyboard (TOUR-03)", () => {
             if (step < 6) fireEvent.keyDown(document.activeElement!, { key: "Enter" });
         }
         expect(button("Open the guide")).toBeTruthy();
+    });
+
+    it("announces step progress and ignores held, composing and modified shortcuts", () => {
+        render(<Tour onClose={vi.fn()} />);
+        const card = screen.getByRole("dialog", { name: "Welcome tour" });
+        expect(card).toHaveAccessibleDescription(/Step 1 of 6/);
+        const start = button("Show me around");
+        fireEvent.keyDown(start, { key: "ArrowRight", ctrlKey: true });
+        fireEvent.keyDown(start, { key: "Enter", repeat: true });
+        fireEvent.keyDown(start, { key: "Enter", isComposing: true });
+        expect(card).toHaveAccessibleDescription(/Step 1 of 6/);
+        fireEvent.click(start);
+        expect(card).toHaveAccessibleDescription(/Step 2 of 6.*Read it, or edit it/);
+        expect(button("Next")).toHaveFocus();
+        expect(card.querySelector('[aria-live="polite"]')).toHaveAttribute("aria-atomic", "true");
     });
 });

@@ -6,6 +6,7 @@ interface MobileBottomNavProps {
     hasFile: boolean;
     mode: ViewMode;
     onSetMode: (mode: ViewMode) => void;
+    filesOpen?: boolean;
     onOpenFiles: () => void;
     /** Outline (table of contents) sheet state, for the active highlight. */
     outlineOpen?: boolean;
@@ -30,10 +31,10 @@ interface NavButton {
  * the desktop StatusBar it replaces), and hidden while the on-screen keyboard
  * is open (html.kb-open) so it never sits behind the IME.
  */
-export const MobileBottomNav = memo(function MobileBottomNav({ hasFile, mode, onSetMode, onOpenFiles, onToggleOutline, outlineOpen }: MobileBottomNavProps) {
+export const MobileBottomNav = memo(function MobileBottomNav({ hasFile, mode, onSetMode, filesOpen = false, onOpenFiles, onToggleOutline, outlineOpen }: MobileBottomNavProps) {
     const { t } = useI18n();
     const buttons: NavButton[] = [
-        { id: "files", icon: "folder_open", label: t("mobileNav.files"), onSelect: onOpenFiles },
+        { id: "files", icon: "folder_open", label: t("mobileNav.files"), active: filesOpen, onSelect: onOpenFiles },
         // The desktop outline toggle lives in the status bar, which the phone
         // doesn't have — give it a nav slot (feedback round 2: there was no
         // reachable way to open the table of contents on a phone).
@@ -46,7 +47,8 @@ export const MobileBottomNav = memo(function MobileBottomNav({ hasFile, mode, on
                       id: "mode",
                       icon: mode === "preview" ? "edit" : "visibility",
                       label: mode === "preview" ? t("mobileNav.edit") : t("mobileNav.read"),
-                      active: mode === "preview",
+                      // This changes its label to describe the next action.
+                      // "Edit, pressed" in Reader incorrectly implied edit mode.
                       onSelect: () => onSetMode(mode === "preview" ? "code" : "preview"),
                   },
               ]
@@ -70,14 +72,14 @@ export const MobileBottomNav = memo(function MobileBottomNav({ hasFile, mode, on
                     onClick={b.onSelect}
                     aria-label={b.label}
                     aria-pressed={b.active}
-                    className={`flex-1 flex flex-col items-center justify-center gap-0.5 pt-2 pb-1 min-h-[56px] transition-colors ${
+                    className={`flex-1 min-w-0 px-1 flex flex-col items-center justify-center gap-0.5 pt-2 pb-1 min-h-[56px] transition-colors ${
                         b.active
                             ? "text-[var(--accent-ink)]"
                             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:bg-[var(--bg-hover)]"
                     }`}
                 >
                     <span className="material-symbols-outlined text-[24px]" aria-hidden="true">{b.icon}</span>
-                    <span className="text-[11px] leading-none">{b.label}</span>
+                    <span className="text-xs leading-tight break-words max-w-full">{b.label}</span>
                 </button>
             ))}
         </nav>

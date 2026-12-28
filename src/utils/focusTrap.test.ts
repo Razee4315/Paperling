@@ -31,12 +31,40 @@ describe("attachFocusTrap (A11Y-06)", () => {
         expect(document.activeElement?.id).toBe("field");
     });
 
+    it("wraps at either edge and resumes in DOM order from a non-tabbable child", () => {
+        setUp('<h2 tabindex="-1" id="heading">Title</h2><button id="one">1</button>' +
+            '<button id="option" tabindex="-1">Option</button><button id="two">2</button>' +
+            '<div id="footer" tabindex="-1">Footer</div>');
+        const move = (from: string, backwards: boolean, to: string) => {
+            document.getElementById(from)!.focus();
+            expect(tab(backwards)).toBe(true);
+            expect(document.activeElement?.id).toBe(to);
+        };
+        move("heading", true, "two");
+        move("footer", false, "one");
+        move("option", true, "one");
+        move("option", false, "two");
+        document.getElementById("one")!.focus();
+        expect(tab()).toBe(false); // Native Tab between regular controls.
+    });
+
     it("brings the focus back after the focused button went away", () => {
         setUp('<button id="one">1</button><button id="two">2</button>');
         (document.activeElement as HTMLElement | null)?.blur();
         expect(document.activeElement).toBe(document.body);
         expect(tab()).toBe(true);
         expect(document.activeElement?.id).toBe("one");
+    });
+
+    it("skips hidden, inert and disabled controls even with an explicit tab index", () => {
+        const panel = setUp('<div style="display:none"><button>invisible</button></div>' +
+            '<input type="hidden" tabindex="0"><button disabled tabindex="0">disabled</button>' +
+            '<button id="shown">shown</button><div inert><button>inert</button></div>');
+        panel.focus();
+        expect(tab()).toBe(true);
+        expect(document.activeElement?.id).toBe("shown");
+        expect(tab(true)).toBe(true);
+        expect(document.activeElement?.id).toBe("shown");
     });
 
     it("leaves Tab alone in the page next to an open bubble", () => {

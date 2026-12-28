@@ -48,6 +48,7 @@ describe("Settings → Editor → Reading width (#320)", () => {
 
             const slider = screen.getByRole("slider", { name: /Reading width/i }) as HTMLInputElement;
             fireEvent.change(slider, { target: { value: "1120" } });
+            expect(slider).toHaveAttribute("aria-valuetext", "1120 px");
             expect(document.documentElement.style.getPropertyValue("--reading-width")).toBe("1120px");
             expect(document.documentElement.style.getPropertyValue("--editor-reading-width")).toBe("1140px");
 
@@ -55,7 +56,10 @@ describe("Settings → Editor → Reading width (#320)", () => {
             expect(getReadingWidthPx()).toBe(1120);
 
             const resetBtn = screen.getByRole("button", { name: /^Reset$/i });
+            resetBtn.focus();
             fireEvent.click(resetBtn);
+            expect(slider).toHaveFocus();
+            expect(slider).toHaveAttribute("aria-valuetext", "800 px");
             expect(getReadingWidthPx()).toBe(READING_WIDTH_DEFAULT_PX);
             expect(document.documentElement.style.getPropertyValue("--reading-width")).toBe("800px");
             expect(events.length).toBeGreaterThanOrEqual(3);

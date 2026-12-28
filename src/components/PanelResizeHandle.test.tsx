@@ -89,14 +89,14 @@ describe("PanelResizeHandle", () => {
         expect(onCommit).not.toHaveBeenCalled();
 
         act(() => { fireEvent.pointerUp(handle, { pointerId: 1 }); });
-        expect(onCommit).toHaveBeenCalledTimes(1);
+        expect(onCommit).toHaveBeenCalledExactlyOnceWith(600);
     });
 
     it("commits on a cancelled pointer too, so a lost drag still persists", () => {
         const { onCommit, handle } = setup();
         drag(handle, window.innerWidth - 500);
         act(() => { fireEvent.pointerCancel(handle, { pointerId: 1 }); });
-        expect(onCommit).toHaveBeenCalledTimes(1);
+        expect(onCommit).toHaveBeenCalledExactlyOnceWith(500);
     });
 
     it("does not commit on a stray pointerup with no drag in progress", () => {
@@ -136,6 +136,28 @@ describe("PanelResizeHandle", () => {
         expect(onResize).not.toHaveBeenCalled();
     });
 
+    it("supports keyboard range endpoints and ignores system shortcuts", () => {
+        const { onCommit, handle } = setup(MAX + 40);
+        expect(handle).toHaveAttribute("aria-valuenow", String(MAX));
+        fireEvent.keyDown(handle, { key: "Home" });
+        expect(onCommit).toHaveBeenLastCalledWith(MIN);
+        fireEvent.keyDown(handle, { key: "End" });
+        expect(onCommit).toHaveBeenLastCalledWith(MAX);
+        fireEvent.keyDown(handle, { key: "ArrowLeft", altKey: true });
+        expect(onCommit).toHaveBeenCalledTimes(2);
+    });
+
+    it("tracks only the original pointer and restores pre-existing global styles", () => {
+        const { onCommit, handle } = setup();
+        document.body.style.cursor = "copy";
+        drag(handle, window.innerWidth - 520);
+        fireEvent.pointerUp(handle, { pointerId: 2 });
+        expect(onCommit).not.toHaveBeenCalled();
+        fireEvent.pointerUp(handle, { pointerId: 1 });
+        expect(onCommit).toHaveBeenCalledExactlyOnceWith(520);
+        expect(document.body.style.cursor).toBe("copy");
+    });
+
     it("restores the document cursor when unmounted mid-drag", () => {
         const { handle } = setup();
         drag(handle, window.innerWidth - 500);
@@ -145,4 +167,18 @@ describe("PanelResizeHandle", () => {
         expect(document.body.style.cursor).toBe("");
         expect(document.body.style.userSelect).toBe("");
     });
+});
+
+it("reports and nudges the actual edge when the note limits the panel's width", () => {
+    const onResize = vi.fn();
+    const { rerender } = render(<aside data-panel="right" />);
+    const panel = screen.getByRole("complementary");
+    panel.getBoundingClientRect = () => ({ width: 350 } as DOMRect);
+    rerender(<aside data-panel="right"><PanelResizeHandle label="Resize" width={650} min={MIN}
+        max={MAX} onResize={onResize} onCommit={vi.fn()} /></aside>);
+    const handle = screen.getByRole("separator");
+    expect(handle).toHaveAttribute("aria-valuenow", "350");
+    expect(handle).toHaveAttribute("aria-valuemax", "350");
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(onResize).toHaveBeenCalledWith(334);
 });

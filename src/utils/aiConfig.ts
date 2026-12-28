@@ -6,10 +6,7 @@ export interface AIConfig {
     apiKey: string;
 }
 
-export function isValidEndpoint(raw: string): boolean {
-    try { return ["http:", "https:"].includes(new URL(raw).protocol); }
-    catch { return false; }
-}
+export { isValidEndpoint, normalizeAIEndpoint } from "./aiEndpoint";
 
 export function isLoopbackHost(hostname: string): boolean {
     const host = hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");

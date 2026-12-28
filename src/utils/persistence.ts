@@ -3,7 +3,8 @@
  * Tauri's webview has localStorage available; values survive app restarts.
  */
 
-import { sanitizeSessions, pruneSessions, type ChatSession } from "./chatSessions";
+import { clearChatDrafts, fitsChatHistory, makeSessionId, sanitizeSessions, retainStoredSessions, type ChatSession } from "./chatSessions";
+import { normalizeAIEndpoint } from "./aiEndpoint";
 // Boot-time shell decision — used only to pick sensible DEFAULTS for
 // touch-first users (e.g. the formatting toolbar ships on, because a phone
 // has no Ctrl+B). Explicit stored choices always win over these defaults.
@@ -49,24 +50,53 @@ const MAX_RECENT = 25;
 const safeGet = <T>(key: string, fallback: T): T => {
     try {
         const raw = localStorage.getItem(key);
-        return raw === null ? fallback : (JSON.parse(raw) as T);
+        if (raw === null) return fallback;
+        const value: unknown = JSON.parse(raw);
+        // A JSON string "false" is truthy. Type assertions alone allowed
+        // malformed settings to opt people into features they had disabled.
+        if (fallback !== null && typeof fallback !== "object" && typeof value !== typeof fallback) return fallback;
+        return value as T;
     } catch {
         return fallback;
     }
 };
 
-const safeSet = (key: string, value: unknown): void => {
+let lastStorageWarning = -Infinity;
+function notifyPreferenceFailure(messageKey = "settings.saveFailed"): void {
+    if (typeof window === "undefined") return;
+    if (messageKey === "settings.saveFailed") {
+        if (Date.now() - lastStorageWarning < 3000) return;
+        lastStorageWarning = Date.now();
+    }
+    window.dispatchEvent(new CustomEvent("paperling:notify", { detail: { messageKey, type: "error" } }));
+}
+
+function writeValue(key: string, value: unknown): boolean {
     try {
         localStorage.setItem(key, JSON.stringify(value));
-    } catch {/* storage may be full / disabled */}
+        return true;
+    } catch { return false; }
+}
+
+const safeSet = (key: string, value: unknown): void => {
+    if (!writeValue(key, value)) notifyPreferenceFailure();
 };
+
+// Theme and zoom are read as plain strings by the inline pre-paint script.
+// Preserve that format even when other preferences are JSON encoded.
+export function readRawPreference(key: string): string | null {
+    try { return localStorage.getItem(key); } catch { return null; }
+}
+export function writeRawPreference(key: string, value: string): void {
+    try { localStorage.setItem(key, value); } catch { notifyPreferenceFailure(); }
+}
 
 // Folders opened as a workspace, newest first. FILES-11.
 const KEY_RECENT_FOLDERS = "paperling:recentFolders";
 const MAX_RECENT_FOLDERS = 8;
 export const getRecentFolders = (): string[] => {
     const list = safeGet<unknown>(KEY_RECENT_FOLDERS, []);
-    return Array.isArray(list) ? list.filter((p): p is string => typeof p === "string") : [];
+    return Array.isArray(list) ? list.filter((p): p is string => typeof p === "string" && !!p).slice(0, MAX_RECENT_FOLDERS) : [];
 };
 export const addRecentFolder = (path: string): void =>
     safeSet(KEY_RECENT_FOLDERS, [path, ...getRecentFolders().filter((p) => p !== path)].slice(0, MAX_RECENT_FOLDERS));
@@ -88,7 +118,15 @@ const readRecentFiles = (): RecentFile[] => {
     if (!Array.isArray(list)) return [];
     // Defend against a malformed/hand-edited value (the sorted view below
     // would otherwise throw mid-`.filter` if an entry were null).
-    return list.filter((f): f is RecentFile => !!f && typeof (f as RecentFile).path === "string");
+    return list.filter((entry): entry is RecentFile => !!entry && typeof entry.path === "string" && !!entry.path)
+        .map(({ path, name, openedAt, pinned }) => ({
+            // Preserve useful older path-only records and pinned notes, even
+            // when their display metadata is missing or malformed.
+            path,
+            name: typeof name === "string" && name ? name : path.split(/[\\/]/).pop() || path,
+            openedAt: typeof openedAt === "number" && Number.isFinite(openedAt) ? openedAt : 0,
+            pinned: pinned === true,
+        }));
 };
 
 export const getRecentFiles = (): RecentFile[] => {
@@ -129,7 +167,7 @@ export const removeRecentFile = (path: string): RecentFile[] => {
 
 export const clearRecentFiles = (): void => safeSet(KEY_RECENT_FILES, []);
 
-export const getLastFile = (): string | null => safeGet<string | null>(KEY_LAST_FILE, null);
+export const getLastFile = (): string | null => safeGet<string>(KEY_LAST_FILE, "") || null;
 export const setLastFile = (path: string | null): void => safeSet(KEY_LAST_FILE, path);
 
 // Full multi-tab session, so a relaunch reopens every tab the user had — not
@@ -152,15 +190,30 @@ export const getSession = (): SessionState | null => {
     const s = safeGet<SessionState | null>(KEY_SESSION, null);
     if (!s || !Array.isArray(s.tabs)) return null;
     // Defend against a malformed/hand-edited value.
-    const tabs = s.tabs.filter((t): t is SessionTab => !!t && typeof t.path === "string");
+    const tabs: SessionTab[] = [];
+    const selected = Number.isInteger(s.activeIndex) ? Math.max(0, s.activeIndex) : 0;
+    let activeIndex = 0;
+    for (const [index, tab] of s.tabs.entries()) {
+        if (!tab || typeof tab.path !== "string" || !tab.path) continue;
+        // Keep the selected file active even when an earlier malformed row
+        // has to be discarded during recovery.
+        if (index <= selected) activeIndex = tabs.length;
+        const { path, cursorLine, misses } = tab;
+        tabs.push({
+            path,
+            ...(cursorLine && Number.isSafeInteger(cursorLine) && cursorLine > 0 ? { cursorLine } : {}),
+            ...(misses && Number.isSafeInteger(misses) && misses > 0 ? { misses } : {}),
+        });
+    }
     if (tabs.length === 0) return null;
-    const activeIndex = Number.isInteger(s.activeIndex) ? Math.min(Math.max(0, s.activeIndex), tabs.length - 1) : 0;
     return { tabs, activeIndex };
 };
 export const setSession = (s: SessionState | null): void => safeSet(KEY_SESSION, s);
 
-export const getSavedViewMode = (): "preview" | "code" | "split" =>
-    safeGet<"preview" | "code" | "split">(KEY_VIEW_MODE, "preview");
+export const getSavedViewMode = (): "preview" | "code" | "split" => {
+    const mode = safeGet<string>(KEY_VIEW_MODE, "preview");
+    return mode === "split" || mode === "code" ? mode : "preview";
+};
 export const setSavedViewMode = (m: "preview" | "code" | "split"): void => safeSet(KEY_VIEW_MODE, m);
 
 export const getSplitRatio = (): number => {
@@ -222,14 +275,22 @@ export const setAutoCloseBrackets = (v: boolean): void => safeSet(KEY_AUTO_CLOSE
 // Keep earlier versions of files on this computer (HIST-01). On by default:
 // it exists for the day you didn't think you'd need it.
 const KEY_FILE_HISTORY = "paperling:fileHistory";
-export const getFileHistory = (): boolean => safeGet<boolean>(KEY_FILE_HISTORY, true);
+export const getFileHistory = (): boolean => {
+    // HIST-09: only a genuinely absent preference gets the new-profile
+    // default. IndexedDB can still accept full notes when localStorage
+    // cannot tell us whether the user disabled history.
+    try {
+        const raw = localStorage.getItem(KEY_FILE_HISTORY);
+        return raw === null || JSON.parse(raw) === true;
+    } catch { return false; }
+};
 export const setFileHistory = (v: boolean): void => safeSet(KEY_FILE_HISTORY, v);
 
 // Settings → Appearance → Custom CSS. Bounded: it lives in localStorage beside
 // everything else, and a paste of a whole framework must not push that out.
 const KEY_CUSTOM_CSS = "paperling:customCss";
-const MAX_CUSTOM_CSS_CHARS = 100_000;
-export const getCustomCss = (): string => safeGet<string>(KEY_CUSTOM_CSS, "");
+export const MAX_CUSTOM_CSS_CHARS = 100_000;
+export const getCustomCss = (): string => safeGet<string>(KEY_CUSTOM_CSS, "").slice(0, MAX_CUSTOM_CSS_CHARS);
 export const setCustomCss = (v: string): void => safeSet(KEY_CUSTOM_CSS, v.slice(0, MAX_CUSTOM_CSS_CHARS));
 
 // LIVE-01: hide Markdown symbols in the editor except on the line being
@@ -268,7 +329,14 @@ export const setOpenInReader = (v: boolean): void => safeSet(KEY_OPEN_IN_READER,
 export const getReopenSession = (): boolean => safeGet<boolean>("paperling:reopenSession", true);
 export const setReopenSession = (v: boolean): void => safeSet("paperling:reopenSession", v);
 
-export const getRemoteImages = (): boolean => safeGet<boolean>("paperling:remoteImages", true);
+export const getRemoteImages = (): boolean => {
+    // Preserve the established first-run preference. A corrupt or inaccessible
+    // opt-out must not silently enable network requests.
+    try {
+        const raw = localStorage.getItem("paperling:remoteImages");
+        return raw === null || JSON.parse(raw) === true;
+    } catch { return false; }
+};
 export const setRemoteImages = (v: boolean): void => safeSet("paperling:remoteImages", v);
 // READ-06: whether double-clicking rendered text edits it in place. On by
 // default: with it off the gesture did nothing at all, and the only way in was
@@ -372,8 +440,16 @@ export const setZenMode = (v: boolean): void => safeSet(KEY_ZEN_MODE, v);
 // endpoint the user has to configure anyway, and an enabled-by-default
 // feature that can't work yet is just noise in the UI (owner request).
 const KEY_AI_ENABLED = "paperling:aiEnabled";
-export const getAIEnabled = (): boolean => safeGet<boolean>(KEY_AI_ENABLED, false);
-export const setAIEnabled = (v: boolean): void => safeSet(KEY_AI_ENABLED, v);
+export const getAIEnabled = (): boolean => !IS_MOBILE && safeGet<boolean>(KEY_AI_ENABLED, false);
+export const setAIEnabled = (v: boolean): void => {
+    if (IS_MOBILE || writeValue(KEY_AI_ENABLED, v)) return;
+    // Removing the previous opt-in can still work when a full store refuses
+    // to replace "true" with the slightly longer "false".
+    if (!v) {
+        try { localStorage.removeItem(KEY_AI_ENABLED); return; } catch { /* warn below */ }
+    }
+    notifyPreferenceFailure();
+};
 
 // How many previous chat turns (user + assistant pairs) accompany each AI
 // panel request. Read live per send; clamped so a hand-edited value can't
@@ -413,66 +489,139 @@ const KEY_AI_ICON_ANIMATION = "paperling:aiIconAnimation";
 export const getAIIconAnimation = (): boolean => safeGet<boolean>(KEY_AI_ICON_ANIMATION, true);
 export const setAIIconAnimation = (v: boolean): void => safeSet(KEY_AI_ICON_ANIMATION, v);
 
-// Stored AI chat sessions, so closing the panel or starting a new chat no longer
-// throws the conversation away. Reads go through sanitizeSessions so a corrupted
-// entry degrades to "no history" instead of breaking the panel; writes prune to
-// the count and size caps. Issue #111.
+// AI-40: an empty display after a failed read cannot authorize replacing
+// the archive. Only a successful read of an absent key proves it is empty.
 const KEY_AI_CHAT_SESSIONS = "paperling:aiChatSessions";
-export const getChatSessions = (): ChatSession[] =>
-    sanitizeSessions(safeGet<unknown>(KEY_AI_CHAT_SESSIONS, []));
+export function readChatSessions(): ChatSession[] | null {
+    try {
+        const raw = localStorage.getItem(KEY_AI_CHAT_SESSIONS);
+        if (raw === null) return [];
+        const parsed: unknown = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return null;
+        const sessions = sanitizeSessions(parsed);
+        return parsed.length && !sessions.length ? null : sessions;
+    } catch { return null; }
+}
+
+export const getChatSessions = (): ChatSession[] => readChatSessions() ?? [];
 /** Throws when they are still there afterwards: a deletion must not claim more
  *  than it did. */
 export const deleteChatSessions = (): void => {
     localStorage.removeItem(KEY_AI_CHAT_SESSIONS);
     if (localStorage.getItem(KEY_AI_CHAT_SESSIONS) !== null) throw new Error("not deleted");
+    clearChatDrafts();
 };
-export const setChatSessions = (sessions: readonly ChatSession[]): void =>
-    safeSet(KEY_AI_CHAT_SESSIONS, pruneSessions(sessions));
+export function setChatSessions(sessions: readonly ChatSession[], previous?: readonly ChatSession[], deletedId?: string): boolean {
+    const stored = readChatSessions();
+    if (!stored || (previous && JSON.stringify(stored) !== JSON.stringify(previous))) return false;
+    const archive = stored.filter((row) => !fitsChatHistory(row) && row.id !== deletedId);
+    const next: ChatSession[] = [];
+    for (const row of sessions) {
+        const saved = archive.find((old) => old.id === row.id);
+        if (saved) {
+            if (JSON.stringify(saved) !== JSON.stringify(row)) return false;
+        } else {
+            if (!fitsChatHistory(row)) return false;
+            next.push(row);
+        }
+    }
+    return writeValue(KEY_AI_CHAT_SESSIONS, retainStoredSessions([...next, ...archive]));
+}
 
 // Version the user chose to skip in the update popup, so we don't nag about
 // it on every launch. A newer release has a different version string and
 // prompts again.
 const KEY_SKIPPED_UPDATE = "paperling:skippedUpdateVersion";
 export const getSkippedUpdateVersion = (): string | null =>
-    safeGet<string | null>(KEY_SKIPPED_UPDATE, null);
+    safeGet<string>(KEY_SKIPPED_UPDATE, "") || null;
 export const setSkippedUpdateVersion = (v: string): void => safeSet(KEY_SKIPPED_UPDATE, v);
 
 const KEY_AI_ENDPOINT = "paperling:aiEndpoint";
 const KEY_AI_MODEL = "paperling:aiModel";
 const KEY_AI_API_KEY = "paperling:aiApiKey";
 
-// AI API key now lives in the OS keychain (SECURITY-01), accessed via the
-// get_ai_key / set_ai_key Tauri commands. To keep getAIConfig() synchronous (it
-// seeds React useState initializers), the key is mirrored into a module cache
-// that initAIKey() hydrates once. Where there is no keychain (a Linux box
-// without a Secret Service) a key works until the app closes, and the user is
-// told so; it is never put into localStorage in plain text.
-let cachedAIKey = "";
-let aiKeyLoad: Promise<void> | null = null;
+// AI-22: The provider and key are one keychain record. A revision in
+// preferences is a revocation guard, never a credential. It changes BEFORE a
+// queued write, so a shutdown, failed delete or stale keychain reply cannot
+// revive the previous key or attach it to a newly selected service.
+const KEY_AI_KEY_ORIGIN = "paperling:aiKeyOrigin";
+const ORIGIN_REVISION_PREFIX = "paperling-key-v2:";
+const KEY_REVISION_PREFIX = "paperling-key-v3:";
+const MIGRATION_PREFIX = KEY_REVISION_PREFIX + "migrating:";
 
-/** What the keychain holds, null when a failed write leaves that unknown. */
-let lastPersistedAIKey: string | null = "";
+// Absence can mean a pre-1.6 profile. A corrupt record or a denied read
+// cannot establish that, so never infer an owner from the current endpoint.
+function keyMarker(): string | null {
+    try {
+        const raw = localStorage.getItem(KEY_AI_KEY_ORIGIN);
+        if (raw === null) return null;
+        const value: unknown = JSON.parse(raw);
+        return typeof value === "string" ? value : "!";
+    } catch { return "!"; }
+}
+interface Credential {
+    endpoint: string;
+    key: string;
+    /** A migrated key needs confirmation of the entire URL before first use. */
+    pending?: true;
+}
+// AI-39: migrating an existing key doesn't revoke it. Keep a durable,
+// non-secret checkpoint for both sides of the native write. A plain v3
+// revision, by contrast, may be an explicit deletion and is never retried.
+interface Migration {
+    revision: string;
+    endpoint: string;
+    previous: string | null;
+    native: boolean;
+}
+
+function readMigration(marker: string): Migration | null {
+    try {
+        const m = JSON.parse(marker.slice(MIGRATION_PREFIX.length)) as Migration;
+        if (typeof m.endpoint !== "string" || !m.endpoint || normalizeAIEndpoint(m.endpoint) !== m.endpoint ||
+            typeof m.revision !== "string" || !m.revision.startsWith(KEY_REVISION_PREFIX) ||
+            m.revision.startsWith(MIGRATION_PREFIX) || typeof m.native !== "boolean") return null;
+        if (m.previous !== null && m.previous !== new URL(m.endpoint).origin &&
+            !(m.native && typeof m.previous === "string" && m.previous.startsWith(ORIGIN_REVISION_PREFIX))) return null;
+        return m;
+    } catch { return null; }
+}
+
+let credential: (Credential & { revision?: string }) | null = null;
+let keyGeneration = 0;
+let failedGeneration = -1;
+let aiKeyLoad: Promise<void> | null = null;
 let aiKeySaveChain: Promise<void> = Promise.resolve();
 let aiKeyDebounceTimer: number | null = null;
-let pendingAIKeyWrite: string | null = null;
+let pendingAIKeyWrite: { payload: string; generation: number } | null = null;
 
-function dispatchSetAIKey(key: string): Promise<void> {
-    lastPersistedAIKey = key;
-    aiKeySaveChain = aiKeySaveChain
-        .then(() => import("@tauri-apps/api/core"))
-        .then(({ invoke }) => invoke("set_ai_key", { key }))
-        .then(() => { try { localStorage.removeItem(KEY_AI_API_KEY); } catch {/* ignore */} })
-        .catch((err) => {
-            console.error("Could not securely persist the AI API key:", err);
-            // Never stored, so entering the same key again must try again. And an
-            // older key may still be there, so clearing the field must delete it.
-            if (lastPersistedAIKey === key) lastPersistedAIKey = null;
-            // It is never written anywhere else in plain text; say that it is gone
-            // after a restart (Linux without a Secret Service). AI-19.
-            const messageKey = key ? "settings.aiKeyNotStored" : "settings.aiKeyNotDeleted";
-            window.dispatchEvent(new CustomEvent("paperling:notify", { detail: { messageKey, type: "error" } }));
-        });
-    return aiKeySaveChain;
+function keyStorageError(deleting: boolean) {
+    const messageKey = deleting ? "settings.aiKeyNotDeleted" : "settings.aiKeyNotStored";
+    notifyPreferenceFailure(messageKey);
+}
+
+function queueCredential(next: Credential | null, immediate: boolean, confirming?: string): void {
+    credential = next;
+    const generation = ++keyGeneration;
+    // On confirmation, a failed write must leave the same pending
+    // credential available for another explicit decision after restart.
+    const revision = confirming ?? KEY_REVISION_PREFIX + makeSessionId();
+    pendingAIKeyWrite = null;
+    if (!confirming && !writeValue(KEY_AI_KEY_ORIGIN, revision)) {
+        // Even a nearly full profile should have room to replace a previous
+        // revision with this smaller tombstone. Never reuse a stale key.
+        const revoked = writeValue(KEY_AI_KEY_ORIGIN, "!");
+        if (next) { keyStorageError(false); return; }
+        if (!revoked) keyStorageError(true);
+    }
+    const payload = next ? JSON.stringify({ revision, ...next }) : "";
+    pendingAIKeyWrite = { payload, generation };
+    if (immediate || typeof window === "undefined") {
+        flushPendingAIKey();
+        return;
+    }
+    if (aiKeyDebounceTimer !== null) window.clearTimeout(aiKeyDebounceTimer);
+    aiKeyDebounceTimer = window.setTimeout(flushPendingAIKey, 350);
 }
 
 export function flushPendingAIKey(): void {
@@ -480,94 +629,205 @@ export function flushPendingAIKey(): void {
         window.clearTimeout(aiKeyDebounceTimer);
         aiKeyDebounceTimer = null;
     }
-    if (pendingAIKeyWrite !== null) {
-        const key = pendingAIKeyWrite;
-        pendingAIKeyWrite = null;
-        if (key !== lastPersistedAIKey) void dispatchSetAIKey(key);
+    const pending = pendingAIKeyWrite;
+    if (!pending) return;
+    pendingAIKeyWrite = null;
+    aiKeySaveChain = aiKeySaveChain.then(async () => {
+        if (pending.generation !== keyGeneration) return;
+        try {
+            const { invoke } = await import("@tauri-apps/api/core");
+            await invoke("set_ai_key", { key: pending.payload });
+            if (pending.generation === keyGeneration) localStorage.removeItem(KEY_AI_API_KEY);
+        } catch {
+            // Errors can include backend details. Never log credential data.
+            if (pending.generation === keyGeneration) {
+                failedGeneration = pending.generation;
+                keyStorageError(!pending.payload);
+            }
+        }
+    });
+}
+
+/** Also works when the selected service has changed or a previous keychain
+ * deletion failed. Never show a success message before the OS confirms. */
+export async function clearAIKey(): Promise<void> {
+    if (IS_MOBILE) return;
+    queueCredential(null, true);
+    const generation = keyGeneration;
+    try { localStorage.removeItem(KEY_AI_API_KEY); } catch { /* retried after native deletion */ }
+    await aiKeySaveChain;
+    if (generation !== keyGeneration || failedGeneration === generation) {
+        throw new Error("API key deletion not confirmed");
     }
 }
 
-/** Resolves once the key is here, for every caller: Settings waits for it too,
- *  or its empty field would be saved over the key on close. AI-20. */
 export function initAIKey(): Promise<void> {
-    return (aiKeyLoad ??= loadAIKey());
+    return (aiKeyLoad ??= (IS_MOBILE || keyGeneration > 0) ? Promise.resolve() : loadAIKey());
+}
+
+function boundCredential(stored: string, revision: string): Credential | null {
+    try {
+        const record = JSON.parse(stored) as Partial<Credential> & { revision?: string };
+        if (record.revision === revision && typeof record.endpoint === "string" && record.endpoint &&
+            normalizeAIEndpoint(record.endpoint) === record.endpoint && typeof record.key === "string" && record.key.trim() &&
+            (record.pending === undefined || record.pending === true)) {
+            return { endpoint: record.endpoint, key: record.key, pending: record.pending };
+        }
+    } catch { /* A legacy raw key or a broken record has no v3 binding. */ }
+    return null;
 }
 
 async function loadAIKey(): Promise<void> {
+    const marker = keyMarker();
+    if (marker === "!") return;
+    const retry = marker?.startsWith(MIGRATION_PREFIX) ? readMigration(marker) : null;
+    if (marker?.startsWith(MIGRATION_PREFIX) && !retry) return;
+    const endpoint = retry?.endpoint ?? normalizeAIEndpoint(safeGet<string>(KEY_AI_ENDPOINT, ""));
+    const generation = keyGeneration;
+    let stored: string;
+    let invoke: typeof import("@tauri-apps/api/core").invoke;
     try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        cachedAIKey = await invoke<string>("get_ai_key");
-        lastPersistedAIKey = cachedAIKey;
-        // One-time migration: move any legacy plaintext key into the keychain.
-        if (!cachedAIKey) {
-            const legacy = safeGet<string>(KEY_AI_API_KEY, "");
-            if (legacy) {
-                cachedAIKey = legacy;
-                lastPersistedAIKey = legacy;
-                try {
-                    await invoke("set_ai_key", { key: legacy });
-                    localStorage.removeItem(KEY_AI_API_KEY);
-                } catch {/* keychain unavailable — leave the localStorage copy */}
-            }
-        }
+        ({ invoke } = await import("@tauri-apps/api/core"));
+        stored = await invoke<string>("get_ai_key");
     } catch {
-        // No keychain available — fall back to the legacy localStorage value.
-        cachedAIKey = safeGet<string>(KEY_AI_API_KEY, "");
+        // A temporarily inaccessible keychain must not be overwritten with
+        // a potentially older plaintext copy. Reopening Settings can retry
+        // after the keychain is unlocked without an app restart.
+        if (generation === keyGeneration) aiKeyLoad = null;
+        return;
     }
+    if (generation !== keyGeneration || keyMarker() !== marker || typeof stored !== "string") return;
+    const revision = retry?.revision ?? marker;
+    if (revision?.startsWith(KEY_REVISION_PREFIX)) {
+        const record = boundCredential(stored, revision);
+        if (record) {
+            // The native write can finish just before shutdown. Commit the
+            // checkpoint only after matching both its owner and inactive key.
+            if (retry) {
+                if (record.endpoint !== retry.endpoint || !record.pending) return;
+                if (!writeValue(KEY_AI_KEY_ORIGIN, revision)) {
+                    aiKeyLoad = null;
+                    keyStorageError(false);
+                    return;
+                }
+            }
+            credential = { ...record, revision };
+            if (safeGet<string>(KEY_AI_API_KEY, "") === record.key) {
+                try { localStorage.removeItem(KEY_AI_API_KEY); } catch { keyStorageError(true); }
+            }
+            return;
+        }
+        // No checkpoint means a clear or a rotation may have revoked the
+        // native record. Never guess at legacy ownership in that case.
+        if (!retry) return;
+    }
+
+    // AI-24: neither an old raw key nor a v2 origin proves ownership of a
+    // particular route. Keep the key inactive until explicit confirmation.
+    if (!endpoint || (retry && retry.native !== !!stored)) return;
+    const previous = retry ? retry.previous : marker;
+    const origin = new URL(endpoint).origin;
+    const plaintext = safeGet<string>(KEY_AI_API_KEY, "");
+    let key: string;
+    if (previous?.startsWith(ORIGIN_REVISION_PREFIX)) {
+        try {
+            const old = JSON.parse(stored) as { revision?: unknown; origin?: unknown; key?: unknown };
+            if (old.revision !== previous || old.origin !== origin || typeof old.key !== "string") return;
+            key = old.key;
+        } catch { return; }
+    } else {
+        if (previous !== null && previous !== origin) return;
+        key = stored || plaintext;
+        // A structured payload whose marker is gone is not a raw key.
+        if (key.trimStart().startsWith("{")) return;
+    }
+    if (!key.trim()) return;
+
+    const migration = retry ?? { revision: KEY_REVISION_PREFIX + makeSessionId(), endpoint, previous, native: !!stored };
+    const checkpoint = retry ? marker : MIGRATION_PREFIX + JSON.stringify(migration);
+    if (!retry && !writeValue(KEY_AI_KEY_ORIGIN, checkpoint)) {
+        // Leave the source marker intact, including a pre-v3 origin.
+        aiKeyLoad = null;
+        keyStorageError(false);
+        return;
+    }
+    const active = () => generation === keyGeneration && keyMarker() === checkpoint;
+    const pending = { revision: migration.revision, endpoint, key, pending: true as const };
+    const payload = JSON.stringify(pending);
+    aiKeySaveChain = aiKeySaveChain.then(async () => {
+        if (!active()) return;
+        try {
+            await invoke("set_ai_key", { key: payload });
+            if (!active()) return;
+            const verified = await invoke<string>("get_ai_key");
+            if (!active()) return;
+            if (verified !== payload || !writeValue(KEY_AI_KEY_ORIGIN, migration.revision)) {
+                aiKeyLoad = null;
+                keyStorageError(false);
+                return;
+            }
+            credential = pending;
+            // An authoritative native key may have superseded an older
+            // plaintext copy. Never remove text changed during this write.
+            if (plaintext && safeGet<string>(KEY_AI_API_KEY, "") === plaintext) {
+                try { localStorage.removeItem(KEY_AI_API_KEY); } catch { keyStorageError(true); }
+            }
+        } catch {
+            if (!active()) return;
+            aiKeyLoad = null;
+            keyStorageError(false);
+        }
+    });
+    await aiKeySaveChain;
 }
 
-/** Which service the stored key is for. Without it, switching the provider sent
- *  the key of one company to another. Not there for keys from before 1.6; those
- *  belong to the address that is set. AI-21. */
-const KEY_AI_KEY_ORIGIN = "paperling:aiKeyOrigin";
-const originOf = (endpoint: string): string | null => {
-    try { return new URL(endpoint).origin; } catch { return null; }
-};
+export function hasPendingAIKey(endpoint: string): boolean {
+    return credential?.pending === true && credential.endpoint === normalizeAIEndpoint(endpoint);
+}
+
+export function confirmAIKey(endpoint: string): void {
+    const owner = normalizeAIEndpoint(endpoint);
+    if (!owner || !credential?.pending || credential.endpoint !== owner || !credential.revision ||
+        credential.revision !== keyMarker() ||
+        normalizeAIEndpoint(safeGet<string>(KEY_AI_ENDPOINT, "")) !== owner) return;
+    queueCredential({ endpoint: owner, key: credential.key }, true, credential.revision);
+}
 
 export const getAIConfig = (): { endpoint: string; model: string; apiKey: string } => {
     const endpoint = safeGet<string>(KEY_AI_ENDPOINT, "");
-    const owner = safeGet<string | null>(KEY_AI_KEY_ORIGIN, null);
-    const origin = originOf(endpoint);
+    const owner = normalizeAIEndpoint(endpoint);
     return {
-        endpoint,
+        endpoint: owner ? endpoint : "",
         model: safeGet<string>(KEY_AI_MODEL, ""),
-        // Prefer the hydrated keychain value; fall back to a (legacy) localStorage
-        // key before initAIKey() has resolved or when no keychain is present.
-        apiKey: owner && origin && owner !== origin ? "" : cachedAIKey || safeGet<string>(KEY_AI_API_KEY, ""),
+        apiKey: credential && !credential.pending && credential.endpoint === owner ? credential.key : "",
     };
 };
 
-/** Without `apiKey` the stored key stays as it is, for the service it was for. */
+/** Omitting apiKey only changes the service. Supplying it explicitly binds
+ * it to that URL, or requests deletion even during initial hydration. */
 export const setAIConfig = (cfg: { endpoint: string; model: string; apiKey?: string }, immediateKey = false): void => {
-    if (cfg.apiKey === undefined && !safeGet<string | null>(KEY_AI_KEY_ORIGIN, null)) {
-        const owner = originOf(safeGet<string>(KEY_AI_ENDPOINT, ""));
-        if (owner) safeSet(KEY_AI_KEY_ORIGIN, owner);
+    if (IS_MOBILE) return;
+    const owner = normalizeAIEndpoint(cfg.endpoint);
+    if (cfg.endpoint && !owner) return;
+    const previous = normalizeAIEndpoint(safeGet<string>(KEY_AI_ENDPOINT, ""));
+    if (cfg.apiKey === undefined && previous !== owner && !keyMarker()?.startsWith(KEY_REVISION_PREFIX)) {
+        // Changing the address before an old key could be read must not make
+        // the next startup treat the new address as its last known owner.
+        if (!writeValue(KEY_AI_KEY_ORIGIN, KEY_REVISION_PREFIX + "unbound")) {
+            notifyPreferenceFailure();
+            return;
+        }
+    }
+    if (cfg.apiKey !== undefined) {
+        if (!cfg.apiKey) {
+            try { localStorage.removeItem(KEY_AI_API_KEY); } catch { keyStorageError(true); }
+            queueCredential(null, true);
+        } else if (owner) {
+            queueCredential({ endpoint: owner, key: cfg.apiKey }, immediateKey);
+        }
     }
     safeSet(KEY_AI_ENDPOINT, cfg.endpoint);
     safeSet(KEY_AI_MODEL, cfg.model);
-    if (cfg.apiKey === undefined) return;
-    const owner = cfg.apiKey ? originOf(cfg.endpoint) : null;
-    if (owner) safeSet(KEY_AI_KEY_ORIGIN, owner);
-    else try { localStorage.removeItem(KEY_AI_KEY_ORIGIN); } catch {/* ignore */}
-    if (cfg.apiKey === "") {
-        try { localStorage.removeItem(KEY_AI_API_KEY); } catch {/* ignore */}
-    }
-    cachedAIKey = cfg.apiKey;
-    if (cfg.apiKey === lastPersistedAIKey) {
-        // Typed and taken back: the change still waiting must not be stored.
-        pendingAIKeyWrite = null;
-        return;
-    }
-    pendingAIKeyWrite = cfg.apiKey;
-    if (immediateKey || typeof window === "undefined") {
-        flushPendingAIKey();
-        return;
-    }
-    if (aiKeyDebounceTimer !== null) window.clearTimeout(aiKeyDebounceTimer);
-    aiKeyDebounceTimer = window.setTimeout(() => {
-        aiKeyDebounceTimer = null;
-        flushPendingAIKey();
-    }, 350);
 };
 
 // DEFAULTS-01: autosave, open-in-reader, the formatting toolbar and spell

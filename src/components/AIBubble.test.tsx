@@ -1,6 +1,7 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AIBubble } from "./AIBubble";
+import { t } from "../i18n";
 import { runAIAction } from "../utils/aiAssist";
 vi.mock("../utils/aiAssist", () => ({ runAIAction: vi.fn() }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -8,7 +9,39 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); });
 const cfg = { endpoint: "https://x/v1/chat/completions", model: "m", apiKey: "k" };
 const noop = () => {};
 
+function mockClipboard() {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    const saved = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    return {
+        writeText,
+        restore() {
+            if (saved) Object.defineProperty(navigator, "clipboard", saved);
+            else Reflect.deleteProperty(navigator, "clipboard");
+        },
+    };
+}
+
 describe("AIBubble", () => {
+    it("refuses partial image and stale selections before contacting a service", async () => {
+        const note = 'same <img src="data:image/png;base64,AAAA\nsameBBBB">';
+        const context = vi.fn<() => { note: string; start: number } | null>()
+            .mockReturnValueOnce({ note, start: note.lastIndexOf("same") })
+            .mockReturnValueOnce(null)
+            .mockReturnValueOnce({ note, start: 0 });
+        vi.mocked(runAIAction).mockResolvedValue("answer");
+        render(<AIBubble anchor={{ x: 0, y: 0 }} selectedText="same" getSelectionContext={context}
+            config={cfg} onReplace={noop} onInsert={noop} onClose={noop} />);
+        fireEvent.click(screen.getByText("Rewrite"));
+        expect(await screen.findByRole("alert")).toHaveTextContent(t("aiError.imageSelection"));
+        fireEvent.click(screen.getByText("Explain"));
+        expect(await screen.findByRole("alert")).toHaveTextContent(t("aiPanel.docChangedDuring"));
+        expect(runAIAction).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByText("Rewrite"));
+        expect(await screen.findByText("answer")).toBeInTheDocument();
+        expect(runAIAction).toHaveBeenCalledTimes(1);
+    });
+
     it("shows streamed text, disables insertion during generation, and supports Stop", async () => {
         let token!: (delta: string) => void;
         vi.mocked(runAIAction).mockImplementation((_action, _text, _cfg, signal, onToken) => {
@@ -17,12 +50,149 @@ describe("AIBubble", () => {
         });
         render(<AIBubble anchor={{ x: 10, y: 10 }} selectedText="hello" config={cfg} onReplace={noop} onInsert={noop} onClose={noop} />);
         fireEvent.click(screen.getByText("Expand"));
+        expect(screen.getByRole("button", { name: "Stop generating" })).toHaveFocus();
         act(() => token("streamed suggestion"));
         expect(screen.getByText("streamed suggestion")).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "Replace", exact: true })).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Copy" })).toBeDisabled();
         fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
         await waitFor(() => expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull());
         expect(screen.getByRole("button", { name: "Expand", exact: true })).not.toBeDisabled();
+        expect(screen.getByRole("button", { name: "Expand" })).toHaveFocus();
+        expect(screen.queryByRole("button", { name: "Replace" })).toBeNull();
+        expect(screen.queryByText("streamed suggestion")).toBeNull();
+        expect(screen.getByRole("alert")).toHaveTextContent(t("aiPanel.interrupted"));
+    });
+
+    it("keeps a stale suggestion available for copying without editing a different selection (AI-38)", async () => {
+        const { writeText, restore } = mockClipboard();
+        try {
+            const context = vi.fn<() => { note: string; start: number } | null>()
+                .mockReturnValueOnce({ note: "original", start: 0 })
+                .mockReturnValue(null);
+            const edit = vi.fn();
+            vi.mocked(runAIAction).mockResolvedValue("suggestion");
+            render(<AIBubble anchor={{ x: 0, y: 0 }} selectedText="original" getSelectionContext={context}
+                config={cfg} onReplace={edit} onInsert={edit} onClose={noop} />);
+            fireEvent.click(screen.getByText("Rewrite"));
+            expect(await screen.findByRole("region", { name: "Suggestion" })).toHaveFocus();
+            for (const name of ["Replace", "Insert below"]) {
+                fireEvent.click(screen.getByRole("button", { name }));
+                expect(screen.getByRole("alert")).toHaveTextContent(t("editor.aiTextChanged"));
+                expect(screen.getByRole("button", { name: "Copy" })).toHaveFocus();
+            }
+            expect(edit).not.toHaveBeenCalled();
+            fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+            await screen.findByRole("button", { name: "Copied" });
+            expect(writeText).toHaveBeenCalledWith("suggestion");
+            writeText.mockRejectedValueOnce(new Error("permission denied"));
+            fireEvent.click(screen.getByRole("button", { name: "Copied" }));
+            await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(t("mermaid.copyFailed")));
+            expect(screen.getByRole("region")).toHaveFocus();
+            expect(screen.getByRole("region")).toHaveTextContent("suggestion");
+            fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+            await screen.findByRole("button", { name: "Copied" });
+            expect(screen.getByRole("alert")).not.toHaveTextContent(t("mermaid.copyFailed"));
+            expect(screen.getByRole("alert")).toHaveTextContent(t("editor.aiTextChanged"));
+        } finally {
+            restore();
+        }
+    });
+
+    it("leaves focus where the user moved it and clears a clipboard error after a retry (AI-41)", async () => {
+        const { writeText, restore } = mockClipboard();
+        try {
+            let deny!: () => void;
+            writeText.mockImplementationOnce(() => new Promise<void>((_, reject) => {
+                deny = () => reject(new Error("denied"));
+            }));
+            vi.mocked(runAIAction).mockResolvedValue("suggestion");
+            render(<AIBubble anchor={{ x: 0, y: 0 }} selectedText="original" config={cfg}
+                onReplace={noop} onInsert={noop} onClose={noop} />);
+            fireEvent.click(screen.getByText("Rewrite"));
+            const copy = await screen.findByRole("button", { name: "Copy" });
+            copy.focus();
+            fireEvent.click(copy);
+            const close = screen.getByRole("button", { name: t("aiBubble.close") });
+            close.focus();
+            await act(async () => deny());
+            expect(close).toHaveFocus();
+            expect(screen.getByRole("alert")).toHaveTextContent(t("mermaid.copyFailed"));
+            copy.focus();
+            fireEvent.click(copy);
+            await screen.findByRole("button", { name: "Copied" });
+            expect(screen.queryByRole("alert")).toBeNull();
+            expect(copy).toHaveFocus();
+        } finally {
+            restore();
+        }
+    });
+
+    it.each(["success", "failure"])("ignores clipboard completions older than the latest %s", async (latest) => {
+        const { writeText, restore } = mockClipboard();
+        try {
+            let finishOld!: () => void;
+            writeText.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+                finishOld = () => latest === "success" ? reject(new Error("old failure")) : resolve();
+            }));
+            if (latest === "failure") writeText.mockRejectedValueOnce(new Error("new failure"));
+            vi.mocked(runAIAction).mockResolvedValue("suggestion");
+            render(<AIBubble anchor={{ x: 0, y: 0 }} selectedText="original" config={cfg}
+                onReplace={noop} onInsert={noop} onClose={noop} />);
+            fireEvent.click(screen.getByText("Rewrite"));
+            const copy = await screen.findByRole("button", { name: "Copy" });
+            copy.focus();
+            fireEvent.click(copy);
+            fireEvent.click(copy);
+            if (latest === "success") await screen.findByRole("button", { name: "Copied" });
+            else await screen.findByRole("alert");
+            await act(async () => finishOld());
+            expect(writeText).toHaveBeenCalledTimes(2);
+            if (latest === "success") {
+                expect(screen.queryByRole("alert")).toBeNull();
+                expect(screen.getByRole("button", { name: "Copied" })).toHaveFocus();
+            } else {
+                expect(screen.getByRole("alert")).toHaveTextContent(t("mermaid.copyFailed"));
+                expect(screen.getByRole("button", { name: "Copy" })).toBeEnabled();
+                expect(screen.getByRole("region")).toHaveFocus();
+            }
+        } finally {
+            restore();
+        }
+    });
+
+    it("respects focus moved to Close while generation was running", async () => {
+        let finish!: (text: string) => void;
+        vi.mocked(runAIAction).mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+        render(<AIBubble anchor={{ x: 0, y: 0 }} selectedText="hello" config={cfg} onReplace={noop} onInsert={noop} onClose={noop} />);
+        fireEvent.click(screen.getByText("Rewrite"));
+        const close = screen.getByRole("button", { name: t("aiBubble.close") });
+        close.focus();
+        await act(async () => finish("suggestion"));
+        expect(close).toHaveFocus();
+    });
+
+    it("never offers partial text for replacement after a provider error", async () => {
+        vi.mocked(runAIAction).mockImplementation(async (_action, _text, _cfg, _signal, onToken) => {
+            onToken?.("partial");
+            throw new Error("lost connection");
+        });
+        render(<AIBubble anchor={{ x: 0, y: 0 }} selectedText="hello" config={cfg} onReplace={noop} onInsert={noop} onClose={noop} />);
+        fireEvent.click(screen.getByText("Rewrite"));
+        expect(await screen.findByRole("alert")).toHaveTextContent("lost connection");
+        expect(screen.queryByRole("button", { name: "Replace" })).toBeNull();
+    });
+
+    it("retains keyboard focus across new handlers and identical anchors", () => {
+        const renderBubble = (onClose: () => void) => <AIBubble anchor={{ x: 0, y: 0 }} selectedText="hello" config={cfg} onReplace={noop} onInsert={noop} onClose={onClose} />;
+        const { rerender } = render(renderBubble(noop));
+        const expand = screen.getByRole("button", { name: "Expand" });
+        expand.focus();
+        const close = vi.fn();
+        rerender(renderBubble(close));
+        expect(expand).toHaveFocus();
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(close).toHaveBeenCalledOnce();
     });
     it("renders nothing without an anchor", () => {
         const { container } = render(

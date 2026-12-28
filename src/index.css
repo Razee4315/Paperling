@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 .reader-editing-block {
-  outline: 1px solid var(--border-subtle);
+  outline: 2px solid var(--accent-ink);
   outline-offset: 4px;
   border-radius: 2px;
   min-height: 1.5em;
@@ -12,6 +12,19 @@
   content: attr(data-placeholder);
   color: var(--text-muted);
   pointer-events: none;
+}
+
+/* A wrapped sticky toolbar must leave room for the paragraph being
+   edited, including in a split pane or above the Android keyboard. */
+.reader-edit-toolbar {
+  max-height: max(4rem, calc((100dvh - var(--keyboard-inset)) * 0.35));
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  overflow-wrap: anywhere;
+}
+
+.reader-edit-toolbar > * {
+  max-width: 100%;
 }
 
 .reader-edit-toolbar button,
@@ -28,25 +41,35 @@
   color: var(--text-primary);
 }
 
-.reader-edit-toolbar button:focus-visible,
-.reader-edit-toolbar select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+/* The sticky toolbar can scroll. Keep the entire focus indicator inside
+   the control even at the edge of the scrollport. */
+.reader-edit-toolbar :is(button, select, input):focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: -3px;
 }
 
-.reader-edit-toolbar button:disabled {
-  opacity: .35;
+.reader-edit-toolbar :is(button, select):disabled {
+  opacity: 1;
+  color: var(--text-muted);
+  border-color: var(--border);
+  cursor: not-allowed;
 }
 
 :root {
   /* The accent as text; ThemeContext darkens or lightens a custom one. THEME-08. */
   --accent-ink: var(--accent);
+  --find-bg: #ffeb9a;
+  --find-active-bg: #ffae44;
+  --find-ink: #251700;
 
   /* RLL-10 (#226): leave a readable center even with both docks at 600px. */
   --sidebar-width: min(288px, max(140px, calc((100vw - 320px) / 2)));
 }
 
-/* ===== Theme Definitions ===== */
+/* ===== Theme Definitions =====
+   THEME-09. CodeMirror paints selection *behind* each token. Keep the
+   syntax palette readable on that fill, the caret line and bare editor.
+   --callout-ink-mix adjusts title ink only, preserving each type's stripe. */
 
 /* Dark Theme (Default) - Black & White with subtle grays */
 :root,
@@ -73,24 +96,25 @@
   --code-bg: #141414;
   --code-text: #a3a3a3;
   --blockquote-bg: rgba(20, 20, 20, 0.8);
+  --callout-ink-mix: 0%;
 
   --syntax-h1: #ffffff;
   --syntax-h2: #e5e5e5;
   --syntax-h3: #d4d4d4;
-  --syntax-link: #a3a3a3;
+  --syntax-link: #aeaeae;
   --syntax-bold: #ffffff;
-  --syntax-list: #a3a3a3;
+  --syntax-list: #aeaeae;
   --syntax-number: #a3a3a3;
-  --syntax-quote: #7a7a7a;
-  --syntax-code: #808080;
+  --syntax-quote: #aeaeae;
+  --syntax-code: #aeaeae;
 
   --status-saved: #22c55e;
   --status-unsaved: #f59e0b;
   --danger: #f04b4b;
 
   --scrollbar-track: #0a0a0a;
-  --scrollbar-thumb: #262626;
-  --scrollbar-hover: #404040;
+  --scrollbar-thumb: #616161;
+  --scrollbar-hover: #777777;
 
   --selection-bg: #404040;
   --selection-text: #ffffff;
@@ -120,26 +144,27 @@
   --border-subtle: #efece8;
 
   --code-bg: #f4f2ee;
-  --code-text: #dc2626;
+  --code-text: #d02525;
   --blockquote-bg: rgba(244, 242, 238, 0.8);
+  --callout-ink-mix: 40%;
 
   --syntax-h1: #171717;
   --syntax-h2: #262626;
   --syntax-h3: #404040;
-  --syntax-link: #2563eb;
+  --syntax-link: #1b48ac;
   --syntax-bold: #171717;
-  --syntax-list: #525252;
+  --syntax-list: #505050;
   --syntax-number: #525252;
-  --syntax-quote: #737373;
-  --syntax-code: #6e6e6e;
+  --syntax-quote: #505050;
+  --syntax-code: #505050;
 
-  --status-saved: #16a34a;
-  --status-unsaved: #d97706;
+  --status-saved: #117a38;
+  --status-unsaved: #af5d00;
   --danger: #c22323;
 
   --scrollbar-track: #fafafa;
-  --scrollbar-thumb: #d4d4d4;
-  --scrollbar-hover: #a3a3a3;
+  --scrollbar-thumb: #8e8e8e;
+  --scrollbar-hover: #757575;
 
   /* A light tint, NOT a near-black slab: CodeMirror's drawSelection paints this
      BEHIND the text and never applies --selection-text, so a dark selection
@@ -173,29 +198,37 @@
   --code-bg: #ebe5d8;
   --code-text: #8b5a2b;
   --blockquote-bg: rgba(235, 229, 216, 0.6);
+  --callout-ink-mix: 60%;
 
   --syntax-h1: #3d3029;
   --syntax-h2: #5c4033;
-  --syntax-h3: #6b5344;
-  --syntax-link: #2d5a7b;
+  --syntax-h3: #564236;
+  --syntax-link: #254a65;
   --syntax-bold: #5c4033;
-  --syntax-list: #6b5344;
+  --syntax-list: #564236;
   --syntax-number: #8b5a2b;
-  --syntax-quote: #6b6352;
-  --syntax-code: #6b6352;
+  --syntax-quote: #484642;
+  --syntax-code: #4c463a;
 
-  --status-saved: #5a7d5a;
-  --status-unsaved: #b8860b;
+  --status-saved: #486448;
+  --status-unsaved: #896000;
   --danger: #a33333;
 
   --scrollbar-track: #ebe5d8;
-  --scrollbar-thumb: #c9c0ae;
-  --scrollbar-hover: #a69d8d;
+  --scrollbar-thumb: #857f73;
+  --scrollbar-hover: #6f695e;
 
   /* Warm tan tint of the brown accent, light enough that the editor's dark text
      stays readable on top of it (see the light-theme note above, #146). */
   --selection-bg: #c9b591;
   --selection-text: #3d3d3d;
+}
+
+/* The default custom accent mix is readable on Paper's pages. Its darker
+   title bar and hover surface need a little more of the theme's brown ink.
+   Apply below the root so the saved accent can still change at runtime. */
+[data-theme="paper"] body {
+  --accent-ink: color-mix(in srgb, var(--accent) 28%, var(--text-primary));
 }
 
 /* Dracula Theme */
@@ -213,6 +246,7 @@
   --text-muted: #adb7d5;
 
   --accent: #bd93f9;
+  --accent-ink: #ccabfa;
   --accent-hover: #a679f7;
   /* Dark ink: the near-white used before was 2.3:1 on this purple, on every
      main button and selected row. THEME-06. */
@@ -224,15 +258,16 @@
   --code-bg: #21222c;
   --code-text: #f8f8f2;
   --blockquote-bg: rgba(68, 71, 90, 0.35);
+  --callout-ink-mix: 25%;
 
-  --syntax-h1: #ff79c6;
-  --syntax-h2: #ff79c6;
-  --syntax-h3: #bd93f9;
+  --syntax-h1: #ff98d3;
+  --syntax-h2: #ff98d3;
+  --syntax-h3: #ccabfa;
   --syntax-link: #8be9fd;
   --syntax-bold: #f8f8f2;
   --syntax-list: #ffb86c;
   --syntax-number: #bd93f9;
-  --syntax-quote: #8692b9;
+  --syntax-quote: #b1b9cf;
   --syntax-code: #50fa7b;
 
   --status-saved: #50fa7b;
@@ -240,8 +275,8 @@
   --danger: #fe9c9b;
 
   --scrollbar-track: #21222c;
-  --scrollbar-thumb: #44475a;
-  --scrollbar-hover: #6272a4;
+  --scrollbar-thumb: #6b6e7d;
+  --scrollbar-hover: #7886b1;
 
   --selection-bg: #44475a;
   --selection-text: #f8f8f2;
@@ -273,24 +308,25 @@
   --code-bg: #262220;
   --code-text: #a8a29e;
   --blockquote-bg: rgba(38, 34, 32, 0.8);
+  --callout-ink-mix: 10%;
 
   --syntax-h1: #ffffff;
   --syntax-h2: #e7e5e4;
   --syntax-h3: #d6d3d1;
-  --syntax-link: #b8b0a8;
+  --syntax-link: #cfc9c4;
   --syntax-bold: #ffffff;
-  --syntax-list: #a8a29e;
+  --syntax-list: #cdcac8;
   --syntax-number: #a8a29e;
-  --syntax-quote: #88827e;
-  --syntax-code: #a8a29e;
+  --syntax-quote: #cdcac8;
+  --syntax-code: #cdcac8;
 
   --status-saved: #22c55e;
   --status-unsaved: #f59e0b;
   --danger: #f87171;
 
   --scrollbar-track: #1c1917;
-  --scrollbar-thumb: #3a342e;
-  --scrollbar-hover: #57534e;
+  --scrollbar-thumb: #6b6762;
+  --scrollbar-hover: #817e7a;
 
   --selection-bg: #57534e;
   --selection-text: #e7e5e4;
@@ -313,6 +349,7 @@
   --text-muted: #b3bdce;
 
   --accent: #88c0d0;
+  --accent-ink: #98c9d8;
   --accent-hover: rgba(136, 192, 208, 0.85);
   --accent-text: #2e3440;
 
@@ -322,24 +359,25 @@
   --code-bg: #3b4252;
   --code-text: #d8dee9;
   --blockquote-bg: rgba(59, 66, 82, 0.8);
+  --callout-ink-mix: 40%;
 
   --syntax-h1: #eceff4;
   --syntax-h2: #e5e9f0;
   --syntax-h3: #d8dee9;
-  --syntax-link: #88c0d0;
+  --syntax-link: #add4df;
   --syntax-bold: #eceff4;
-  --syntax-list: #81a1c1;
-  --syntax-number: #81a1c1;
-  --syntax-quote: #949fb3;
-  --syntax-code: #a9b6ca;
+  --syntax-list: #c0d0e0;
+  --syntax-number: #adc3d9;
+  --syntax-quote: #c8ced9;
+  --syntax-code: #c6cfdc;
 
   --status-saved: #a3be8c;
   --status-unsaved: #ebcb8b;
   --danger: #efabb3;
 
   --scrollbar-track: #2e3440;
-  --scrollbar-thumb: #434c5e;
-  --scrollbar-hover: #4c566a;
+  --scrollbar-thumb: #7a808d;
+  --scrollbar-hover: #9298a4;
 
   --selection-bg: #4c566a;
   --selection-text: #eceff4;
@@ -371,24 +409,25 @@
   --code-bg: #1e293b;
   --code-text: #94a3b8;
   --blockquote-bg: rgba(30, 41, 59, 0.8);
+  --callout-ink-mix: 10%;
 
   --syntax-h1: #f1f5f9;
   --syntax-h2: #e2e8f0;
   --syntax-h3: #cbd5e1;
   --syntax-link: #7dd3fc;
   --syntax-bold: #f1f5f9;
-  --syntax-list: #94a3b8;
+  --syntax-list: #a2afc1;
   --syntax-number: #94a3b8;
-  --syntax-quote: #758398;
-  --syntax-code: #94a3b8;
+  --syntax-quote: #a5afbf;
+  --syntax-code: #a2afc1;
 
   --status-saved: #4ade80;
   --status-unsaved: #fbbf24;
   --danger: #f87272;
 
   --scrollbar-track: #0f172a;
-  --scrollbar-thumb: #334155;
-  --scrollbar-hover: #475569;
+  --scrollbar-thumb: #5c6777;
+  --scrollbar-hover: #737e8d;
 
   --selection-bg: #334155;
   --selection-text: #e2e8f0;
@@ -527,49 +566,115 @@ body {
   input:focus-visible,
   textarea:focus-visible,
   select:focus-visible,
+  summary:focus-visible,
   [role="button"]:focus-visible,
   [role="menuitem"]:focus-visible,
   [role="option"]:focus-visible,
   [tabindex]:not([tabindex="-1"]):focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--accent-ink);
     outline-offset: 2px;
     border-radius: var(--radius-sm);
   }
 }
 
-/* Find-in-preview match highlights (CSS Custom Highlight API — FIND-01).
-   ::highlight only supports color/background; fixed ambers read fine on every
-   theme since the underlying text color is preserved. */
+/* Scrollers and clipped cards cut off an outside ring at their edges.
+   Use the control's own ink so it works on filled and plain rows. */
+.tab-strip :is([role="tab"], [data-tab-close]):focus-visible,
+.preview-column > div > button[aria-expanded]:focus-visible,
+.settings-nav button:focus-visible,
+[data-panel] [aria-current]:focus-visible,
+.mobile-bottomnav button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+
+/* Keep the current destination distinct from a hovered neighbour even
+   without hue. Inset markers leave list widths and hit areas unchanged. */
+[role="option"][aria-selected="true"],
+.settings-nav [aria-current="true"],
+[data-panel] :is([aria-current="page"], [aria-current="true"]) {
+  box-shadow: inset 3px 0 currentColor;
+}
+
+.mobile-bottomnav [aria-pressed="true"] {
+  box-shadow: inset 0 3px currentColor;
+}
+
+/* The checked thumb used to be white on the default white accent.
+   The metadata switch has a larger hit area on phones, but its track
+   stays centred and the thumb always travels the same distance. */
+.frontmatter-switch {
+  background-color: transparent;
+}
+
+.frontmatter-switch::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 2.25rem;
+  height: 1.25rem;
+  border-radius: inherit;
+}
+
+.frontmatter-switch > span {
+  top: calc(50% - 0.5rem);
+  left: calc(50% - 1rem);
+}
+
+[role="switch"]:not(.frontmatter-switch) > span:last-child,
+.frontmatter-switch::before {
+  background-color: var(--text-muted);
+}
+
+[role="switch"]:not(.frontmatter-switch) > span:last-child > span,
+.frontmatter-switch > span {
+  background-color: var(--bg-primary);
+}
+
+[role="switch"][aria-checked="true"]:not(.frontmatter-switch) > span:last-child,
+.frontmatter-switch[aria-checked="true"]::before {
+  background-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-ink);
+}
+
+[role="switch"][aria-checked="true"]:not(.frontmatter-switch) > span:last-child > span,
+.frontmatter-switch[aria-checked="true"] > span {
+  background-color: var(--accent-text);
+}
+
+/* FIND-01 / #111. The preview and removed lines use CSS highlights.
+   Give matches their own ink so even pale syntax stays legible, with an
+   underline identifying the current match independently of colour. */
 ::highlight(paperling-find) {
-  background-color: rgba(255, 196, 0, 0.35);
+  background-color: var(--find-bg);
+  color: var(--find-ink);
 }
 
-::highlight(paperling-find-active) {
-  background-color: rgba(255, 145, 0, 0.65);
-  color: #1a1a1a;
-}
-
-/* The active find match when it lands inside an AI review's removed lines
-   (issue #111). Those lines are a @codemirror/merge block widget, not document
-   text, so editor decorations can't reach them and the Custom Highlight API is
-   used instead. Same strong amber as the active match above, so "the one you
-   are on" looks the same wherever it is; only ever one range is registered. */
+::highlight(paperling-find-active),
 ::highlight(paperling-find-removed) {
-  background-color: rgba(255, 145, 0, 0.65);
-  color: #1a1a1a;
+  background-color: var(--find-active-bg);
+  color: var(--find-ink);
+  text-decoration: underline 2px;
 }
 
-/* Editor-side find matches (CodeMirror decorations — FIND-01). Same amber as the
-   reader-mode preview highlights above so find looks identical on both surfaces:
-   every match dim, the active one brighter. */
+/* CodeMirror nests syntax spans and the active/all-match decorations
+   in either order. Do not let the inner decoration hide the active one. */
 .cm-find-match {
-  background-color: rgba(255, 196, 0, 0.35);
+  background-color: var(--find-bg);
   border-radius: 2px;
 }
 
-.cm-find-match-active {
-  background-color: rgba(255, 145, 0, 0.65);
-  color: #1a1a1a;
+.cm-find-match-active,
+.cm-find-match-active .cm-find-match {
+  background-color: var(--find-active-bg);
+  text-decoration: underline 2px;
+  text-underline-offset: 0.15em;
+}
+
+:is(.cm-find-match, .cm-find-match-active),
+:is(.cm-find-match, .cm-find-match-active) * {
+  color: var(--find-ink) !important;
 }
 
 /* Respect users who set "reduce motion" at the OS level. */
@@ -580,6 +685,8 @@ body {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    animation-delay: 0s !important;
+    transition-delay: 0s !important;
     /* 0s, not 0.01ms: any real duration starts a transition, and Mermaid then
        measured its labels before their final size. Diagrams came out as tiny,
        clipped specks for everyone with animations turned off. MMV-12. */
@@ -646,11 +753,11 @@ body {
      (viewport-fit=cover means we draw under it). Fixed panels offset from this
      same variable, so bar and panels always agree. */
   --mobile-topbar-h: calc(48px + env(safe-area-inset-top, 0px));
-  /* The bottom nav is one 56dp row plus its safe-area padding. Left-side
+  /* The bottom nav is one 56dp row, its 1px border and safe-area padding. Left-side
      sheets stop above this same variable so Files / Outline / Read stay
      reachable while a sheet is open. Keep in sync with MobileBottomNav's
      min-h-[56px] + paddingBottom. */
-  --mobile-bottomnav-h: calc(56px + max(env(safe-area-inset-bottom, 0px), 4px));
+  --mobile-bottomnav-h: calc(57px + max(env(safe-area-inset-bottom, 0px), 4px));
 }
 
 /* While the on-screen keyboard is up (html.kb-open, set by useKeyboardInset)
@@ -691,6 +798,14 @@ html.mobile .app-shell {
   padding-bottom: var(--keyboard-inset);
 }
 
+/* Landscape camera cutouts can land on either side. Fixed sheets do not
+   inherit the space reserved by the in-flow shell. */
+html.mobile .app-shell,
+html.mobile [data-panel] {
+  padding-left: var(--safe-area-left);
+  padding-right: var(--safe-area-right);
+}
+
 /* Safety net for "controls off the edge of the screen": every surface is
    sized to fit its viewport individually (find-bar rows, tour card, toolbar
    strip…), but one stray wide element must never turn the whole app into a
@@ -726,6 +841,12 @@ html.mobile [data-panel="left"] {
   bottom: var(--mobile-bottomnav-h) !important;
   border-right: none;
   box-shadow: none;
+}
+
+/* The nav is hidden while typing. Reserve exactly the covered region
+   for the fixed file/search sheet, including zero on resize-mode IMEs. */
+html.mobile.kb-open [data-panel="left"] {
+  bottom: var(--keyboard-inset) !important;
 }
 
 html.mobile [data-panel="right"] {
@@ -775,15 +896,18 @@ html.mobile .mobile-menu [role="menuitem"] {
   min-height: 44px;
 }
 
+/* The tab and its close button are siblings, and the surrounding rail
+   draws the bottom border. Hybrid touch laptops need the same height. */
+html.touch .tab-strip,
 html.mobile .tab-strip {
-  height: 45px; /* 44 plus its bottom border */
+  height: 44px;
 }
 
 html.mobile .tab-strip [role="tab"] {
   padding-right: 0;
 }
 
-html.mobile .tab-strip [role="tab"] button {
+html.mobile .tab-strip [data-tab-close] {
   width: 44px;
   height: 44px;
 }
@@ -831,6 +955,7 @@ html.mobile .preview-column {
   padding: 1rem !important;
 }
 
+html.mobile .reader-edit-toolbar :is(button, select, input),
 html.mobile .preview-column button {
   min-width: 44px;
   min-height: 44px;
@@ -849,6 +974,21 @@ html.mobile .settings-shell {
   border-radius: 0;
   border: none;
   padding-top: var(--safe-area-top);
+}
+
+html.mobile :is(.settings-shell, .cheatsheet-shell) {
+  padding-bottom: max(var(--keyboard-inset), var(--safe-area-bottom));
+  padding-inline: var(--safe-area-left) var(--safe-area-right);
+}
+
+/* With the IME open in landscape the section tabs can take nearly the
+   whole screen. Keep the body reachable by scrolling the sheet as well. */
+html.mobile.kb-open .settings-shell {
+  overflow-y: auto;
+}
+
+html.mobile.kb-open .settings-shell > .min-h-0 {
+  min-height: 12rem;
 }
 
 html.mobile .settings-nav {
@@ -883,7 +1023,7 @@ html.mobile .settings-nav nav button {
 }
 
 html.mobile .settings-nav nav button[data-active="true"] {
-  border-color: var(--accent);
+  border-color: var(--accent-ink);
 }
 
 /* Wide fixed-width dialogs clamp to the viewport. */
@@ -897,13 +1037,15 @@ html.mobile .cheatsheet-shell {
   padding-top: var(--safe-area-top);
 }
 
-/* The status bar is replaced by the bottom nav on mobile, and the floating
-   mode pill by the nav's Read/Edit button — both are simply not rendered
-   (App.tsx). Hiding the desktop scrollbars on touch avoids a hover-styled
-   strip with nothing to hover; scrolling is by touch anyway. */
+/* The mobile top and bottom bars replace desktop chrome. Keep a visible
+   scrollbar thumb on touch without consuming the desktop track width. */
 html.touch ::-webkit-scrollbar {
   width: 3px;
   height: 3px;
+}
+
+html.touch ::-webkit-scrollbar-thumb {
+  border-width: 0;
 }
 
 /* ===== Material Icons ===== */
@@ -917,11 +1059,6 @@ html.touch ::-webkit-scrollbar {
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
 }
 
-/* ===== Editor overlay scrollbar reservation =====
-   The CodeEditor stacks a transparent <textarea> on top of a styled highlight
-   overlay. They MUST agree on content width or word-wrap fires at different
-   columns and the caret drifts off the rendered glyph after scrolling.
-   `scrollbar-gutter: stable` keeps a fixed-width gutter in both layers
 /* ===== Blinking Cursor Animation ===== */
 @keyframes blink {
 
@@ -1096,12 +1233,13 @@ html.touch ::-webkit-scrollbar {
 .chrome-btn-on {
   background-color: color-mix(in srgb, var(--text-primary) 11%, transparent);
   color: var(--text-primary);
+  box-shadow: inset 0 -2px currentColor;
 }
 
 .chrome-btn-danger:hover:not(:disabled),
 .chrome-btn-danger:active:not(:disabled) {
   background-color: var(--danger);
-  color: #fff;
+  color: var(--bg-primary);
 }
 
 .chrome-btn-remove:hover:not(:disabled) {
@@ -1184,6 +1322,27 @@ html.touch ::-webkit-scrollbar {
   font-size: var(--font-size-base);
 }
 
+/* RLL-12. An unbroken URL, key or heading should wrap before it reaches
+   the pane clip. Preserve the intrinsic width of scrollable content and
+   prevent the icon font's ligatures from splitting into letters. */
+.preview-column,
+.markdown-body {
+  overflow-wrap: anywhere;
+}
+
+.markdown-body :is(pre, table, .code-block, .katex, .mermaid-rendered),
+.preview-column .material-symbols-outlined {
+  overflow-wrap: normal;
+}
+
+.markdown-body [data-heading-id] > span {
+  min-width: 0;
+}
+
+.markdown-body [data-heading-id]:hover > button {
+  opacity: 1;
+}
+
 /* No wide child may pan the document sideways — wide tables scroll inside
    .table-scroll, code blocks inside their pre, math inside .katex-display;
    this is the last-resort clip (visible+clip is the legal pair that does NOT
@@ -1256,13 +1415,21 @@ html.touch ::-webkit-scrollbar {
   margin-bottom: 1rem;
 }
 
-.markdown-body a {
+.markdown-body a[href] {
   color: var(--syntax-link);
-  text-decoration: none;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  text-decoration-thickness: max(1px, 0.06em);
 }
 
-.markdown-body a:hover {
-  text-decoration: underline;
+.markdown-body a[data-wikilink] {
+  border-bottom: 0;
+  text-decoration-style: dashed;
+}
+
+.markdown-body a[href]:is(:hover, :focus-visible) {
+  text-decoration-thickness: max(2px, 0.12em);
+  opacity: 1;
 }
 
 .markdown-body code {
@@ -1324,7 +1491,7 @@ html.touch ::-webkit-scrollbar {
    must be re-declared here or every bullet/number in the preview disappears. */
 .markdown-body ul {
   list-style-type: disc;
-  padding-inline-start: 1.5rem;
+  padding-inline-start: max(1.5rem, 1.25em);
   margin-bottom: 1rem;
 }
 
@@ -1410,10 +1577,9 @@ html.touch ::-webkit-scrollbar {
   border-end-end-radius: 0.25rem;
 }
 
-/* Callouts (remarkNoteSyntax, SYNTAX-02): `> [!TYPE] Title`. Each
-   type sets --callout; the tint is mixed from it so every theme gets a
-   readable box without per-theme overrides. Foldable callouts are
-   <details>/<summary>. */
+/* Callouts (remarkNoteSyntax, SYNTAX-02). Keep the categorical stripe
+   vivid. The title is normal-size text against a tinted surface and needs
+   stronger contrast. Foldable callouts use native details/summary. */
 .markdown-body .callout {
   --callout: #4a8fe7;
   border-inline-start: 4px solid var(--callout);
@@ -1437,12 +1603,24 @@ html.touch ::-webkit-scrollbar {
   align-items: center;
   gap: 0.4rem;
   font-weight: 600;
-  color: var(--callout);
+  color: var(--text-primary);
+  color: color-mix(in srgb, var(--text-primary) var(--callout-ink-mix), var(--callout));
 }
+.markdown-body .callout-title::before,
+.markdown-body summary.callout-title::after {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .markdown-body summary.callout-title {
+  min-height: 24px;
   cursor: pointer;
   list-style: none;
 }
+html.touch .markdown-body summary.callout-title {
+  min-height: 44px;
+}
+
 .markdown-body summary.callout-title::-webkit-details-marker { display: none; }
 .markdown-body summary.callout-title::after {
   content: "expand_more";
@@ -1476,6 +1654,7 @@ html.touch ::-webkit-scrollbar {
 /* #tags (remarkNoteSyntax): clickable pills that search the folder. */
 .markdown-body .md-tag {
   display: inline-block;
+  max-width: 100%;
   padding: 0 0.45em;
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 14%, transparent);
@@ -1483,7 +1662,11 @@ html.touch ::-webkit-scrollbar {
   font-size: 0.9em;
   cursor: pointer;
 }
-.markdown-body .md-tag:hover { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+.markdown-body .md-tag:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  color: var(--text-primary);
+  text-decoration: underline;
+}
 
 /* Reading width (RLL-01 / #320): driven by CSS custom properties on :root so
    adjusting Default / Full / Custom width updates both preview and editor
@@ -1554,16 +1737,16 @@ html:not(.mobile) [data-panel="left"] > .h-10 > :last-child {
   color: var(--syntax-bold);
 }
 
-/* ==highlight== (remark-flexible-markers). Same translucent amber family as
-   the find-in-preview highlights above (::highlight(paperling-find)) so
-   "highlighted" reads as one concept; the alpha fill composites legibly over
-   every theme's background, and --text-primary keeps the text readable in
-   all four themes. */
+/* Author highlights keep a subtler tint than interactive Find matches. */
 .markdown-body mark {
   background: rgba(255, 196, 0, 0.35);
   color: var(--text-primary);
   padding: 0.05em 0.15em;
   border-radius: 0.2em;
+}
+
+.markdown-body mark :is(a[href], strong, em) {
+  color: inherit;
 }
 
 /* Definition lists (remark-definition-list): bold terms, indented
@@ -1701,7 +1884,7 @@ html:not(.mobile) [data-panel="left"] > .h-10 > :last-child {
    rare webview that lacks it, the property is ignored and the border still
    highlights — no broken state. */
 .ai-composer:focus-within {
-  border-color: var(--accent);
+  border-color: var(--accent-ink);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
@@ -1719,11 +1902,11 @@ html:not(.mobile) [data-panel="left"] > .h-10 > :last-child {
    glance. Selectors carry a `.cm-editor` ancestor + !important so they win over
    the runtime-injected base theme regardless of stylesheet insertion order. */
 :root {
-  --diff-add-bg: rgba(46, 160, 67, 0.20);
+  --diff-add-bg: rgba(46, 160, 67, 0.17);
   --diff-add-border: #2ea043;
   --diff-del-bg: rgba(248, 81, 73, 0.18);
   --diff-del-border: #f85149;
-  --diff-del-text: #ff7b72;
+  --diff-del-text: color-mix(in srgb, var(--danger) 90%, var(--text-primary));
 }
 
 [data-theme="light"],
@@ -1732,7 +1915,6 @@ html:not(.mobile) [data-panel="left"] > .h-10 > :last-child {
   --diff-add-border: #2da44e;
   --diff-del-bg: rgba(207, 34, 46, 0.12);
   --diff-del-border: #cf222e;
-  --diff-del-text: #cf222e;
 }
 
 /* Inserted / changed lines in the proposed document */
@@ -1747,6 +1929,12 @@ html:not(.mobile) [data-panel="left"] > .h-10 > :last-child {
 .cm-editor .cm-changedText {
   background: var(--diff-add-bg) !important;
   border-radius: 2px;
+}
+
+/* A search hit must remain visible inside a marked insertion, whichever
+   decoration the editor wraps around the other. */
+.cm-editor :is(.cm-find-match, .cm-find-match-active) .cm-changedText {
+  background: transparent !important;
 }
 
 /* Removed text shown as a block widget above the change */
@@ -1764,6 +1952,10 @@ html:not(.mobile) [data-panel="left"] > .h-10 > :last-child {
   text-decoration-color: var(--diff-del-border);
 }
 
+.cm-editor .cm-deletedLine span {
+  color: inherit !important;
+}
+
 /* Per-change accept / reject controls inside a deleted chunk */
 .cm-editor .cm-deletedChunk .cm-chunkButtons {
   gap: 4px;
@@ -1771,27 +1963,28 @@ html:not(.mobile) [data-panel="left"] > .h-10 > :last-child {
 
 .cm-editor .cm-deletedChunk .cm-chunkButtons button {
   font-family: var(--font-body);
-  font-size: 11px;
+  font-size: 12px;
+  min-height: 24px;
   font-weight: 600;
   line-height: 1;
   padding: 3px 8px;
   border-radius: var(--radius-sm);
-  color: #fff;
-  opacity: 0.92;
-  transition: opacity 0.12s ease, transform 0.1s ease;
+  color: var(--bg-primary);
+  background-color: var(--text-primary);
+  transition: transform 0.1s ease;
 }
 
 .cm-editor .cm-deletedChunk .cm-chunkButtons button:hover {
-  opacity: 1;
+  text-decoration: underline;
   transform: translateY(-1px);
 }
 
 .cm-editor .cm-deletedChunk .cm-chunkButtons button[name="accept"] {
-  background: var(--diff-add-border) !important;
+  background: var(--status-saved) !important;
 }
 
 .cm-editor .cm-deletedChunk .cm-chunkButtons button[name="reject"] {
-  background: var(--diff-del-border) !important;
+  background: var(--danger) !important;
 }
 
 /* Diff gutter markers pick up the accent so they're visible on every theme */
@@ -1818,7 +2011,7 @@ html:not(.mobile) [data-panel="left"] > .h-10 > :last-child {
 /* Ctrl+S confirmation on the status bar's "Saved" (SAVE-07): a short
    accent flash instead of a toast over the text. */
 @keyframes save-pulse {
-  0% { color: var(--accent); transform: scale(1.08); }
+  0% { color: var(--accent-ink); transform: scale(1.08); }
   100% { color: inherit; transform: scale(1); }
 }
 
@@ -1841,23 +2034,23 @@ html.mobile [role="menuitem"] {
    shadows, and those were all that showed a switch, a selected row or a found
    word. Borders and system colours take over. A11Y-05. */
 @media (forced-colors: active) {
-  [role="switch"] > span:last-child,
-  .frontmatter-switch {
+  [role="switch"]:not(.frontmatter-switch) > span:last-child,
+  .frontmatter-switch::before {
+    forced-color-adjust: none;
     border: 1px solid ButtonText;
+    background: ButtonFace !important;
   }
+  [role="switch"]:not(.frontmatter-switch) > span:last-child > span,
   .frontmatter-switch > span {
     forced-color-adjust: none;
     background: ButtonText !important;
   }
-  [role="switch"] > span:last-child > span {
-    forced-color-adjust: none;
-    background: ButtonText !important;
-  }
-  [role="switch"][aria-checked="true"] > span:last-child {
-    forced-color-adjust: none;
+  [role="switch"][aria-checked="true"]:not(.frontmatter-switch) > span:last-child,
+  .frontmatter-switch[aria-checked="true"]::before {
     background: Highlight !important;
   }
-  [role="switch"][aria-checked="true"] > span:last-child > span {
+  [role="switch"][aria-checked="true"]:not(.frontmatter-switch) > span:last-child > span,
+  .frontmatter-switch[aria-checked="true"] > span {
     background: HighlightText !important;
   }
 
@@ -1881,21 +2074,37 @@ html.mobile [role="menuitem"] {
     -webkit-text-fill-color: ButtonText !important;
   }
 
+  /* drawSelection sits under unrecoloured text. Keep Canvas contrast
+     and outline the range even when the system suppresses backgrounds. */
+  .cm-editor .cm-selectionLayer .cm-selectionBackground {
+    forced-color-adjust: none;
+    background-color: color-mix(in srgb, Highlight 22%, Canvas) !important;
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+
   .cm-find-match,
   .cm-changedLine,
   .cm-changedText {
     outline: 1px solid Highlight;
   }
+  .cm-find-match,
   .cm-find-match-active {
     forced-color-adjust: none;
-    background: Highlight !important;
-    color: HighlightText !important;
+    --find-bg: Mark;
+    --find-ink: MarkText;
+  }
+  .cm-find-match-active,
+  .cm-find-match-active .cm-find-match {
+    --find-ink: HighlightText;
+    --find-active-bg: Highlight;
   }
   ::highlight(paperling-find) {
     background-color: Mark;
     color: MarkText;
   }
-  ::highlight(paperling-find-active) {
+  ::highlight(paperling-find-active),
+  ::highlight(paperling-find-removed) {
     background-color: Highlight;
     color: HighlightText;
   }

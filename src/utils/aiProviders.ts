@@ -1,3 +1,5 @@
+import { normalizeAIEndpoint } from "./aiEndpoint";
+
 // Provider presets for the AI settings page: picking one fills the endpoint
 // and a sensible default model, leaving only the API key to paste. Every
 // preset speaks the OpenAI Chat Completions protocol (Gemini through its
@@ -11,7 +13,7 @@ export interface AIProvider {
     defaultModel: string;
     /** Shown under the API key field while this provider is selected. */
     keyHint: string;
-    /** Local providers need no key; relaxes the field's placeholder. */
+    /** Local providers often work without a key, depending on server settings. */
     keyOptional?: boolean;
 }
 
@@ -21,7 +23,7 @@ export const AI_PROVIDERS: AIProvider[] = [
         name: "Google Gemini",
         endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         defaultModel: "gemini-3.6-flash",
-        keyHint: "Get a free key at aistudio.google.com/apikey and paste it above.",
+        keyHint: "Create a key at aistudio.google.com/apikey and paste it above.",
     },
     {
         id: "openai",
@@ -35,7 +37,7 @@ export const AI_PROVIDERS: AIProvider[] = [
         name: "Ollama (local)",
         endpoint: "http://localhost:11434/v1/chat/completions",
         defaultModel: "llama3.2",
-        keyHint: "No key needed. Everything stays on your machine.",
+        keyHint: "A local Ollama server usually needs no key. Check the endpoint and model before sending private notes.",
         keyOptional: true,
     },
     {
@@ -45,7 +47,7 @@ export const AI_PROVIDERS: AIProvider[] = [
         // LM Studio has no universal model id — recent versions route unknown
         // names to the loaded model, older ones want the model's API identifier.
         defaultModel: "local-model",
-        keyHint: "No key needed. Start the server in LM Studio's Developer tab; set Model to the loaded model's API identifier if requests are rejected.",
+        keyHint: "Start the server in LM Studio’s Developer tab. Set Model to the loaded model’s API identifier. Enter a key if your server requires one.",
         keyOptional: true,
     },
     {
@@ -54,7 +56,7 @@ export const AI_PROVIDERS: AIProvider[] = [
         endpoint: "http://127.0.0.1:8000/v1/chat/completions",
         // "default" routes to whichever model the server was started with.
         defaultModel: "default",
-        keyHint: "No key needed. On an Apple Silicon Mac, start the server with: rapid-mlx --no-telemetry serve qwen3.5-4b-4bit --port 8000",
+        keyHint: "On a Mac with Apple silicon, you can start a local server by running rapid-mlx --no-telemetry serve qwen3.5-4b-4bit --port 8000",
         keyOptional: true,
     },
 ];
@@ -71,7 +73,9 @@ export function visibleProviders(endpoint = "", userAgent = navigator.userAgent)
     return AI_PROVIDERS.filter((p) => p.id !== "rapidmlx" || mac || current === "rapidmlx");
 }
 
-const normalize = (url: string) => url.trim().replace(/\/+$/, "");
+// A preset may still offer a hint for a trailing slash, but the credential
+// and transcript owner checks deliberately retain the slash (AI-24).
+const normalize = (url: string) => normalizeAIEndpoint(url)?.replace(/\/+$/, "");
 
 /** The preset whose endpoint matches, or null (empty or hand-configured). */
 export function matchProvider(endpoint: string): AIProvider | null {

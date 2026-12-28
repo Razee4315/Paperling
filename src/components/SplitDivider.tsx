@@ -3,6 +3,7 @@ import { useI18n } from "../i18n";
 
 interface SplitDividerProps {
     onDrag: (ratio: number) => void;
+    ratio?: number;
     containerRef: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -23,81 +24,97 @@ export function contentBox(el: HTMLElement): { left: number; width: number } {
     return { left: rect.left + pl, width: Math.max(1, rect.width - pl - pr) };
 }
 
-export const SplitDivider = memo(function SplitDivider({ onDrag, containerRef }: SplitDividerProps) {
+const clampRatio = (value: number) =>
+    Number.isFinite(value) ? Math.max(MIN_RATIO, Math.min(MAX_RATIO, value)) : 0.5;
+
+export const SplitDivider = memo(function SplitDivider({ onDrag, containerRef, ratio = 0.5 }: SplitDividerProps) {
     const { t } = useI18n();
-    const draggingRef = useRef(false);
+    const current = clampRatio(ratio);
+    const percent = Math.round(current * 100);
+    const dragRef = useRef<{ id: number; grabOffset: number; cursor: string; select: string } | null>(null);
 
     const computeRatio = useCallback((clientX: number) => {
         const c = containerRef.current;
         if (!c) return 0.5;
         const box = contentBox(c);
         const r = (clientX - box.left) / box.width;
-        return Math.min(MAX_RATIO, Math.max(MIN_RATIO, r));
+        return clampRatio(r);
     }, [containerRef]);
 
-    const onPointerDown = useCallback((e: React.PointerEvent) => {
-        draggingRef.current = true;
-        (e.target as HTMLElement).setPointerCapture(e.pointerId);
-        document.body.style.cursor = "col-resize";
-        document.body.style.userSelect = "none";
+    const onPointerDown = (e: React.PointerEvent) => {
+        if (dragRef.current || e.button !== 0) return;
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch { return; }
+        const style = document.body.style;
+        // Keep the divider under the same part of the finger. On a wide
+        // touch target its far edge can be 24px away from the pane edge.
+        const grabOffset = e.clientX - e.currentTarget.getBoundingClientRect().left;
+        dragRef.current = { id: e.pointerId, grabOffset, cursor: style.cursor, select: style.userSelect };
+        style.cursor = "col-resize";
+        style.userSelect = "none";
+    };
+    const onPointerMove = (e: React.PointerEvent) => {
+        const drag = dragRef.current;
+        if (drag && drag.id === e.pointerId) onDrag(computeRatio(e.clientX - drag.grabOffset));
+    };
+    const reset = useCallback(() => {
+        const drag = dragRef.current;
+        if (!drag) return;
+        dragRef.current = null;
+        document.body.style.cursor = drag.cursor;
+        document.body.style.userSelect = drag.select;
     }, []);
+    const onPointerUp = (e: React.PointerEvent) => {
+        if (dragRef.current?.id !== e.pointerId) return;
+        reset();
+        try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* capture already lost */ }
+    };
 
-    const onPointerMove = useCallback((e: React.PointerEvent) => {
-        if (!draggingRef.current) return;
-        onDrag(computeRatio(e.clientX));
-    }, [computeRatio, onDrag]);
-
-    const onPointerUp = useCallback((e: React.PointerEvent) => {
-        draggingRef.current = false;
-        try { (e.target as HTMLElement).releasePointerCapture(e.pointerId); } catch { /* noop */ }
-        document.body.style.cursor = "";
-        document.body.style.userSelect = "";
-    }, []);
-
-    // Keyboard accessibility: arrow keys nudge the divider
-    const onKeyDown = useCallback((e: React.KeyboardEvent) => {
-        if (e.key === "ArrowLeft") {
-            e.preventDefault();
-            const c = containerRef.current;
-            if (c) {
-                const current = (c.querySelector("[data-split-left]") as HTMLElement)?.getBoundingClientRect().width ?? 0;
-                onDrag(Math.max(MIN_RATIO, current / contentBox(c).width - 0.02));
-            }
-        } else if (e.key === "ArrowRight") {
-            e.preventDefault();
-            const c = containerRef.current;
-            if (c) {
-                const current = (c.querySelector("[data-split-left]") as HTMLElement)?.getBoundingClientRect().width ?? 0;
-                onDrag(Math.min(MAX_RATIO, current / contentBox(c).width + 0.02));
-            }
-        }
-    }, [containerRef, onDrag]);
+    // Read the same controlled ratio that sizes the panes. Measuring a child
+    // included the divider's flex shrink and drifted on every nudge. SPLIT-04.
+    const onKeyDown = (e: React.KeyboardEvent) => {
+        if (dragRef.current || e.defaultPrevented || e.nativeEvent.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+        const step = e.shiftKey ? 0.1 : 0.02;
+        const target = e.key === "ArrowLeft" ? current - step
+            : e.key === "ArrowRight" ? current + step
+            : e.key === "Home" ? MIN_RATIO
+            : e.key === "End" ? MAX_RATIO
+            : e.key === "Enter" ? 0.5 : null;
+        if (target === null) return;
+        e.preventDefault();
+        onDrag(clampRatio(target));
+    };
 
     useEffect(() => {
-        return () => {
-            document.body.style.cursor = "";
-            document.body.style.userSelect = "";
-        };
-    }, []);
+        window.addEventListener("blur", reset);
+        return () => { window.removeEventListener("blur", reset); reset(); };
+    }, [reset]);
 
     return (
         <div
             role="separator"
             aria-label={t("editor.splitAria")}
             aria-orientation="vertical"
+            aria-valuemin={MIN_RATIO * 100}
+            aria-valuemax={MAX_RATIO * 100}
+            aria-valuenow={percent}
+            aria-valuetext={percent + "%"}
             tabIndex={0}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             // A touch the system takes over ends here, not in pointerup. SPLIT-03.
             onPointerCancel={onPointerUp}
+            onLostPointerCapture={onPointerUp}
             onKeyDown={onKeyDown}
             // Double-click resets to an even split (VS Code's sash). SPLIT-02.
             onDoubleClick={() => onDrag(0.5)}
             title={t("editor.splitTitle")}
-            className="w-1 shrink-0 bg-[var(--border)] hover:bg-[var(--accent)] active:bg-[var(--accent)] cursor-col-resize transition-colors relative group"
+            // Reserve the coarse pointer target in the flex row, so it cannot
+            // cover a neighbouring action or steal the preview scrollbar.
+            className="relative z-[1] group w-1 any-pointer-coarse:w-6 shrink-0 touch-none cursor-col-resize"
         >
-            <div className="absolute inset-y-0 -left-1 -right-1 group-hover:bg-[var(--accent)]/10" />
+            <div className="absolute inset-y-0 -inset-x-1 any-pointer-coarse:inset-x-0 group-hover:bg-[var(--accent)]/10" />
+            <div className="absolute inset-y-0 left-1/2 w-1 -translate-x-1/2 bg-[var(--border)] group-hover:bg-[var(--accent)] group-active:bg-[var(--accent)] group-focus-visible:bg-[var(--accent)] transition-colors" />
         </div>
     );
 });

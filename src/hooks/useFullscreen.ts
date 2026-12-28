@@ -11,6 +11,32 @@ import { t } from "../i18n";
 const FS_FADE_IN_MS = 150;
 const FS_SETTLE_MS = 200;
 
+/** CHROME-10. Native snapping, double-click and the title button can each
+ * change maximization. Don't let an older IPC result overwrite a newer one. */
+export function useWindowMaximized(enabled: boolean) {
+  const [maximized, setMaximized] = useState(false);
+  const sequence = useRef(0);
+  const refresh = useCallback(() => {
+    const ticket = ++sequence.current;
+    if (!enabled) return;
+    try {
+      void Window.getCurrent().isMaximized().then((value) => {
+        if (ticket === sequence.current) setMaximized(value);
+      }).catch(() => { /* Window closing. */ });
+    } catch { /* No native window in a browser. */ }
+  }, [enabled]);
+  useEffect(() => {
+    if (!enabled) return;
+    refresh();
+    window.addEventListener("resize", refresh);
+    return () => {
+      ++sequence.current;
+      window.removeEventListener("resize", refresh);
+    };
+  }, [enabled, refresh]);
+  return { maximized, refresh };
+}
+
 export interface FullscreenControls {
   /** True when the window is in OS fullscreen. */
   isFullscreen: boolean;
@@ -57,6 +83,7 @@ export function useFullscreen(notify: (message: string) => void): FullscreenCont
   const [fsTransition, setFsTransition] = useState(false);
   const inFlightRef = useRef(false);
   const fadeTimerRef = useRef<number | undefined>(undefined);
+  const finishFadeRef = useRef<(() => void) | null>(null);
   const settleTimerRef = useRef<number | undefined>(undefined);
   const mountedRef = useRef(true);
 
@@ -67,6 +94,8 @@ export function useFullscreen(notify: (message: string) => void): FullscreenCont
       if (fadeTimerRef.current !== undefined) {
         window.clearTimeout(fadeTimerRef.current);
         fadeTimerRef.current = undefined;
+        finishFadeRef.current?.();
+        finishFadeRef.current = null;
       }
       if (settleTimerRef.current !== undefined) {
         window.clearTimeout(settleTimerRef.current);
@@ -81,12 +110,15 @@ export function useFullscreen(notify: (message: string) => void): FullscreenCont
     let unlisten = () => {};
     try {
       const w = Window.getCurrent();
-      const follow = () =>
-        w.isFullscreen().then((full) => {
-          if (!alive) return;
+      let sequence = 0;
+      const follow = () => {
+        const ticket = ++sequence;
+        return w.isFullscreen().then((full) => {
+          if (!alive || ticket !== sequence) return;
           isFullscreenRef.current = full;
           setIsFullscreen(full);
         }).catch(() => { /* window on its way out */ });
+      };
       void follow();
       // Entering and leaving fullscreen both end in a resize, whoever asked.
       w.onResized(follow).then((stop) => {
@@ -109,7 +141,7 @@ export function useFullscreen(notify: (message: string) => void): FullscreenCont
       try {
         await Window.getCurrent().setFullscreen(!isFullscreenRef.current);
       } catch {
-        /* browser dev mode — no Tauri window */
+        if (mountedRef.current) notify(t("toast.fullscreenFailed"));
       } finally {
         inFlightRef.current = false;
       }
@@ -127,25 +159,33 @@ export function useFullscreen(notify: (message: string) => void): FullscreenCont
       // with the cover's fade-in duration class.
       setFsTransition(true);
       await new Promise<void>((resolve) => {
+        finishFadeRef.current = resolve;
         fadeTimerRef.current = window.setTimeout(() => {
+          finishFadeRef.current = null;
           fadeTimerRef.current = undefined;
           resolve();
         }, FS_FADE_IN_MS);
       });
       if (!mountedRef.current) return;
-      if (next) {
-        wasMaximizedRef.current = await w.isMaximized();
-        if (wasMaximizedRef.current) await w.unmaximize();
-        await w.setFullscreen(true);
-        notify(t("toast.fullscreenOn", { shortcut: formatShortcut("fullscreen") }));
-      } else {
-        await w.setFullscreen(false);
-        if (wasMaximizedRef.current) await w.maximize();
+      const restore = next ? await w.isMaximized() : wasMaximizedRef.current;
+      if (next && restore) await w.unmaximize();
+      try {
+        await w.setFullscreen(next);
+      } catch (error) {
+        // Roll back a successful unmaximize if the OS refused fullscreen.
+        if (next && restore) await w.maximize().catch(() => {});
+        throw error;
       }
+      // A rejected secondary maximize must not leave the toolbar saying
+      // "Exit fullscreen" after the OS has already exited. FULLSCREEN-03.
       isFullscreenRef.current = next;
+      wasMaximizedRef.current = next && restore;
       if (mountedRef.current) setIsFullscreen(next);
+      if (!next && restore) await w.maximize().catch(() => {});
+      const shortcut = formatShortcut("fullscreen");
+      if (next && shortcut && mountedRef.current) notify(t("toast.fullscreenOn", { shortcut }));
     } catch {
-      /* browser dev mode — no Tauri window */
+      if (mountedRef.current) notify(t("toast.fullscreenFailed"));
     } finally {
       // Let the resize settle behind the fully-opaque cover, then fade out.
       if (mountedRef.current) {

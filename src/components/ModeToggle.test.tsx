@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ModeToggle } from "./ModeToggle";
 
+const platform = vi.hoisted(() => ({ IS_TOUCH: false }));
+vi.mock("../utils/platform", () => platform);
+
 afterEach(cleanup);
 
 describe("mode selection (#232)", () => {
@@ -19,5 +22,24 @@ describe("mode selection (#232)", () => {
     it("names every view, not just the active one (MODE-04)", () => {
         render(<ModeToggle mode="preview" onSetMode={vi.fn()} />);
         for (const label of ["Reader", "Split", "Edit"]) expect(screen.getByText(label)).toBeInTheDocument();
+    });
+
+    it("fits into the tab row without covering the editor", () => {
+        render(<ModeToggle mode="split" onSetMode={vi.fn()} />);
+        const group = screen.getByRole("group", { name: "View mode toggle" });
+        expect(group).not.toHaveClass("fixed");
+        expect(group.querySelectorAll('[aria-pressed="true"]')).toHaveLength(1);
+    });
+
+    it("fills the taller tab row on a touch desktop", () => {
+        platform.IS_TOUCH = true;
+        try {
+            render(<ModeToggle mode="split" onSetMode={vi.fn()} />);
+            expect(screen.getByRole("group")).toHaveClass("self-stretch");
+            for (const button of screen.getAllByRole("button")) expect(button).toHaveClass("h-11");
+            const active = screen.getByRole("group").querySelector('[aria-pressed="true"]');
+            expect(active).toHaveClass("inset-ring-1", "focus-visible:-outline-offset-4");
+            expect(active).not.toHaveClass("ring-1");
+        } finally { platform.IS_TOUCH = false; }
     });
 });

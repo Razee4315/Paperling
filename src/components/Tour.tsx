@@ -51,8 +51,8 @@ const buildSteps = (t: ReturnType<typeof useI18n>["t"]): Step[] => [
     {
         id: "mode",
         target: "[data-tour='mode']",
-        // Bottom bar on the phone, the floating switch on desktop: both sit low.
-        placement: "above",
+        // The switch lives in the desktop tab row and the phone's bottom nav.
+        placement: IS_MOBILE ? "above" : "below",
         image: iconPencil,
         imageAlt: t("tour.stepModeAlt"),
         imageClass: "h-20",
@@ -64,7 +64,7 @@ const buildSteps = (t: ReturnType<typeof useI18n>["t"]): Step[] => [
     {
         id: "save",
         target: "[data-tour='save']",
-        placement: "above",
+        placement: IS_MOBILE ? "below" : "above",
         image: iconCheck,
         imageAlt: t("tour.stepSaveAlt"),
         imageClass: "h-20",
@@ -145,6 +145,7 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
             return;
         }
         const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) { setRect(null); return; }
         setRect({
             left: r.left - SPOT_PAD,
             top: r.top - SPOT_PAD,
@@ -205,7 +206,7 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
 
     const advance = useCallback(() => {
         if (isLast) finish();
-        else setStepIndex((i) => i + 1);
+        else setStepIndex((i) => Math.min(i + 1, STEPS.length - 1));
     }, [isLast, finish]);
 
     const back = useCallback(() => {
@@ -221,6 +222,11 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
             // the dimmed app and Skip couldn't be reached. TOUR-03.
             if (e.key === "Tab" && !e.ctrlKey) return;
             e.stopPropagation();
+            if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return;
+            if (e.repeat && ["Enter", "ArrowRight", "ArrowLeft"].includes(e.key)) {
+                e.preventDefault();
+                return;
+            }
             if (e.key === "Escape") {
                 e.preventDefault();
                 onClose();
@@ -242,9 +248,20 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
         return () => window.removeEventListener("keydown", handler, true);
     }, [advance, back, onClose]);
 
-    // Keep focus on the primary action so Enter/Space always work.
+    // Preserve the focused action across steps. In particular, consecutive
+    // Enter presses on Back should keep going back. Fall back to the primary
+    // action when Back disappears on the first step.
     useEffect(() => {
-        nextRef.current?.focus();
+        const card = cardRef.current;
+        if (!card) return;
+        const active = document.activeElement;
+        const target = active instanceof HTMLButtonElement && card.contains(active) ? active : nextRef.current;
+        card.scrollTop = 0;
+        if (!target) return;
+        target.focus({ preventScroll: true });
+        // In a short window the focused action can be below the text.
+        const overflow = target.getBoundingClientRect().bottom - card.getBoundingClientRect().bottom;
+        if (overflow > 0) card.scrollTop = overflow + 6;
     }, [stepIndex]);
 
     const centered = step.placement === "center" || !rect;
@@ -255,6 +272,7 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
             role="dialog"
             aria-modal="true"
             aria-label={t("tour.ariaLabel")}
+            aria-describedby="tour-step"
         >
             {/* Dim layer. With a target, a spotlight hole punched via box-shadow;
                 without one, a plain full dim. */}
@@ -267,7 +285,7 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
                         width: rect.width,
                         height: rect.height,
                         boxShadow: "0 0 0 100vmax rgba(0, 0, 0, 0.55)",
-                        transition: "all 0.25s ease",
+                        transition: window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "none" : "all 0.25s ease",
                     }}
                 />
             ) : (
@@ -286,7 +304,7 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
                     // TOUR-03: compact below 520px of height. At the 400px minimum
                     // the card covered the very switch it was describing, and
                     // the last step ran off the top and bottom of the window.
-                    className="w-[400px] max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto bg-[var(--bg-secondary)] border border-[var(--border)] rounded-2xl shadow-2xl p-6 gap-4 [@media(max-height:520px)]:p-4 [@media(max-height:520px)]:gap-3 flex flex-col items-center text-center animate-fade-in"
+                    className="w-[400px] max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain bg-[var(--bg-secondary)] border border-[var(--border)] rounded-2xl shadow-2xl p-6 gap-4 [@media(max-height:520px)]:p-4 [@media(max-height:520px)]:gap-3 flex flex-col items-center text-center animate-fade-in"
                 >
                     <img
                         src={step.image}
@@ -294,13 +312,14 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
                         draggable={false}
                         className={`${step.imageClass} w-auto object-contain shrink-0 ${step.target ? "[@media(max-height:520px)]:hidden" : "[@media(max-height:520px)]:h-20"}`}
                     />
-                    <div className="flex flex-col gap-1.5">
+                    <div id="tour-step" className="flex flex-col gap-1.5" aria-live="polite" aria-atomic="true">
+                        <span className="sr-only">{t("tour.progressAria", { current: stepIndex + 1, total: STEPS.length })}</span>
                         <h2 className="text-lg font-bold tracking-tight text-[var(--text-primary)]">{step.title}</h2>
                         <p className="text-sm leading-relaxed text-[var(--text-secondary)]">{step.body}</p>
                     </div>
 
                     {/* Progress dots */}
-                    <div className="flex items-center gap-1.5" aria-label={t("tour.progressAria", { current: stepIndex + 1, total: STEPS.length })}>
+                    <div className="flex items-center gap-1.5" aria-hidden="true">
                         {STEPS.map((s, i) => (
                             <span
                                 key={s.id}
@@ -312,20 +331,18 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
                     {/* flex-wrap: with long labels or a narrow viewport the
                         buttons may not share one row; wrapping must beat
                         clipping out of the screen. */}
-                    <div className="w-full flex flex-wrap items-center justify-between gap-x-2 gap-y-2">
+                    <div className="w-full shrink-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-2">
                         <button
                             onClick={onClose}
-                            className="btn-press whitespace-nowrap text-sm font-medium px-4 py-2 rounded-[var(--radius-md)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border)] transition-all duration-200"
+                            className="btn-press max-w-full [@media(pointer:coarse)]:min-h-11 text-sm font-medium px-4 py-2 rounded-[var(--radius-md)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border)] transition-all duration-200"
                         >
                             {isFirst || isLast ? t("tour.justStartWriting") : t("tour.skip")}
                         </button>
-                        <div className="flex items-center gap-2">
-                            {/* Not on the last step: three buttons don't fit one
-                                row there. The left arrow key still goes back. */}
-                            {!isFirst && !isLast && (
+                        <div className="flex flex-wrap justify-end gap-2 max-w-full">
+                            {!isFirst && (
                                 <button
                                     onClick={back}
-                                    className="btn-press whitespace-nowrap text-sm font-medium px-4 py-2 rounded-[var(--radius-md)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border)] transition-all duration-200"
+                                    className="btn-press max-w-full [@media(pointer:coarse)]:min-h-11 text-sm font-medium px-4 py-2 rounded-[var(--radius-md)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border)] transition-all duration-200"
                                 >
                                     {t("tour.back")}
                                 </button>
@@ -333,7 +350,7 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
                             <button
                                 ref={nextRef}
                                 onClick={advance}
-                                className="btn-press whitespace-nowrap text-sm font-medium px-4 py-2 rounded-[var(--radius-md)] bg-[var(--accent)] hover:opacity-90 text-[var(--accent-text)] transition-all duration-200"
+                                className="btn-press max-w-full [@media(pointer:coarse)]:min-h-11 text-sm font-medium px-4 py-2 rounded-[var(--radius-md)] bg-[var(--accent)] hover:opacity-90 text-[var(--accent-text)] transition-all duration-200"
                             >
                                 {isLast ? t("tour.openGuide") : isFirst ? t("tour.showMeAround") : t("tour.next")}
                             </button>

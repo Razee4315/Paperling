@@ -4,9 +4,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, cleanup, act, fireEvent } from "@testing-library/react";
 
-// No IPC host under jsdom; the title bar's window controls only need to exist.
+const windowActions = vi.hoisted(() => ({
+    minimize: vi.fn(), toggleMaximize: vi.fn(), close: vi.fn(), startDragging: vi.fn(),
+}));
 vi.mock("@tauri-apps/api/window", () => ({
-    Window: { getCurrent: () => ({ minimize: async () => {}, maximize: async () => {}, close: async () => {} }) },
+    Window: { getCurrent: () => windowActions },
 }));
 
 import { TitleBar } from "./TitleBar";
@@ -74,4 +76,39 @@ describe("TitleBar AI icon animation", () => {
         renderTitleBar();
         expect(screen.queryByLabelText("AI assistant")).toBeNull();
     });
+});
+
+it("retains focus after the first save and only accepts a new save after an edit", () => {
+    const onSave = vi.fn();
+    const shell = (filePath?: string, isDirty = false) => (
+        <ThemeProvider>
+            <TitleBar fileName="note.md" filePath={filePath} isDirty={isDirty} onSave={onSave} onOpenFile={vi.fn()} />
+        </ThemeProvider>
+    );
+    const { rerender } = render(shell());
+    const save = screen.getByRole("button", { name: "Save" });
+    save.focus();
+    fireEvent.click(save);
+    expect(onSave).toHaveBeenCalledOnce();
+    rerender(shell("/note.md"));
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    expect(save).toHaveFocus();
+    fireEvent.click(save);
+    expect(onSave).toHaveBeenCalledOnce();
+    rerender(shell("/note.md", true));
+    expect(save).toHaveAttribute("aria-disabled", "false");
+    fireEvent.click(save);
+    expect(onSave).toHaveBeenCalledTimes(2);
+});
+
+it("limits native window gestures to title-bar content, excluding Quick Settings (CHROME-13)", () => {
+    renderTitleBar();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const popover = screen.getByRole("dialog", { name: "Settings" });
+    fireEvent.mouseDown(popover, { button: 0, detail: 1 });
+    fireEvent.mouseDown(popover, { button: 0, detail: 2 });
+    expect(windowActions.startDragging).not.toHaveBeenCalled();
+    expect(windowActions.toggleMaximize).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByText("note.md"), { button: 0, detail: 1 });
+    expect(windowActions.startDragging).toHaveBeenCalledOnce();
 });

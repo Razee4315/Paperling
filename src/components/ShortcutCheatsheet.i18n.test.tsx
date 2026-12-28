@@ -9,6 +9,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/re
 import { changeLocale, ensureAllLocalesLoaded } from "../i18n";
 import { disableBinding, resetAllBindings, setBindingOverride } from "../config/keybindings";
 import { ShortcutCheatsheet } from "./ShortcutCheatsheet";
+import { setAIEnabled, setAutoCloseBrackets } from "../utils/persistence";
 
 beforeAll(async () => {
     await ensureAllLocalesLoaded();
@@ -80,4 +81,28 @@ describe("Keyboard shortcut cheatsheet translations", () => {
         expect(screen.getByText("Ctrl+Alt+R")).toBeInTheDocument();
         expect(screen.queryByText("Toggle Zen mode (reading canvas only)")).not.toBeInTheDocument();
     });
+});
+
+it("only advertises enabled features and preserves labels for alternatives", () => {
+    setAIEnabled(false);
+    setAutoCloseBrackets(false);
+    openCheatsheet();
+    expect(screen.queryByText("Editor: Auto-pair")).toBeNull();
+    expect(screen.queryByText(/AI assist on selection/)).toBeNull();
+    expect(screen.getByText("Wrap selection in emphasis / highlight markers")).toBeInTheDocument();
+    expect(screen.getByText("Ctrl+= / Ctrl+-")).toBeInTheDocument();
+    setAIEnabled(true);
+    setAutoCloseBrackets(true);
+    fireEvent(window, new CustomEvent("paperling:auto-close-brackets-toggle"));
+    expect(screen.getByText("Editor: Auto-pair")).toBeInTheDocument();
+    expect(screen.getByText(/AI assist on selection/)).toBeInTheDocument();
+});
+
+it("shows tab alternatives only for actions still using their default binding", () => {
+    disableBinding("nextTab");
+    openCheatsheet();
+    expect(screen.queryByText("Next tab")).toBeNull();
+    expect(screen.queryByText(/(?:^| \/ )(?:Ctrl\+PgDn|Alt\+→)(?:$| \/ )/)).toBeNull();
+    expect(screen.getByText("Previous tab")).toBeInTheDocument();
+    expect(screen.getByText("Ctrl+PgUp / Alt+←")).toBeInTheDocument();
 });

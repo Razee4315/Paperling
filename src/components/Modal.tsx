@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { attachFocusTrap } from "../utils/focusTrap";
+import { attachFocusTrap, dismissOnEscape, tabStops } from "../utils/focusTrap";
 
 interface ModalProps {
     isOpen: boolean;
@@ -57,20 +57,16 @@ export function Modal({
         if (!isOpen) return;
         // Trap first so it captures the trigger element for focus-restore, then
         // move focus into the panel.
-        const detach = attachFocusTrap(panelRef.current);
-        const focusTarget = initialFocusRef === "panel"
-            ? panelRef.current
-            : initialFocusRef?.current ??
-              panelRef.current?.querySelector<HTMLElement>(
-                  'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-              );
-        focusTarget?.focus();
+        const panel = panelRef.current;
+        if (!panel) return;
+        const detach = attachFocusTrap(panel);
+        const focusTarget = initialFocusRef === "panel" ? panel
+            : initialFocusRef?.current ?? tabStops(panel)[0] ?? panel;
+        focusTarget.focus();
+        if (!panel.contains(document.activeElement)) panel.focus();
 
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                e.preventDefault();
-                onCloseRef.current();
-            }
+            if (dismissOnEscape(e, panel)) onCloseRef.current();
         };
         document.addEventListener("keydown", onKey);
         return () => {
@@ -81,8 +77,14 @@ export function Modal({
 
     if (!isOpen) return null;
 
+    // IME-05: this fixed layer escapes the app shell's keyboard padding.
+    // Reserve only the covered region, including the safe area when larger.
+    // On a resized WebView the measured keyboard inset is already zero.
+    // Keep the backdrop full-screen and scroll within the remaining space.
     return (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center">
+        <div className="fixed inset-0 z-[100] box-border h-[100dvh] flex items-center justify-center
+            pt-[calc(0.5rem+var(--safe-area-top,0px))] pb-[calc(0.5rem+max(var(--keyboard-inset,0px),var(--safe-area-bottom,0px)))]
+            pl-[calc(0.5rem+var(--safe-area-left,0px))] pr-[calc(0.5rem+var(--safe-area-right,0px))]">
             <div
                 className="absolute inset-0 bg-black/50 backdrop-blur-sm"
                 onClick={closeOnBackdrop ? onClose : undefined}
@@ -96,7 +98,7 @@ export function Modal({
                 aria-label={ariaLabel}
                 aria-describedby={describedBy}
                 tabIndex={-1}
-                className={`relative z-10 max-h-[calc(100dvh-1rem)] overflow-x-hidden overflow-y-auto outline-none bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl animate-fade-in ${panelClassName}`}
+                className={`relative z-10 min-w-0 min-h-0 max-h-full overflow-x-hidden overflow-y-auto overscroll-contain outline-none bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl animate-fade-in ${panelClassName}`}
             >
                 {children}
             </div>

@@ -1,4 +1,4 @@
-import { streamChat } from "./aiChat";
+import { omitEmbeddedImages, streamChat } from "./aiChat";
 import type { AIConfig } from "./aiConfig";
 import { t } from "../i18n";
 export { isValidEndpoint, endpointLeaksKey, type AIConfig } from "./aiConfig";
@@ -24,6 +24,9 @@ export async function runAIAction(
     onToken?: (delta: string) => void,
     targetLanguage?: string,
 ): Promise<string> {
+    // Every selection action, including Explain, offers Replace. Never
+    // replace a selection whose embedded image the model could not see.
+    if (omitEmbeddedImages(text) !== text) throw new Error(t("aiError.imageSelection"));
     const systemPrompt =
         action === "translate" && targetLanguage?.trim()
             ? `Translate the user's text to ${targetLanguage.trim()}. Output the translation only.`
@@ -31,9 +34,9 @@ export async function runAIAction(
     const full = await streamChat(
         [{ role: "system", content: systemPrompt }, { role: "user", content: text }],
         cfg,
-        { signal, onToken, temperature: 0.7 },
+        { signal, onToken, temperature: 0.7, maxChars: 200_000 },
     );
-    const output = full.trim();
-    if (!output) throw new Error(t("aiError.empty"));
-    return output.length > 200_000 ? output.slice(0, 200_000) + "\n\n[Response truncated]" : output;
+    // Leading indentation and hard line breaks are significant in Markdown.
+    if (!full.trim()) throw new Error(t("aiError.empty"));
+    return full;
 }

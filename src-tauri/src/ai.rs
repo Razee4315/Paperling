@@ -10,7 +10,7 @@
 //! Responses are streamed back to the frontend over a `Channel` as whole
 //! lines, so the existing SSE parsing there keeps working unchanged.
 
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -25,11 +25,50 @@ pub enum AiEvent {
     Done,
 }
 
-/// In-flight request cancellation handles, keyed by the frontend-chosen
-/// request id. Firing (or dropping) a sender aborts that request's
-/// `tokio::select!` below.
+/// AI-29: the request body can be large enough that the separate cancel IPC
+/// arrives first. Remember a bounded number of unmatched cancellations. A
+/// matching registration consumes one before any network work can begin.
+const EARLY_CANCEL_LIMIT: usize = 256;
+
 #[derive(Default)]
-pub struct AiCancel(Mutex<HashMap<u32, tokio::sync::oneshot::Sender<()>>>);
+struct Requests {
+    active: HashMap<u32, Option<tokio::sync::oneshot::Sender<()>>>,
+    early: VecDeque<u32>,
+}
+
+impl Requests {
+    fn register(&mut self, id: u32) -> Result<tokio::sync::oneshot::Receiver<()>, String> {
+        if let Some(index) = self.early.iter().position(|&pending| pending == id) {
+            self.early.remove(index);
+            return Err("cancelled".to_owned());
+        }
+        let Entry::Vacant(slot) = self.active.entry(id) else {
+            return Err("AI request is already in progress".to_owned());
+        };
+        let (send, receive) = tokio::sync::oneshot::channel();
+        slot.insert(Some(send));
+        Ok(receive)
+    }
+
+    fn cancel(&mut self, id: u32) {
+        if let Some(slot) = self.active.get_mut(&id) {
+            // Keep the slot reserved until the task observes cancellation.
+            if let Some(send) = slot.take() {
+                let _ = send.send(());
+            }
+        } else if !self.early.contains(&id) {
+            // A late cancellation of a completed request is indistinguishable
+            // from an early one. Do not retain arbitrary IDs indefinitely.
+            if self.early.len() >= EARLY_CANCEL_LIMIT {
+                self.early.pop_front();
+            }
+            self.early.push_back(id);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct AiCancel(Mutex<Requests>);
 
 /// Hard cap on streamed response size per request so an abusive/buggy endpoint
 /// cannot exhaust process memory.
@@ -38,35 +77,45 @@ const MAX_AI_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// One shared client so connection pools / TLS sessions are reused across
 /// requests instead of being rebuilt per call. Redirects are disabled so a
 /// configured API key can never be forwarded to a redirect target.
-fn client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
-    })
+fn client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, &'static str>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                // A default client would silently follow redirects.
+                .map_err(|_| "Could not reach the AI endpoint: client initialization failed")
+        })
+        .as_ref()
+        .map_err(|message| (*message).to_owned())
 }
 
-/// Split off every complete line in `buf` (up to and including the last
-/// `\n`), leaving any trailing partial line buffered. Forwarding only whole
-/// lines means the frontend's line-oriented SSE parser never sees a JSON
-/// payload cut mid-way. `from_utf8_lossy` is safe here: `\n` is ASCII, so a
-/// multi-byte UTF-8 character can never straddle the split point.
-fn take_complete_lines(buf: &mut Vec<u8>) -> Option<String> {
-    let cut = buf.iter().rposition(|&b| b == b'\n')? + 1;
-    let complete: Vec<u8> = buf.drain(..cut).collect();
-    Some(String::from_utf8_lossy(&complete).into_owned())
+/// AI-30: replacing invalid bytes can turn a damaged response into a valid
+/// but different rewrite. A newline cannot split a UTF-8 character, so only
+/// the trailing partial line needs to wait for the next network chunk.
+fn decode_chunk(bytes: Vec<u8>) -> Result<Option<String>, String> {
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| "AI response stream failed: invalid UTF-8".to_owned())
+}
+
+fn take_complete_lines(buf: &mut Vec<u8>, previous_len: usize) -> Result<Option<String>, String> {
+    // The previous remainder contains no newlines. Scanning it per chunk
+    // makes a long single-line response quadratic in its length.
+    let Some(end) = buf[previous_len..].iter().rposition(|&b| b == b'\n') else {
+        return Ok(None);
+    };
+    decode_chunk(buf.drain(..previous_len + end + 1).collect())
 }
 
 /// Drain whatever is left after the stream ends (a body with no trailing
 /// newline, e.g. a non-streamed JSON response).
-fn flush_remainder(buf: &mut Vec<u8>) -> Option<String> {
+fn flush_remainder(buf: &mut Vec<u8>) -> Result<Option<String>, String> {
     if buf.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let rest = std::mem::take(buf);
-    Some(String::from_utf8_lossy(&rest).into_owned())
+    decode_chunk(std::mem::take(buf))
 }
 
 /// The request proper: send, report the status, stream the body line-wise.
@@ -81,7 +130,7 @@ async fn run_request(
     channel: &Channel<AiEvent>,
 ) -> Result<(), String> {
     let fut = async {
-        let mut req = client()
+        let mut req = client()?
             .post(endpoint)
             .header("Content-Type", "application/json")
             .body(body);
@@ -94,31 +143,36 @@ async fn run_request(
         let resp = tokio::time::timeout(Duration::from_millis(connect_timeout_ms), req.send())
             .await
             .map_err(|_| "timed out".to_string())?
-            .map_err(|e| format!("Could not reach the AI endpoint: {e}"))?;
+            .map_err(|_| "Could not reach the AI endpoint".to_owned())?;
 
-        let _ = channel.send(AiEvent::Status {
+        let send = |event| {
+            channel
+                .send(event)
+                .map_err(|_| "AI response stream failed: channel closed".to_owned())
+        };
+        send(AiEvent::Status {
             status: resp.status().as_u16(),
-        });
+        })?;
 
         let mut stream = resp.bytes_stream();
         let mut buf: Vec<u8> = Vec::new();
         let mut total_bytes: usize = 0;
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| format!("AI response stream failed: {e}"))?;
+            let chunk = chunk.map_err(|_| "AI response stream failed".to_owned())?;
             total_bytes = total_bytes.saturating_add(chunk.len());
             if total_bytes > MAX_AI_RESPONSE_BYTES {
                 return Err("AI response exceeded maximum size limit".to_string());
             }
+            let previous_len = buf.len();
             buf.extend_from_slice(&chunk);
-            if let Some(lines) = take_complete_lines(&mut buf) {
-                let _ = channel.send(AiEvent::Chunk { data: lines });
+            if let Some(lines) = take_complete_lines(&mut buf, previous_len)? {
+                send(AiEvent::Chunk { data: lines })?;
             }
         }
-        if let Some(rest) = flush_remainder(&mut buf) {
-            let _ = channel.send(AiEvent::Chunk { data: rest });
+        if let Some(rest) = flush_remainder(&mut buf)? {
+            send(AiEvent::Chunk { data: rest })?;
         }
-        let _ = channel.send(AiEvent::Done);
-        Ok(())
+        send(AiEvent::Done)
     };
 
     match total_timeout_ms {
@@ -146,6 +200,21 @@ fn endpoint_is_key_safe(url: &reqwest::Url) -> bool {
     host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Ordinary endpoint preferences must not double as a credential store.
+fn endpoint_is_valid(url: &reqwest::Url) -> bool {
+    // AI-24: keep this allowlist in sync with aiEndpoint.ts. A denylist of
+    // common credential names silently admitted x-api-key and similar tokens.
+    static VERSION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^api-version=(?:v?[0-9]{1,4}(?:[.-][0-9]{1,4}){0,3}(?:-?(?:alpha|beta|preview)(?:\.?[0-9]{1,3})?)?|preview|latest)$")
+            .expect("valid API version pattern")
+    });
+    matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && url.query().is_none_or(|query| query.is_empty() || VERSION.is_match(query))
+}
+
 // The parameter list mirrors the IPC contract with aiTransport.ts one-to-one;
 // bundling them into a struct would only move the same eight fields around.
 #[allow(clippy::too_many_arguments)]
@@ -163,9 +232,7 @@ pub async fn ai_request(
     // The frontend validates too, but the endpoint is user-configured input
     // crossing a trust boundary — re-check here (defense in depth).
     let parsed = reqwest::Url::parse(&endpoint).ok();
-    let valid = parsed
-        .as_ref()
-        .is_some_and(|u| matches!(u.scheme(), "http" | "https"));
+    let valid = parsed.as_ref().is_some_and(endpoint_is_valid);
     if !valid {
         return Err("AI endpoint must be a valid http:// or https:// URL.".to_string());
     }
@@ -184,16 +251,16 @@ pub async fn ai_request(
         );
     }
 
-    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
-    state
+    let cancel_rx = state
         .0
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(id, cancel_tx);
+        .register(id)?;
 
     // "cancelled" is a contract with the frontend transport: it maps exactly
     // that string to an AbortError so a user cancel isn't shown as a failure.
     let result = tokio::select! {
+        biased;
         _ = cancel_rx => Err("cancelled".to_string()),
         r = run_request(&endpoint, api_key, body, connect_timeout_ms, total_timeout_ms, &channel) => r,
     };
@@ -204,27 +271,83 @@ pub async fn ai_request(
         .0
         .lock()
         .unwrap_or_else(|e| e.into_inner())
+        .active
         .remove(&id);
     result
 }
 
 #[tauri::command]
 pub async fn ai_cancel(state: tauri::State<'_, AiCancel>, id: u32) -> Result<(), String> {
-    // A missing id just means the request already finished — races are fine.
-    if let Some(tx) = state
+    state
         .0
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .remove(&id)
-    {
-        let _ = tx.send(());
-    }
+        .cancel(id);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{endpoint_is_key_safe, flush_remainder, take_complete_lines};
+    use super::{
+        endpoint_is_key_safe, endpoint_is_valid, flush_remainder, take_complete_lines,
+        Requests, EARLY_CANCEL_LIMIT,
+    };
+
+    #[test]
+    fn early_cancel_is_consumed_before_a_request_can_start() {
+        let mut requests = Requests::default();
+        requests.cancel(7);
+        requests.cancel(7);
+        assert_eq!(requests.register(7).err().as_deref(), Some("cancelled"));
+        assert!(requests.active.is_empty());
+        assert!(requests.early.is_empty());
+        assert!(requests.register(8).is_ok());
+    }
+
+    #[test]
+    fn repeated_cancel_does_not_replace_or_revoke_another_request() {
+        let mut requests = Requests::default();
+        let mut first = requests.register(7).unwrap();
+        let mut second = requests.register(8).unwrap();
+        requests.cancel(7);
+        requests.cancel(7);
+        assert!(first.try_recv().is_ok());
+        assert!(second.try_recv().is_err());
+        assert!(requests.register(7).is_err());
+        assert!(requests.early.is_empty());
+        requests.active.remove(&7);
+        assert!(requests.register(7).is_ok());
+    }
+
+    #[test]
+    fn unmatched_cancellations_are_bounded() {
+        let mut requests = Requests::default();
+        for id in 0..=EARLY_CANCEL_LIMIT as u32 {
+            requests.cancel(id);
+        }
+        assert_eq!(requests.early.len(), EARLY_CANCEL_LIMIT);
+        assert!(requests.register(0).is_ok());
+        assert_eq!(
+            requests.register(EARLY_CANCEL_LIMIT as u32).err().as_deref(),
+            Some("cancelled")
+        );
+    }
+
+    #[test]
+    fn rejects_credentials_in_plain_endpoint_settings() {
+        let valid = |raw: &str| endpoint_is_valid(&reqwest::Url::parse(raw).unwrap());
+        assert!(valid("https://example.test/v1?api-version=2025-01-01"));
+        assert!(valid("https://example.test/v1?api-version=2025-01-01-preview"));
+        assert!(valid("https://example.test/v1?api-version=v1beta"));
+        assert!(!valid("https://user:secret@example.test/v1"));
+        assert!(!valid("https://example.test/v1?API_KEY=secret"));
+        assert!(!valid("https://example.test/v1?access-token=secret"));
+        assert!(!valid("https://example.test/v1?x-api-key=secret"));
+        assert!(!valid("https://example.test/v1?api-version=1&x-api-key=secret"));
+        assert!(!valid("https://example.test/v1?api-version=1&api-version=2"));
+        assert!(!valid("https://example.test/v1?api-version=secret"));
+        assert!(!valid("https://example.test/v1#secret"));
+    }
 
     fn key_safe(url: &str) -> bool {
         endpoint_is_key_safe(&reqwest::Url::parse(url).expect("test url must parse"))
@@ -260,7 +383,7 @@ mod tests {
     #[test]
     fn no_newline_returns_none_and_keeps_buffer() {
         let mut buf = b"partial line".to_vec();
-        assert_eq!(take_complete_lines(&mut buf), None);
+        assert_eq!(take_complete_lines(&mut buf, 0).unwrap(), None);
         assert_eq!(buf, b"partial line");
     }
 
@@ -268,7 +391,7 @@ mod tests {
     fn splits_complete_lines_from_trailing_partial() {
         let mut buf = b"data: one\ndata: two\ndata: thr".to_vec();
         assert_eq!(
-            take_complete_lines(&mut buf),
+            take_complete_lines(&mut buf, 0).unwrap(),
             Some("data: one\ndata: two\n".to_string())
         );
         assert_eq!(buf, b"data: thr");
@@ -280,22 +403,35 @@ mod tests {
         // bytes. The partial byte must stay buffered (no lossy replacement)
         // until its line completes.
         let mut buf = b"line one\n\xC3".to_vec();
-        assert_eq!(take_complete_lines(&mut buf), Some("line one\n".to_string()));
+        assert_eq!(take_complete_lines(&mut buf, 0).unwrap(), Some("line one\n".to_string()));
         assert_eq!(buf, b"\xC3");
 
         buf.extend_from_slice(b"\xA9 end\n");
-        assert_eq!(take_complete_lines(&mut buf), Some("é end\n".to_string()));
+        assert_eq!(take_complete_lines(&mut buf, 1).unwrap(), Some("é end\n".to_string()));
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn malformed_utf8_never_becomes_a_rewrite() {
+        let mut line = b"data: {\"content\":\"\xff\"}\n".to_vec();
+        assert!(take_complete_lines(&mut line, 0).is_err());
+        let mut tail = b"{\"content\":\"\xc3".to_vec();
+        assert_eq!(take_complete_lines(&mut tail, 0).unwrap(), None);
+        assert!(flush_remainder(&mut tail).is_err());
+        let mut valid = b"\xf0\x9f".to_vec();
+        assert_eq!(take_complete_lines(&mut valid, 0).unwrap(), None);
+        valid.extend_from_slice(b"\x8c\x8d");
+        assert_eq!(flush_remainder(&mut valid).unwrap().as_deref(), Some("🌍"));
     }
 
     #[test]
     fn flush_returns_remainder_once() {
         let mut buf = b"{\"no\":\"newline\"}".to_vec();
         assert_eq!(
-            flush_remainder(&mut buf),
+            flush_remainder(&mut buf).unwrap(),
             Some("{\"no\":\"newline\"}".to_string())
         );
         assert!(buf.is_empty());
-        assert_eq!(flush_remainder(&mut buf), None);
+        assert_eq!(flush_remainder(&mut buf).unwrap(), None);
     }
 }
