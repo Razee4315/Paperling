@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Patch the Tauri-generated Android project for three things the template lacks:
+ * Patch the Tauri-generated Android project for five things the template lacks:
  *
  * 1. "Open with" / "Always" for .md and local .html files. Android delivers
  *    these as ACTION_VIEW intents carrying a content:// or file:// URI — there
@@ -11,7 +11,7 @@
  *    intent capture in MainActivity: the file is copied from the content
  *    resolver into the app's cache dir and a small incoming.json marker is
  *    written. The Rust command `get_incoming_file` hands that to the frontend
- *    (take-once), which opens it like any other note.
+ *    which acknowledges the token after the note opens successfully.
  *
  * 2. System-bar insets. The template calls enableEdgeToEdge(), so the webview
  *    draws UNDER the status and navigation bars, and Android WebView reports
@@ -23,21 +23,18 @@
  *
  * 3. System back (gesture / button) that behaves like an app. The template's
  *    default finishes the activity outright, so back with Settings open killed
- *    the whole editor. The patch routes back presses to the web app: the IME
- *    hides first, then the frontend's window.__paperlingBack() closes its
- *    topmost surface (menu, palette, settings, find bar, panels...) and reports
- *    `true`; only `false` (nothing left to close) finishes the activity.
+ *    the whole editor. Hide the IME first, then let window.__paperlingBack()
+ *    close the topmost surface or start a guarded exit. On the app page
+ *    only the one-use finishApp confirmation can finish the activity.
  *
  * 4. Launcher icon safe zone. `tauri icon` ships a foreground that fills the
- *    whole 108dp adaptive-icon canvas, so launcher masks (a ~72dp circle or
- *    squircle) clipped the logo's outer strokes. The patch routes the
- *    foreground through an inset drawable that scales it into the safe zone.
+ *    whole 108dp adaptive-icon canvas, so launcher masks can clip the logo's
+ *    outer strokes. The patch bakes padding
+ *    directly into the launcher bitmaps.
  *
- * 5. Backup/exclusion rules. The AI API key file and the notes folder are
- *    excluded from cloud and device-to-device backups (Android 12+
- *    dataExtractionRules, plus legacy fullBackupContent for 10–11): the key
- *    must never leave the app sandbox, and the notes are local-first by
- *    design.
+ * 5. Backup rules. Private notes, WebView data and credentials are excluded
+ *    from cloud backups. Device transfer can carry notes, never credentials
+ *    or the map of local provider URIs.
  *
  * The PaperlingAndroid JS bridge and every evaluateJavascript call are
  * origin-guarded to the app's tauri.localhost origin: Android's JS interface
@@ -50,7 +47,8 @@
  * Usage: node patch-android-open-with.mjs <gen/android>
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const MANIFEST_MARKER = "PAPERLING-OPEN-WITH";
@@ -87,6 +85,7 @@ import android.provider.OpenableColumns
 import android.view.View
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -103,7 +102,7 @@ const ACTIVITY_BODY = `\
     applySystemBarInsets()
     setupBackHandler()
     attachDocumentBridge()
-    handleOpenIntent(intent)
+    if (savedInstanceState == null) handleOpenIntent(intent)
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -132,15 +131,13 @@ const ACTIVITY_BODY = `\
     }
   }
 
-  // System back, app-style. The default (finish the activity) made back with
-  // Settings open close the whole editor. Order of precedence, matching how
-  // Android apps behave:
-  //   1. keyboard up  -> hide the IME (standard behaviour, never the app)
-  //   2. web app says it closed its topmost surface (__paperlingBack() === true)
-  //   3. otherwise the default: finish the activity (leave the app)
+  // ANDR-19. A delayed or missing WebView result cannot approve an exit.
+  // Back dismisses the IME first. The editor owns all app close decisions,
+  // including a clean exit through the one-use finishApp handshake.
   private fun setupBackHandler() {
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
+        if (isDestroyed || isFinishing) return
         val decor = window.decorView
         val insets = ViewCompat.getRootWindowInsets(decor)
         if (insets != null && insets.isVisible(WindowInsetsCompat.Type.ime())) {
@@ -148,22 +145,39 @@ const ACTIVITY_BODY = `\
           return
         }
         val web = findWebView(decor)
-        if (web == null) {
-          finish()
+        val url = web?.url
+        if (web == null || url.isNullOrBlank() || url == "about:blank") {
+          moveTaskToBack(false)
           return
         }
-        // A non-app page must never have app JS evaluated over it — and none
-        // of the app's surfaces exist there anyway — so back simply leaves.
+        // Leave a foreign page without evaluating any app code there.
         if (!isAppOrigin(web)) {
           finish()
           return
         }
-        web.evaluateJavascript(
-          "(function(){try{if(window.__paperlingBack&&window.__paperlingBack()===true){return '1'}}catch(e){}return '0'})()"
-        ) { result ->
-          if (result?.trim('"') != "1") {
-            finish()
+        // Check again inside the queued script in case navigation started.
+        // The first app page may still be waiting for its bridge reload.
+        val backScript = """
+          (function() {
+            try {
+              var origin = window.location.origin;
+              if (origin !== 'https://tauri.localhost' && origin !== 'http://tauri.localhost') return;
+              if (typeof window.__paperlingConfirmFinish === 'function') return;
+              // Let the UI dismiss sheets even if the file bridge detached.
+              // Only an unhandled press asks to background this task.
+              return typeof window.__paperlingBack !== 'function' || window.__paperlingBack(true) === false;
+            } catch (_) { return false; }
+          })()
+        """.trimIndent()
+        try {
+          web.evaluateJavascript(backScript) { background ->
+            if (background == "true" && isAppOrigin(web) && web === findWebView(window.decorView)) {
+              moveTaskToBack(false)
+            }
           }
+        } catch (_: RuntimeException) {
+          // A detached renderer never authorizes finishing the activity.
+          if (!isDestroyed && !isFinishing) moveTaskToBack(false)
         }
       }
     })
@@ -180,42 +194,73 @@ const ACTIVITY_BODY = `\
     return null
   }
 
-  // True when the given WebView is showing (or about to show) the app's own
-  // content. Tauri serves the app from the tauri.localhost origin; a blank
-  // page counts only while the app page is still committing into a fresh
-  // webview. Every bridge entry point and every evaluateJavascript runs
-  // behind this check: the Android JS interface and JS evaluation have no
-  // origin model of their own, so the guard lives here.
+  // Blank is useful only while attaching the interface. Never deliver data
+  // or run native requests for a page before the app origin has committed.
   private fun isAppOrigin(web: WebView?): Boolean {
-    if (web == null) return false
+    if (isDestroyed || isFinishing || web == null) return false
     val url = web.url ?: return false
-    if (url == "about:blank") return true
     val uri = Uri.parse(url)
-    return (uri.scheme == "https" || uri.scheme == "http") && uri.host == "tauri.localhost"
+    return (uri.scheme == "https" || uri.scheme == "http") && uri.host == "tauri.localhost" &&
+      uri.userInfo == null && uri.port == -1
   }
 
   // ==== Web <-> native bridge ====
   //
-  // One JavascriptInterface ("PaperlingAndroid") exposes two native actions to
-  // the web app: openDocument() (system SAF picker -> copied to app cache ->
-  // delivered via __paperlingOpenFile) and saveToDownloads(name, content)
-  // (MediaStore write to the user-visible Downloads folder, mirrored into the
-  // app cache so the app can reopen and autosave the note).
+  // One JavascriptInterface ("PaperlingAndroid") handles opening documents,
+  // saving copies to Downloads and synchronizing edits to provider files.
+  // Imported notes have private cache mirrors so Rust can read them.
   //
   // addJavascriptInterface only reaches pages that load AFTER the call, and
   // Tauri creates the webview (and starts loading) asynchronously well after
   // onCreate — so the attach retries until the webview exists and then reloads
-  // the still-initializing page once. That reload happens before first paint
-  // and is invisible; without it the interface never exists in the running
-  // page and the picker reports "not available".
+  // the still-initializing page once if the bridge isn't visible to it.
+  // Never reload a page which can already accept a handoff.
   private var documentBridgeAttached = false
   private var documentBridgeGaveUp = false
   private var documentBridgeReloaded = false
   private var documentBridgeRetries = 0
   private val requestOpenDocument = 4201
+  // Keep the live list scoped to this WebView's Activity. A new launch
+  // in a still-running process must not inherit last session's open tabs.
+  @Volatile private var openMirrors: Set<String> = emptySet()
+
+  // ANDR-08: all provider work, including slow cloud reads and re-imports,
+  // shares one bounded queue across Activity recreation. Never block the UI.
+  private companion object {
+    val uriMapLock = Any()
+    val documents = java.util.concurrent.ThreadPoolExecutor(
+      1, 1, 30L, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.ArrayBlockingQueue<Runnable>(8)
+    ).apply { allowCoreThreadTimeOut(true) }
+    const val maxImportBytes = 50L * 1024L * 1024L
+    const val writeWindowMs = 14_000L
+  }
+
+  // ANDR-15: provider exceptions can include a URI, account name, or
+  // private document path. Only codes created here cross into JavaScript.
+  private class DocumentFailure(val code: String, cause: Throwable? = null) : java.io.IOException(code, cause)
+
+  private fun bridgeError(error: Exception): String = when (error) {
+    is DocumentFailure -> error.code
+    is SecurityException -> "source-unavailable"
+    else -> "device-failed"
+  }
+
+  private fun enqueueDocument(
+    failure: (Exception) -> Unit,
+    task: () -> Unit
+  ) {
+    try {
+      documents.execute {
+        try { task() } catch (e: Exception) { runOnUiThread { failure(e) } }
+      }
+    } catch (e: java.util.concurrent.RejectedExecutionException) {
+      failure(IllegalStateException("Document queue is full. Try again in a moment."))
+    }
+  }
+
 
   private fun attachDocumentBridge() {
-    if (documentBridgeAttached || documentBridgeGaveUp) return
+    if (isDestroyed || isFinishing || documentBridgeAttached || documentBridgeGaveUp) return
     val web = findWebView(window.decorView)
     if (web == null) {
       documentBridgeRetries += 1
@@ -248,27 +293,96 @@ const ACTIVITY_BODY = `\
         runOnUiThread {
           if (isAppOrigin(findWebView(window.decorView))) {
             try { launchDocumentPicker() } catch (e: Exception) {
-              reportPickerError(e.message ?: "Could not open the system file picker")
+              reportPickerError(e)
             }
           }
         }
       }
 
       @android.webkit.JavascriptInterface
-      fun saveToDownloads(name: String, content: String, mime: String, requestId: String) {
+      fun canSaveToDownloads(): Boolean = android.os.Build.VERSION.SDK_INT >= 29
+
+      // ANDR-12: finish the Activity after a save/discard decision. An
+      // iframe also sees JavascriptInterface. Require the app's main page
+      // to acknowledge the exact pending request before closing anything.
+      @android.webkit.JavascriptInterface
+      fun finishApp(token: String) {
+        if (token.length != 32 || token.any { it !in "0123456789abcdef" }) return
+        runOnUiThread {
+          val web = findWebView(window.decorView) ?: return@runOnUiThread
+          if (!isAppOrigin(web)) return@runOnUiThread
+          val js = "(window.location.origin === 'https://tauri.localhost' || window.location.origin === 'http://tauri.localhost') && " +
+            "typeof window.__paperlingConfirmFinish === 'function' && " +
+            "window.__paperlingConfirmFinish(" + JSONObject.quote(token) + ") === true"
+          try {
+            web.evaluateJavascript(js) { result ->
+              if (result == "true" && isAppOrigin(web) && web === findWebView(window.decorView)) finish()
+            }
+          } catch (_: RuntimeException) {
+            // A failed dispatch leaves the token to expire and the app to recover.
+          }
+        }
+      }
+
+      // ANDR-11: these names are only compared with paths we already own.
+      // Never open a path or grant a permission based on this list.
+      @android.webkit.JavascriptInterface
+      fun updateOpenMirrors(paths: String) {
         runOnUiThread {
           if (isAppOrigin(findWebView(window.decorView))) {
-            // Validate on UI, write off UI, deliver the result back on UI.
-            Thread { performSaveToDownloads(name, content, mime, requestId) }.start()
+            val values = runCatching { org.json.JSONArray(paths) }.getOrNull() ?: return@runOnUiThread
+            val current = mutableSetOf<String>()
+            for (i in 0 until values.length()) current.add(values.optString(i))
+            openMirrors = current
           }
         }
       }
 
       @android.webkit.JavascriptInterface
-      fun syncToSource(cachePath: String, content: String, requestId: String) {
+      fun acknowledgeOpen(token: String, path: String) {
+        if (token.isBlank() && path.isBlank()) return
         runOnUiThread {
           if (isAppOrigin(findWebView(window.decorView))) {
-            Thread { performSyncToSource(cachePath, content.toByteArray(Charsets.UTF_8), requestId) }.start()
+            // Both marker publication and acknowledgement run on the
+            // same serial queue. A delayed ack never removes a new intent.
+            enqueueDocument({ /* boot fallback is still available */ }) {
+              val marker = File(cacheDir, "incoming.json")
+              if (marker.isFile) {
+                val pending = JSONObject(marker.readText())
+                // Older builds wrote only a path and name. A path match
+                // must never stand in for a newer delivery's token.
+                val matches = if (pending.isNull("token")) {
+                  token.isEmpty() && path.isNotBlank() && pending.optString("path") == path
+                } else {
+                  token.isNotBlank() && pending.optString("token") == token
+                }
+                if (matches) marker.delete()
+              }
+            }
+          }
+        }
+      }
+
+      @android.webkit.JavascriptInterface
+      fun saveToDownloads(name: String, content: String, mime: String, requestId: String, mirror: Boolean) {
+        val start = android.os.SystemClock.elapsedRealtime()
+        runOnUiThread {
+          if (isAppOrigin(findWebView(window.decorView))) {
+            enqueueDocument({ reportSaveFailure(requestId, it) }) {
+              performSaveToDownloads(name, content, mime, requestId, start, mirror)
+            }
+          }
+        }
+      }
+
+      @android.webkit.JavascriptInterface
+      fun syncToSource(cachePath: String, content: String, requestId: String, expected: String) {
+        val start = android.os.SystemClock.elapsedRealtime()
+        runOnUiThread {
+          if (isAppOrigin(findWebView(window.decorView))) {
+            enqueueDocument({ reportSyncFailure(requestId, it) }) {
+              performSyncToSource(cachePath, content.toByteArray(Charsets.UTF_8), requestId, expected, start)
+            }
           }
         }
       }
@@ -276,10 +390,14 @@ const ACTIVITY_BODY = `\
       // ENC-05: a document that isn't plain UTF-8 keeps its encoding and line
       // endings; the bytes come ready-made, as base64.
       @android.webkit.JavascriptInterface
-      fun syncBytesToSource(cachePath: String, base64: String, requestId: String) {
+      fun syncBytesToSource(cachePath: String, base64: String, requestId: String, expected: String) {
+        val start = android.os.SystemClock.elapsedRealtime()
         runOnUiThread {
           if (isAppOrigin(findWebView(window.decorView))) {
-            Thread { performSyncToSource(cachePath, android.util.Base64.decode(base64, android.util.Base64.DEFAULT), requestId) }.start()
+            enqueueDocument({ reportSyncFailure(requestId, it) }) {
+              val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+              performSyncToSource(cachePath, bytes, requestId, expected, start)
+            }
           }
         }
       }
@@ -289,37 +407,51 @@ const ACTIVITY_BODY = `\
     val url = web.url
     if (!documentBridgeReloaded && url != null && url != "about:blank") {
       documentBridgeReloaded = true
-      web.evaluateJavascript("location.reload()", null)
+      web.evaluateJavascript("if(!window.PaperlingAndroid)location.reload()", null)
     }
   }
 
-  // True when the page is loaded far enough for evaluateJavascript to reach
-  // the app's window (the __paperlingOpenFile stub is inline in <head>, so any
-  // committed page has it).
-  private fun pageReady(): Boolean {
-    val web = findWebView(window.decorView) ?: return false
-    val url = web.url ?: return false
-    if (url == "about:blank") return false
-    return web.progress >= 100
+  // ANDR-14: progress can still read 100 on the page about to reload.
+  // Keep messages in arrival order on the UI thread. Verify the bridge
+  // and inline handlers in the very same JS evaluation as each delivery.
+  // A missing callback result during navigation isn't an acknowledgement.
+  private val pendingDeliveries = java.util.ArrayDeque<Pair<Long, String>>()
+
+  private fun queueDelivery(js: String) {
+    val idle = pendingDeliveries.isEmpty()
+    pendingDeliveries.addLast(android.os.SystemClock.elapsedRealtime() to js)
+    if (idle) deliverNext()
   }
 
-  // Deliver an opened file to the web app over the JS bridge, waiting (up to
-  // ~60s) for the bridge attach/reload and the first page load to settle. The
-  // incoming.json marker written by handleOpenIntent stays as the boot-time
-  // fallback; the app dedupes the two deliveries by tab path.
-  private fun deliverToWebview(path: String, name: String, attempt: Int = 0) {
-    if (attempt > 200) return
-    val attached = documentBridgeAttached || documentBridgeGaveUp
-    if (!attached || !pageReady()) {
-      android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
-        { deliverToWebview(path, name, attempt + 1) },
-        300,
-      )
-      return
+  private fun deliverNext() {
+    if (isDestroyed || isFinishing) return
+    // Same 60-second window as the original retries. The latest import
+    // also survives in incoming.json until the editor acknowledges it.
+    val now = android.os.SystemClock.elapsedRealtime()
+    while (pendingDeliveries.isNotEmpty() && now - pendingDeliveries.first().first > 60_000L) {
+      pendingDeliveries.removeFirst()
     }
-    val js = "window.__paperlingOpenFile && window.__paperlingOpenFile(" +
-      JSONObject.quote(path) + ", " + JSONObject.quote(name) + ")"
-    webviewEval(js)
+    val next = pendingDeliveries.peekFirst() ?: return
+    fun retry() {
+      android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ deliverNext() }, 300)
+    }
+    val web = findWebView(window.decorView)
+    if (!documentBridgeAttached || web == null || !isAppOrigin(web)) return retry()
+    val ready = "if(!window.PaperlingAndroid || typeof window.__paperlingOpenFile !== 'function' || !Array.isArray(window.__paperlingPendingErrors))return false;"
+    web.evaluateJavascript("(function(){" + ready + next.second + ";return true;})()") { result ->
+      if (result == "true") {
+        pendingDeliveries.removeFirst()
+        deliverNext()
+      } else {
+        retry()
+      }
+    }
+  }
+
+  private fun deliverToWebview(path: String, name: String, token: String) {
+    if (isDestroyed || isFinishing) return
+    queueDelivery("window.__paperlingOpenFile(" +
+      JSONObject.quote(path) + ", " + JSONObject.quote(name) + ", " + JSONObject.quote(token) + ")")
   }
 
   private fun launchDocumentPicker() {
@@ -338,9 +470,10 @@ const ACTIVITY_BODY = `\
     startActivityForResult(intent, requestOpenDocument)
   }
 
-  private fun reportPickerError(message: String) {
-    webviewEval("window.dispatchEvent(new CustomEvent('paperling:device-file-error', {detail: {message: " +
-      JSONObject.quote(message) + "}}))")
+  private fun reportPickerError(error: Exception) {
+    if (isDestroyed || isFinishing) return
+    queueDelivery("window.dispatchEvent(new CustomEvent('paperling:device-file-error', {detail: {message: " +
+      JSONObject.quote(bridgeError(error)) + "}}))")
   }
 
   // "Save to Downloads": write into the shared Downloads collection via
@@ -349,10 +482,76 @@ const ACTIVITY_BODY = `\
   // path the Rust file commands can read (reopen, recents, autosave).
   // mime carries the file's type so exported HTML (unlike notes) opens in a
   // browser; anything blank or odd falls back to text/markdown.
-  private fun performSaveToDownloads(rawName: String, content: String, rawMime: String, requestId: String) {
+  private fun reportSaveFailure(requestId: String, error: Exception) {
+    webviewEval("window.__paperlingOnSaveResult && window.__paperlingOnSaveResult(false, " +
+      JSONObject.quote(bridgeError(error)) + ", null, " + JSONObject.quote(requestId) + ")")
+  }
+
+  private fun safeLeaf(value: String): String {
+    val name = value.replace(Regex("[/\\\\\\\\:*?\\"<>|]"), "_").map { if (it.isISOControl()) '_' else it }.joinToString("").trim()
+    if (name.isBlank() || name == "." || name == "..") throw IllegalArgumentException("Invalid document name")
+    return name
+  }
+
+  private fun requireCurrent(start: Long) {
+    if (android.os.SystemClock.elapsedRealtime() - start > writeWindowMs) throw DocumentFailure("write-timeout")
+  }
+
+  // ANDR-24. Android forbids app hard links, even inside private storage.
+  // Open the destination once, exclusively, without following a stale path.
+  // Keep the new file's identity for cleanup, never that of the input.
+  private fun writeExclusive(destination: File, input: java.io.InputStream): Long = input.use { source ->
+    val flags = android.system.OsConstants.O_WRONLY or android.system.OsConstants.O_CREAT or
+      android.system.OsConstants.O_EXCL
+    val fd = android.system.Os.open(destination.absolutePath, flags, 0x180) // 0600
     try {
+      val inode = android.system.Os.fstat(fd).st_ino
+      val buffer = ByteArray(64 * 1024)
+      while (true) {
+        val count = source.read(buffer)
+        if (count < 0) break
+        var offset = 0
+        while (offset < count) {
+          val n = android.system.Os.write(fd, buffer, offset, count - offset)
+          if (n <= 0) throw java.io.IOException("Incomplete private copy")
+          offset += n
+        }
+      }
+      android.system.Os.fsync(fd)
+      inode
+    } finally {
+      android.system.Os.close(fd)
+    }
+  }
+
+  // ANDR-23. Conflict copies and HTML exports both skip the cache. Check
+  // the pending Downloads entry against the bytes we just wrote, even for
+  // standalone files larger than the import limit enforced by digestOf.
+  private fun verifyDownload(uri: Uri, expected: ByteArray) {
+    val input = contentResolver.openInputStream(uri) ?: throw DocumentFailure("source-unverified")
+    input.use { stream ->
+      val buffer = ByteArray(64 * 1024)
+      var offset = 0
+      while (offset < expected.size) {
+        val count = stream.read(buffer, 0, minOf(buffer.size, expected.size - offset))
+        if (count <= 0) throw DocumentFailure("source-unverified")
+        for (i in 0 until count) {
+          if (buffer[i] != expected[offset + i]) throw DocumentFailure("source-unverified")
+        }
+        offset += count
+      }
+      if (stream.read() != -1) throw DocumentFailure("source-unverified")
+    }
+  }
+
+  private fun performSaveToDownloads(
+    rawName: String, content: String, rawMime: String, requestId: String, start: Long, mirror: Boolean
+  ) {
       if (android.os.Build.VERSION.SDK_INT < 29) throw IllegalStateException("Needs Android 10+")
-      val safe = rawName.replace(Regex("[/\\\\\\\\:*?\\"<>|]"), "_")
+      val safe = safeLeaf(rawName)
+      val bytes = content.toByteArray(Charsets.UTF_8)
+      if (mirror && bytes.size > maxImportBytes) throw DocumentFailure("file-too-large")
+      requireCurrent(start)
       val mime = rawMime.trim().replace(Regex("[^A-Za-z0-9+./-]"), "").ifBlank { "text/markdown" }
       val values = android.content.ContentValues().apply {
         put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, safe)
@@ -362,41 +561,45 @@ const ACTIVITY_BODY = `\
       }
       val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
         ?: throw IllegalStateException("Could not create the Downloads entry")
-      val cache: File
+      var cache: Pair<File, Long>? = null
+      var publicationStarted = false
       val actualName: String
       try {
         contentResolver.openOutputStream(uri)?.use { out ->
-          out.write(content.toByteArray(Charsets.UTF_8))
+          out.write(bytes)
           out.flush()
         } ?: throw IllegalStateException("Could not open the Downloads entry for writing")
+        verifyDownload(uri, bytes)
+        actualName = safeLeaf(queryDisplayName(uri) ?: safe)
+        // Exports are standalone. Don't retain a second copy and a write
+        // grant for every exported HTML file or evict live note mappings.
+        if (mirror) {
+          val dir = workingDirFor(uri)
+          val destination = File(dir, actualName)
+          val inode = writeExclusive(destination, bytes.inputStream())
+          cache = destination to inode
+        }
         val done = android.content.ContentValues().apply {
           put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
         }
-        contentResolver.update(uri, done, null, null)
-        actualName = queryDisplayName(uri) ?: safe
-        val dir = workingDirFor(uri)
-        cache = File(dir, actualName)
-        val tmpCache = File.createTempFile("cache", ".part", dir)
-        try {
-          tmpCache.writeText(content, Charsets.UTF_8)
-          if (!tmpCache.renameTo(cache)) throw java.io.IOException("Could not write Downloads mirror")
-        } finally {
-          tmpCache.delete()
-        }
+        requireCurrent(start)
+        publicationStarted = true
+        if (contentResolver.update(uri, done, null, null) != 1) throw java.io.IOException("Could not publish download")
+        // Publishing can fail or time out. Never evict an older grant
+        // until this Downloads entry has actually become available.
+        cache?.let { rememberSourceUri(it.first, uri, true) }
       } catch (t: Throwable) {
+        cache?.let { (file, inode) -> discardVerifiedRecovery(file, digestOf(bytes.inputStream()), inode) }
+        // A provider may publish before its reply fails. Once publication
+        // starts the file can belong to a user or another editor.
+        if (publicationStarted) throw DocumentFailure("source-unverified", t)
         try { contentResolver.delete(uri, null, null) } catch (_: Exception) {}
         throw t
       }
-      rememberSourceUri(cache, uri, true)
       val js = "window.__paperlingOnSaveResult && window.__paperlingOnSaveResult(true, " +
-        JSONObject.quote(cache.absolutePath) + ", " + JSONObject.quote(actualName) + ", " + JSONObject.quote(requestId) + ")"
+        (cache?.first?.absolutePath?.let { JSONObject.quote(it) } ?: "null") + ", " +
+        JSONObject.quote(actualName) + ", " + JSONObject.quote(requestId) + ")"
       runOnUiThread { webviewEval(js) }
-    } catch (e: Exception) {
-      android.util.Log.e("Paperling", "Save to Downloads failed", e)
-      val js = "window.__paperlingOnSaveResult && window.__paperlingOnSaveResult(false, " +
-        JSONObject.quote(e.message ?: "Save failed") + ", null, " + JSONObject.quote(requestId) + ")"
-      runOnUiThread { webviewEval(js) }
-    }
   }
 
   override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -404,34 +607,26 @@ const ACTIVITY_BODY = `\
     if (requestCode != requestOpenDocument) return
     val uri = if (resultCode == RESULT_OK) data?.data else null
     if (uri == null) {
-      webviewEval("window.__paperlingPickDone && window.__paperlingPickDone(false)")
+      // Cancelled. The JS open action has no pending promise to resolve.
       return
     }
-    try {
+    enqueueDocument(::reportPickerError) {
       val grantFlags = (data?.flags ?: 0) and
         (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
       takePersistableGrant(uri, grantFlags)
       val writable = isDocumentWritable(uri, (grantFlags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0)
       val name = resolveImportedName(uri, data?.type, "picked.md", "picked.html")
-      val safe = name.replace(Regex("[/\\\\\\\\:*?\\"<>|]"), "_")
-      val outFile = importToCache(uri, safe) ?: run {
-        webviewEval("window.__paperlingPickDone && window.__paperlingPickDone(false)")
-        return
-      }
+      val safe = safeLeaf(name)
+      val outFile = importToCache(uri, safe)
       rememberSourceUri(outFile, uri, writable)
-      val js = "window.__paperlingOpenFile && window.__paperlingOpenFile(" +
-        JSONObject.quote(outFile.absolutePath) + ", " + JSONObject.quote(safe) + ")"
-      webviewEval(js)
-    } catch (e: Exception) {
-      android.util.Log.e("Paperling", "Failed to import the picked file", e)
-      reportPickerError(e.message ?: "Could not read the selected file")
-      webviewEval("window.__paperlingPickDone && window.__paperlingPickDone(false)")
+      handoffImported(outFile)
     }
   }
 
-  // The single JS-injection point for picker/save callbacks. Foreign pages
+  // The JS-injection point for save and sync callbacks. Foreign pages
   // get nothing evaluated over them (see isAppOrigin).
   private fun webviewEval(js: String) {
+    if (isDestroyed || isFinishing) return
     val web = findWebView(window.decorView) ?: return
     if (!isAppOrigin(web)) return
     web.evaluateJavascript(js, null)
@@ -440,7 +635,7 @@ const ACTIVITY_BODY = `\
   // A file manager "Open with Paperling" hands us a content:// URI the Rust
   // file commands cannot read. Copy it into the app-private cache, then
   // deliver it to the web app twice over, on purpose:
-  //   - incoming.json as the boot-time fallback (get_incoming_file, take-once)
+  //   - incoming.json as the boot-time fallback until the editor acknowledges it
   //   - the JS bridge (__paperlingOpenFile) as the live path, which also
   //     covers warm starts where the boot pull already ran.
   // The app dedupes the two deliveries by tab path.
@@ -450,7 +645,13 @@ const ACTIVITY_BODY = `\
     // ANDR-05 (#319): defense-in-depth scheme guard alongside the manifest's
     // content/file intent-filter so web links can never enter the import path.
     if (uri.scheme != "content" && uri.scheme != "file") return
-    try {
+    enqueueDocument(::reportPickerError) {
+      if (uri.scheme == "file") {
+        val path = File(uri.path ?: throw java.io.IOException("Missing path")).canonicalFile
+        if (!path.isFile || path.path.startsWith(File(applicationInfo.dataDir).canonicalPath + File.separator)) {
+          throw SecurityException("Cannot import this file")
+        }
+      }
       val grantFlags = intent.flags and
         (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
       if ((intent.flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) {
@@ -458,25 +659,38 @@ const ACTIVITY_BODY = `\
       }
       val writable = isDocumentWritable(uri, (grantFlags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0)
       val name = resolveImportedName(uri, intent.type, "opened.md", "opened.html")
-      val safe = name.replace(Regex("[/\\\\\\\\:*?\\"<>|]"), "_")
-      val outFile = importToCache(uri, safe) ?: return
+      val safe = safeLeaf(name)
+      val outFile = importToCache(uri, safe)
       rememberSourceUri(outFile, uri, writable)
-      val payload = JSONObject()
-      payload.put("path", outFile.absolutePath)
-      payload.put("name", safe)
-      File(cacheDir, "incoming.json").writeText(payload.toString())
-      deliverToWebview(outFile.absolutePath, safe)
-    } catch (e: Exception) {
-      android.util.Log.e("Paperling", "Failed to import the opened file", e)
+      handoffImported(outFile)
     }
+  }
+
+  // Both the picker and Open With can finish after an Activity is gone.
+  // Preserve the latest import for boot. If marker storage is unavailable
+  // still deliver the live handoff without acknowledging any older marker.
+  private fun handoffImported(outFile: File) {
+    val token = try {
+      val id = java.util.UUID.randomUUID().toString()
+      val payload = JSONObject()
+        .put("path", outFile.absolutePath)
+        .put("name", outFile.name)
+        .put("token", id)
+      val temporary = File.createTempFile("incoming", ".part", cacheDir)
+      try {
+        writeSyncedJson(temporary, payload)
+        if (temporary.renameTo(File(cacheDir, "incoming.json"))) id else ""
+      } finally {
+        temporary.delete()
+      }
+    } catch (_: Exception) { "" }
+    runOnUiThread { deliverToWebview(outFile.absolutePath, outFile.name, token) }
   }
 
   // ANDR-02 (#305): imported SAF / Open-With / Downloads notes edit a working
   // copy in cache/open/<hash>/<name>. Keep each cache path paired with its
   // source content:// URI so Save and Autosave write back to the real device
   // file instead of only updating the disposable cache mirror.
-  private val uriMapLock = Any()
-  private val uriWriteLock = Any()
   private val maxTrackedUris = 200
 
   private fun canonicalPathOf(file: File): String {
@@ -485,53 +699,135 @@ const ACTIVITY_BODY = `\
 
   private fun externalUrisFile(): File = File(filesDir, "external-uris.json")
 
+  // ANDR-10: process death can leave temp files behind. Keep URI grants,
+  // recovery staging and the Rust key writer's temp files in one directory
+  // excluded from both cloud backup and device transfer.
+  private fun privateStaging(): File {
+    val dir = File(applicationInfo.dataDir, "paperling-private-tmp")
+    if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) throw DocumentFailure("source-unavailable")
+    return dir
+  }
+
   private fun readExternalUriMap(): JSONObject {
     val file = externalUrisFile()
     if (!file.exists()) return JSONObject()
-    return try {
-      JSONObject(file.readText(Charsets.UTF_8))
-    } catch (_: Exception) {
-      JSONObject()
+    // ANDR-13: a provider link can be the only way back to a document.
+    // Never replace an unreadable file with an empty map. Preserve invalid
+    // JSON in the backup-excluded directory and report this operation as
+    // failed, without exposing the contents of a parser exception.
+    val text = file.readText(Charsets.UTF_8)
+    val map = try {
+      val parser = org.json.JSONTokener(text)
+      val parsed = parser.nextValue() as? JSONObject ?: throw org.json.JSONException("Invalid map")
+      if (parser.nextClean().code != 0) throw org.json.JSONException("Trailing data")
+      parsed
+    } catch (_: org.json.JSONException) {
+      val preserved = File(privateStaging(), "external-uris-damaged-" + java.util.UUID.randomUUID() + ".json")
+      if (!file.renameTo(preserved)) throw java.io.IOException("Could not read saved file locations. Use Save As to keep edits.")
+      throw java.io.IOException("Saved file locations were damaged. Use Save As to keep edits and reopen originals from the device.")
     }
+    // ANDR-16: a single bad entry must not revoke the other documents'
+    // grants. Don't remove keys through a live JSONObject iterator.
+    val damaged = mutableListOf<String>()
+    val keys = map.keys()
+    while (keys.hasNext()) {
+      val key = keys.next()
+      val entry = map.optJSONObject(key)
+      val raw = entry?.opt("uri") as? String
+      val uri = if (raw.isNullOrBlank()) null else Uri.parse(raw)
+      val valid = uri != null && when (uri.scheme) {
+        "content" -> !uri.authority.isNullOrBlank()
+        "file" -> uri.path?.startsWith("/") == true
+        else -> false
+      }
+      if (key.isBlank() || !valid || entry?.opt("writable") !is Boolean) damaged.add(key)
+    }
+    if (damaged.isNotEmpty()) {
+      // Keep the exact original in the backup-excluded directory before
+      // publishing a replacement. A failed copy leaves the active map intact.
+      val staging = privateStaging()
+      val preserved = File(staging, "external-uris-damaged-" + java.util.UUID.randomUUID() + ".json")
+      writeExclusive(preserved, file.inputStream())
+      syncDirectory(staging)
+      for (key in damaged) map.remove(key)
+      // An empty repaired map is valid for a new import or Downloads
+      // save. lookupSourceUri still rejects every missing old link.
+      writeExternalUriMap(map)
+    }
+    return map
+  }
+
+  private fun syncDirectory(directory: File) {
+    val dir = android.system.Os.open(directory.absolutePath, android.system.OsConstants.O_RDONLY, 0)
+    try { android.system.Os.fsync(dir) } finally { android.system.Os.close(dir) }
+  }
+
+  private fun writeSyncedJson(file: File, data: JSONObject) {
+    file.outputStream().use { out ->
+      out.write(data.toString().toByteArray(Charsets.UTF_8))
+      out.fd.sync()
+    }
+  }
+
+  // Android may use two different names for the app data root. The
+  // frontend knows the raw paths and the grant map uses canonical ones.
+  // Resolve only our own cache root, off the UI thread. Never resolve a
+  // caller-supplied path or open a file based on this list.
+  private fun protectedMirrors(): Set<String> {
+    val live = openMirrors
+    val paths = live.toMutableSet()
+    val root = File(cacheDir, "open")
+    val canonical = root.canonicalPath
+    for (path in live) {
+      val file = File(path)
+      val dir = file.parentFile ?: continue
+      if (dir.parentFile?.name != "open" || dir.parentFile?.parentFile?.name != "cache") continue
+      val suffix = File.separator + dir.name + File.separator + file.name
+      paths.add(root.absolutePath + suffix)
+      paths.add(canonical + suffix)
+    }
+    return paths
   }
 
   private fun rememberSourceUri(cacheFile: File, uri: Uri, writable: Boolean) {
     synchronized(uriMapLock) {
-      try {
         val map = readExternalUriMap()
         val entry = JSONObject()
         entry.put("uri", uri.toString())
         entry.put("writable", writable)
         entry.put("at", System.currentTimeMillis())
-        map.put(canonicalPathOf(cacheFile), entry)
+        val newKey = canonicalPathOf(cacheFile)
+        map.put(newKey, entry)
         if (map.length() > maxTrackedUris) {
+          val live = protectedMirrors()
           val entries = mutableListOf<Pair<String, Long>>()
           val keys = map.keys()
           while (keys.hasNext()) {
             val k = keys.next()
+            if (k == newKey || k in live) continue
             val at = map.optJSONObject(k)?.optLong("at", 0L) ?: 0L
             entries.add(k to at)
           }
           entries.sortBy { it.second }
-          val excess = entries.size - maxTrackedUris
+          val excess = map.length() - maxTrackedUris
+          if (entries.size < excess) throw java.io.IOException("Too many open documents")
           for (i in 0 until excess) {
             map.remove(entries[i].first)
           }
         }
-        filesDir.mkdirs()
-        val dest = externalUrisFile()
-        val tmp = File.createTempFile("external-uris", ".tmp", filesDir)
-        try {
-          tmp.writeText(map.toString(), Charsets.UTF_8)
-          if (!tmp.renameTo(dest)) {
-            dest.writeText(map.toString(), Charsets.UTF_8)
-          }
-        } finally {
-          tmp.delete()
-        }
-      } catch (e: Exception) {
-        android.util.Log.e("Paperling", "Failed to remember source URI", e)
-      }
+        writeExternalUriMap(map)
+    }
+  }
+
+  private fun writeExternalUriMap(map: JSONObject) {
+    filesDir.mkdirs()
+    val dest = externalUrisFile()
+    val tmp = File.createTempFile("external-uris", ".tmp", privateStaging())
+    try {
+      writeSyncedJson(tmp, map)
+      if (!tmp.renameTo(dest)) throw java.io.IOException("Could not remember the original file")
+    } finally {
+      tmp.delete()
     }
   }
 
@@ -560,6 +856,9 @@ const ACTIVITY_BODY = `\
   }
 
   private fun isDocumentWritable(uri: Uri, fallback: Boolean): Boolean {
+    val granted = fallback || checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
+      Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    if (!granted) return false
     if (DocumentsContract.isDocumentUri(this, uri)) {
       try {
         contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null)?.use { cursor ->
@@ -574,7 +873,7 @@ const ACTIVITY_BODY = `\
         // Fall through to intent-grant fallback.
       }
     }
-    return fallback
+    return true
   }
 
   private fun openTruncatedOutputStream(uri: Uri): java.io.OutputStream? {
@@ -587,37 +886,166 @@ const ACTIVITY_BODY = `\
     }
   }
 
-  private fun performSyncToSource(cachePath: String, content: ByteArray, requestId: String) {
-    try {
-      val openRoot = File(cacheDir, "open").canonicalFile
-      val target = File(cachePath).canonicalFile
-      val rootPrefix = openRoot.path + File.separator
-      if (!target.path.startsWith(rootPrefix)) {
-        throw IllegalStateException("Invalid external working copy path")
+  private fun reportSyncFailure(requestId: String, error: Exception) {
+    webviewEval("(function(error,id){" +
+      "if(window.__paperlingOnSyncResult && window.__paperlingOnSyncResult(false,error,id))return;" +
+      "if(window.__paperlingOnLateSyncFailure)window.__paperlingOnLateSyncFailure(error)" +
+      "})(" +
+      JSONObject.quote(bridgeError(error)) + ", " +
+      JSONObject.quote(requestId) + ")")
+  }
+
+  // Always hash the raw provider bytes. The cache mtime tells us nothing about
+  // edits made through another app or another device. Compare with the exact
+  // revision the tab opened, including any original BOM and line endings.
+  private fun digestOf(input: java.io.InputStream, copy: java.io.OutputStream? = null): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    input.use {
+      while (true) {
+        val count = it.read(buffer)
+        if (count < 0) break
+        total += count
+        if (total > maxImportBytes) throw DocumentFailure("file-too-large")
+        copy?.write(buffer, 0, count)
+        digest.update(buffer, 0, count)
       }
-      val (sourceUri, writable) = lookupSourceUri(target)
-        ?: throw IllegalStateException("Could not find the original file on this device. Use Save As to save your changes.")
-      if (!writable) {
-        throw IllegalStateException("This file was opened read-only and cannot be saved in place. Use Save As to save a copy.")
-      }
-      synchronized(uriWriteLock) {
-        val stream = openTruncatedOutputStream(sourceUri)
-          ?: throw IllegalStateException("Could not open the original file for writing")
-        stream.use { out ->
-          out.write(content)
-          out.flush()
-        }
-      }
-      val js = "window.__paperlingOnSyncResult && window.__paperlingOnSyncResult(true, null, " +
-        JSONObject.quote(requestId) + ")"
-      runOnUiThread { webviewEval(js) }
-    } catch (e: Exception) {
-      android.util.Log.e("Paperling", "Write-back to source URI failed", e)
-      val js = "window.__paperlingOnSyncResult && window.__paperlingOnSyncResult(false, " +
-        JSONObject.quote(e.message ?: "Could not save back to the original file") + ", " +
-        JSONObject.quote(requestId) + ")"
-      runOnUiThread { webviewEval(js) }
     }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+  }
+
+  private fun sourceRevision(uri: Uri): String = digestOf(
+    contentResolver.openInputStream(uri) ?: throw DocumentFailure("source-unavailable")
+  )
+
+  // ANDR-09: never open a truncating provider stream until verified,
+  // durable bytes exist outside the evictable cache.
+  private fun stageOriginal(target: File, expected: String, provider: Uri? = null): File {
+    val staged = File.createTempFile("original-", ".part", privateStaging())
+    try {
+      staged.outputStream().use { out ->
+        val original = if (provider == null) target.inputStream() else
+          contentResolver.openInputStream(provider) ?: throw DocumentFailure("source-unavailable")
+        if (digestOf(original, out) != expected) throw DocumentFailure("source-changed")
+        out.fd.sync()
+      }
+      if (digestOf(staged.inputStream()) != expected) throw DocumentFailure("source-unavailable")
+      return staged
+    } catch (error: Exception) {
+      staged.delete()
+      throw error
+    }
+  }
+
+  private fun publishRecovery(staged: File, target: File, expected: String): Pair<File, Long> {
+    val notes = File(applicationInfo.dataDir, "notes")
+    notes.mkdirs()
+    val ext = target.extension.lowercase().takeIf {
+      it in setOf("md", "markdown", "mdown", "mdx", "mkd", "txt", "text", "html", "htm")
+    } ?: "md"
+    val copy = File(notes, "Recovered-" + java.util.UUID.randomUUID() + "." + ext)
+    val inode = writeExclusive(copy, staged.inputStream())
+    // Flush the directory entry as well as the file, so a crash after the
+    // provider truncates still leaves an ordinary, visible note.
+    try {
+      if (digestOf(copy.inputStream()) != expected || android.system.Os.lstat(copy.absolutePath).st_ino != inode) {
+        throw DocumentFailure("source-unverified")
+      }
+      syncDirectory(notes)
+      return copy to inode
+    } catch (error: Exception) {
+      // Only after an exclusive create, and only if still our exact file.
+      // The provider has not been opened for writing yet.
+      discardVerifiedRecovery(copy, expected, inode)
+      throw error
+    }
+  }
+
+  private fun discardVerifiedRecovery(copy: File, expected: String, inode: Long) {
+    // A user may have edited, moved or deleted this note during a cloud
+    // write. If it changed or cannot be checked, leave it alone.
+    try {
+      if (digestOf(copy.inputStream()) == expected && android.system.Os.lstat(copy.absolutePath).st_ino == inode) {
+        copy.delete()
+      }
+    } catch (_: Exception) {}
+  }
+
+  private fun performSyncToSource(
+    cachePath: String, content: ByteArray, requestId: String, revisions: String, start: Long
+  ) {
+    // ANDR-18: ordinarily the cache and provider revisions agree. If the
+    // provider acknowledged a previous write but our mirror failed, a
+    // manual retry must check both and preserve the *provider* bytes.
+    val cacheRevision = revisions.substringBefore(':')
+    val expected = revisions.substringAfter(':')
+    val rootPrefix = File(cacheDir, "open").canonicalPath + File.separator
+    val target = File(cachePath).canonicalFile
+    if (!target.path.startsWith(rootPrefix) || !target.isFile || expected.isEmpty()) {
+      throw DocumentFailure("source-unavailable")
+    }
+    val (sourceUri, writable) = lookupSourceUri(target) ?: throw DocumentFailure("source-unavailable")
+    if (!writable) throw DocumentFailure("source-read-only")
+    requireCurrent(start)
+    val next = digestOf(content.inputStream())
+    val staged = if (expected == cacheRevision) {
+      stageOriginal(target, expected)
+    } else {
+      if (digestOf(target.inputStream()) != cacheRevision) throw DocumentFailure("source-changed")
+      // A timed-out write may have completed after JS stopped waiting.
+      // Repair the mirror without opening the provider for writing again.
+      if (sourceRevision(sourceUri) == next) {
+        reportVerifiedSync(requestId, next)
+        return
+      }
+      stageOriginal(target, expected, sourceUri)
+    }
+    try {
+      // Check the provider after staging, immediately before the write.
+      // A previous reply may have timed out after a successful write.
+      val actual = sourceRevision(sourceUri)
+      if (actual != next) {
+        if (actual != expected) throw DocumentFailure("source-changed")
+        requireCurrent(start)
+        val (copy, inode) = publishRecovery(staged, target, expected)
+        try {
+          // Publishing recovery may stall. Check the provider again at
+          // the last practical moment before requesting a truncating open.
+          staged.delete()
+          if (sourceRevision(sourceUri) != expected) throw DocumentFailure("source-changed")
+          requireCurrent(start)
+        } catch (error: Exception) {
+          discardVerifiedRecovery(copy, expected, inode)
+          throw error
+        }
+        try {
+          val stream = openTruncatedOutputStream(sourceUri)
+            ?: throw DocumentFailure("source-unavailable")
+          stream.use { out ->
+            out.write(content)
+            out.flush()
+          }
+          if (sourceRevision(sourceUri) != next) throw DocumentFailure("source-unverified")
+        } catch (error: Exception) {
+          // ANDR-17: even the exact OLD bytes may only be a stale read
+          // while a remote truncation or delayed write is still pending.
+          // Keep the recovery unless the requested NEW bytes are verified.
+          val after = try { sourceRevision(sourceUri) } catch (_: Exception) { null }
+          if (after != next) throw DocumentFailure("source-recovered:" + copy.name, error)
+        }
+        discardVerifiedRecovery(copy, expected, inode)
+      }
+    } finally {
+      staged.delete()
+    }
+    reportVerifiedSync(requestId, next)
+  }
+
+  private fun reportVerifiedSync(requestId: String, next: String) {
+    val js = "window.__paperlingOnSyncResult && window.__paperlingOnSyncResult(true, null, " +
+      JSONObject.quote(requestId) + ", " + JSONObject.quote(next) + ")"
+    runOnUiThread { webviewEval(js) }
   }
 
   // ANDR-01: every source document gets its own working directory,
@@ -635,33 +1063,56 @@ const ACTIVITY_BODY = `\
     return dir
   }
 
-  // Copies through a sibling temp file and renames it into place, so a read
-  // that fails halfway can never truncate a working copy a tab already uses.
-  // Returns null when the provider gives no stream. Caps imports at 50 MB to
-  // match the Rust read_file limit. ANDR-04.
-  private fun importToCache(uri: Uri, safe: String): File? {
-    val maxImportBytes = 50L * 1024L * 1024L
+  private fun isOpenMirror(file: File): Boolean {
+    // Use the same cache-root aliases as eviction, including on the
+    // second check after a provider read.
+    val live = protectedMirrors()
+    return file.absolutePath in live || canonicalPathOf(file) in live
+  }
+
+  // ANDR-11: a provider can rename a document without changing its URI.
+  // Preserve the live path (or the most recent compatible mirror) instead
+  // of opening two independent buffers for the same provider document.
+  private fun priorMirror(uri: Uri, dir: File, safe: String): File? {
+    val map = readExternalUriMap()
+    val keys = map.keys()
+    val parent = canonicalPathOf(dir)
+    val html = setOf("html", "htm")
+    val wantHtml = File(safe).extension.lowercase() in html
+    var best: File? = null
+    var latest = Long.MIN_VALUE
+    while (keys.hasNext()) {
+      val key = keys.next()
+      val entry = map.optJSONObject(key) ?: continue
+      if (entry.optString("uri") != uri.toString() || File(key).parent != parent) continue
+      val file = File(dir, File(key).name)
+      if (isOpenMirror(file)) return file
+      // A closed mirror must still route to the right renderer.
+      val at = entry.optLong("at", 0L)
+      if (at > latest && (file.extension.lowercase() in html) == wantHtml && file.isFile) {
+        best = file
+        latest = at
+      }
+    }
+    return best
+  }
+
+  // Copy through a sibling temp file, bounded by the Rust read_file limit.
+  // Re-check after a slow provider read in case the tab opened meanwhile.
+  private fun importToCache(uri: Uri, safe: String): File {
     val dir = workingDirFor(uri)
-    val outFile = File(dir, safe)
+    val outFile = priorMirror(uri, dir, safe) ?: File(dir, safe)
+    if (outFile.isFile && isOpenMirror(outFile)) return outFile
     val tmp = File.createTempFile("import", ".part", dir)
     try {
-      val input = contentResolver.openInputStream(uri) ?: return null
-      input.use { src ->
-        tmp.outputStream().use { dst ->
-          val buffer = ByteArray(64 * 1024)
-          var total = 0L
-          while (true) {
-            val n = src.read(buffer)
-            if (n < 0) break
-            total += n
-            if (total > maxImportBytes) {
-              throw java.io.IOException("File is too large (maximum is 50 MB)")
-            }
-            dst.write(buffer, 0, n)
-          }
-          dst.flush()
-        }
+      val incoming = tmp.outputStream().use { dst ->
+        val src = contentResolver.openInputStream(uri) ?: throw java.io.IOException("Could not open the document")
+        digestOf(src, dst)
       }
+      if (outFile.isFile && outFile.length() == tmp.length() && digestOf(outFile.inputStream()) == incoming) {
+        return outFile
+      }
+      if (outFile.isFile && isOpenMirror(outFile)) return outFile
       if (!tmp.renameTo(outFile)) throw java.io.IOException("Could not store the imported file")
       return outFile
     } finally {
@@ -728,49 +1179,71 @@ if (!genDir) {
     process.exit(1);
 }
 
+// Validate every template before writing any output. Keep the generator's
+// line endings, including when the patch runs on Windows.
+const mainDir = join(genDir, "app", "src", "main");
+const lf = (source) => source.replace(/\r\n/g, "\n");
+const originalEndings = (source, original) => original.includes("\r\n") ? lf(source).replace(/\n/g, "\r\n") : source;
+function readTemplate(path) {
+    try { return readFileSync(path, "utf8"); }
+    catch (error) { fail(`Cannot read ${path}: ${error.message}`, "", path); }
+}
+
 // ---- 1. AndroidManifest.xml: VIEW intent-filter ----
-const manifestPath = join(genDir, "app", "src", "main", "AndroidManifest.xml");
-let manifest;
-try {
-    manifest = readFileSync(manifestPath, "utf8");
-} catch (err) {
-    console.error(`::error::Cannot read ${manifestPath}: ${err.message}`);
-    process.exit(1);
+const manifestPath = join(mainDir, "AndroidManifest.xml");
+const rawManifest = readTemplate(manifestPath);
+let manifest = lf(rawManifest);
+// Keep indices intact when a template comment contains an example activity.
+const maskComments = (xml) => xml.replace(/<!--[\s\S]*?-->/g, (comment) => " ".repeat(comment.length));
+const xml = maskComments(manifest);
+const targets = [...xml.matchAll(/<activity(?=[\s>])[^>]*>/g)].filter(([tag]) =>
+    /\sandroid:name\s*=\s*(["'])(?:(?:[\w.$]*|\$\{applicationId\})\.)?MainActivity\1/.test(tag));
+if (targets.length !== 1 || targets[0][0].endsWith("/>")) {
+    fail("Expected one MainActivity with a body in AndroidManifest.xml.", manifest, manifestPath);
 }
-
+const contentStart = targets[0].index + targets[0][0].length;
+const contentEnd = xml.indexOf("</activity>", contentStart);
+const body = manifest.slice(contentStart, contentEnd);
+const activeBody = xml.slice(contentStart, contentEnd);
+if (contentEnd < 0 || /<activity(?=[\s>])/.test(activeBody)) {
+    fail("Missing MainActivity closing tag in AndroidManifest.xml.", manifest, manifestPath);
+}
+const views = activeBody.match(/android\.intent\.action\.VIEW/g) ?? [];
 if (manifest.includes(MANIFEST_MARKER)) {
-    console.log(`${manifestPath}: already patched (${MANIFEST_MARKER})`);
-} else {
-    const activityClose = "</activity>";
-    if (!manifest.includes(activityClose)) {
-        fail("Anchor `</activity>` not found in AndroidManifest.xml — the Tauri template changed; update this script.", manifest, manifestPath);
+    // The original marker predates HTML handling. A stale or misplaced
+    // marker must not silently disable the new filters or widen routing.
+    if (manifest.split(MANIFEST_MARKER).length !== 2 || !body.includes(INTENT_FILTER_XML.trim()) ||
+        views.length !== 2 || !activeBody.includes(maskComments(INTENT_FILTER_XML).trim())) {
+        fail("Outdated Android manifest patch. Regenerate the Android project.", "", manifestPath);
     }
-    manifest = manifest.replace(activityClose, `${INTENT_FILTER_XML}    ${activityClose}`);
-    if (!manifest.includes(MANIFEST_MARKER)) fail("Manifest patch did not apply (marker missing).", manifest, manifestPath);
-    writeFileSync(manifestPath, manifest);
-    console.log(`Patched ${manifestPath}: + VIEW intent-filters (markdown/text, local html)`);
+} else {
+    if (views.length) fail("Unexpected VIEW filter on MainActivity.", body, manifestPath);
+    const indentation = manifest.slice(0, contentEnd).match(/[ \t]*$/)[0];
+    manifest = manifest.slice(0, contentEnd).trimEnd() + "\n" + INTENT_FILTER_XML + indentation + manifest.slice(contentEnd);
 }
 
-// ---- 1b. AndroidManifest.xml: keep secrets and notes out of backups ----
-//
-// Android's auto-backup uploads app-private files to the user's Google Drive
-// backup by default. Two things must never ride along:
-//   - the AI API key file (plaintext inside the app sandbox by design — it
-//     must never leave it), and
-//   - the notes folder ("everything lives on this device" is the product's
-//     privacy promise; the welcome note says so).
-// Tauri keeps both in the app's data folder itself (`root`), not in getFilesDir()
-// (`file`), so rules for `file` alone matched nothing and Android did copy them to
-// the user's Google backup. The WebView's storage goes with them: unsaved text,
-// file history and AI chats are in it. ANDR-07.
-// A direct transfer to a new phone is different: nothing passes through a server,
-// and leaving the notes behind there would lose them. Only the key stays.
-// dataExtractionRules governs Android 12+; fullBackupContent covers 10–11
-// (minSdk 24: Android 6–9 don't back up internal app storage at all, so
-// there is nothing to exclude there). The attributes are also what an
-// allowBackup="true" default needs to be safe; the template sets none of
-// them, which is exactly why this patch exists.
-const BACKUP_RULES_MARKER = 'android:dataExtractionRules="@xml/paperling_data_extraction_rules"';
+// ---- 1b. Keep secrets and private notes out of cloud backups. ANDR-07. ----
+// Android 12+ uses dataExtractionRules, earlier releases use fullBackupContent.
+// The Tauri data directory is root. The provider map is instead in filesDir.
+const apps = [...xml.matchAll(/<application(?=[\s>])[^>]*>/g)];
+if (apps.length !== 1 || apps[0].index > targets[0].index || apps[0][0].endsWith("/>")) {
+    fail("Expected an application containing MainActivity.", manifest, manifestPath);
+}
+const appTag = apps[0][0];
+let backupAttrs = "";
+for (const [name, value] of [
+    ["fullBackupContent", "@xml/paperling_backup_rules"],
+    ["dataExtractionRules", "@xml/paperling_data_extraction_rules"],
+]) {
+    const attributes = [...appTag.matchAll(/\sandroid:(fullBackupContent|dataExtractionRules)\s*=\s*(["'])([^"']*)\2/g)]
+        .filter((match) => match[1] === name);
+    if (attributes.length > 1 || (attributes.length && attributes[0][3] !== value)) {
+        fail(`Conflicting android:${name} in AndroidManifest.xml.`, appTag, manifestPath);
+    }
+    if (!attributes.length) backupAttrs += `\n    android:${name}="${value}"`;
+}
+const attrAt = apps[0].index + appTag.length - 1;
+manifest = manifest.slice(0, attrAt) + backupAttrs + manifest.slice(attrAt);
 const BACKUP_RULES_XML = `\
 <?xml version="1.0" encoding="utf-8"?>
 <!-- PAPERLING-BACKUP-RULES: keep the AI key and the private notes out of
@@ -778,6 +1251,7 @@ const BACKUP_RULES_XML = `\
      the notes are local-first by design. -->
 <full-backup-content>
     <exclude domain="root" path="ai-key" />
+    <exclude domain="root" path="paperling-private-tmp/" />
     <exclude domain="root" path="notes/" />
     <exclude domain="root" path="app_webview/" />
     <exclude domain="file" path="external-uris.json" />
@@ -791,47 +1265,24 @@ const EXTRACTION_RULES_XML = `\
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" path="ai-key" />
+        <exclude domain="root" path="paperling-private-tmp/" />
         <exclude domain="root" path="notes/" />
         <exclude domain="root" path="app_webview/" />
         <exclude domain="file" path="external-uris.json" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="root" path="ai-key" />
+        <exclude domain="root" path="paperling-private-tmp/" />
         <exclude domain="file" path="external-uris.json" />
     </device-transfer>
 </data-extraction-rules>
 `;
 
-manifest = readFileSync(manifestPath, "utf8");
-// Always written: a project patched by an older version of this script has the
-// manifest entries already, but the rules in it matched nothing.
-const xmlDir = join(genDir, "app", "src", "main", "res", "xml");
-mkdirSync(xmlDir, { recursive: true });
-writeFileSync(join(xmlDir, "paperling_backup_rules.xml"), BACKUP_RULES_XML);
-writeFileSync(join(xmlDir, "paperling_data_extraction_rules.xml"), EXTRACTION_RULES_XML);
-if (manifest.includes(BACKUP_RULES_MARKER)) {
-    console.log(`${manifestPath}: backup rules already patched`);
-} else {
-    const appTag = /<application\b[^>]*>/;
-    if (!appTag.test(manifest)) {
-        fail("Anchor `<application …>` not found in AndroidManifest.xml — the Tauri template changed; update this script.", manifest, manifestPath);
-    }
-    const backupAttrs =
-        `\n    android:fullBackupContent="@xml/paperling_backup_rules"` +
-        `\n    ${BACKUP_RULES_MARKER}`;
-    manifest = manifest.replace(appTag, (tag) => tag.slice(0, -1) + backupAttrs + ">");
-    if (!manifest.includes(BACKUP_RULES_MARKER)) fail("Manifest backup-rule attributes did not apply.", manifest, manifestPath);
-    writeFileSync(manifestPath, manifest);
-    console.log(`Patched ${manifestPath}: + backup/extraction rules (ai-key, notes/ excluded)`);
-    console.log("  + res/xml/paperling_backup_rules.xml, res/xml/paperling_data_extraction_rules.xml");
-}
-
 // ---- 2. MainActivity.kt: insets + intent capture ----
-const activityPath = join(genDir, "app", "src", "main", "java");
+const activityPath = join(mainDir, "java");
 let activityFile;
 try {
-    // The package dir mirrors the app identifier; find MainActivity.kt anywhere below java/.
-    const { readdirSync, statSync } = await import("node:fs");
+    // The package dir mirrors the app identifier.
     const walk = (dir) =>
         readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
             const p = join(dir, e.name);
@@ -845,49 +1296,36 @@ try {
     process.exit(1);
 }
 
-let activity;
-try {
-    activity = readFileSync(activityFile, "utf8");
-} catch (err) {
-    console.error(`::error::Cannot read ${activityFile}: ${err.message}`);
-    process.exit(1);
+const rawActivity = readTemplate(activityFile);
+let activity = lf(rawActivity);
+const imports = activity.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("import "));
+const required = ["import android.os.Bundle", ...ACTIVITY_IMPORTS.trim().split("\n")];
+const missing = required.filter((line) => !imports.includes(line));
+if (required.some((line) => imports.filter((item) => item === line).length > 1)) {
+    fail("Duplicate import in MainActivity.kt.", activity, activityFile);
 }
-
+const classHeader = /^[ \t]*class\s+MainActivity\s*:\s*TauriActivity\s*\(\s*\)\s*\{[ \t]*$/m.exec(activity);
+if (!classHeader) fail("Expected class MainActivity extending TauriActivity.", activity, activityFile);
+const classStart = classHeader.index + classHeader[0].length;
 if (activity.includes(ACTIVITY_MARKER)) {
-    console.log(`${activityFile}: already patched (${ACTIVITY_MARKER})`);
-    process.exit(0);
-}
-
-// 2a. Imports: insert after the last existing import line.
-if (!/^import android\.os\.Bundle$/m.test(activity)) {
-    fail("Anchor `import android.os.Bundle` not found in MainActivity.kt — the Tauri template changed; update this script.", activity, activityFile);
-}
-activity = activity.replace(/(^import .*$)/m, `$1\n${ACTIVITY_IMPORTS}`);
-
-// 2b. Class body: replace the onCreate block + closing brace with the full
-//     patched body. Tolerate the exact template shape first, then a looser
-//     regex for minor drift.
-const exactPattern =
-    /  override fun onCreate\(savedInstanceState: Bundle\?\) \{\n(?:.*\n)*?  \}\n\}\s*$/;
-const simplePattern =
-    /override fun onCreate\(savedInstanceState: Bundle\?\) \{[\s\S]*\n\}\s*$/;
-if (exactPattern.test(activity)) {
-    activity = activity.replace(exactPattern, ACTIVITY_BODY);
-} else if (simplePattern.test(activity)) {
-    activity = activity.replace(simplePattern, ACTIVITY_BODY);
+    if (missing.length || activity.slice(classStart).trim() !== ACTIVITY_BODY.trim()) {
+        fail("Outdated Android activity patch. Regenerate a clean Android project with tauri android init and run this patch again.", "", activityFile);
+    }
 } else {
-    fail("Anchor `onCreate(savedInstanceState: Bundle?)` block not found in MainActivity.kt — the Tauri template changed; update this script.", activity, activityFile);
+    if (!/^import android\.os\.Bundle[ \t]*$/m.test(activity)) {
+        fail("Missing Bundle import in MainActivity.kt.", activity, activityFile);
+    }
+    // Never replace unrelated methods when a new template adds another
+    // lifecycle hook. Some versions omit enableEdgeToEdge and its import.
+    const template = activity.slice(classStart).replace(/\s+/g, "");
+    if (!/^overridefunonCreate\(savedInstanceState:Bundle\?\)\{(?:enableEdgeToEdge\(\);?)?super\.onCreate\(savedInstanceState\);?\}\}$/.test(template)) {
+        fail("Unrecognized MainActivity body. Review the updated Android template.", activity, activityFile);
+    }
+    activity = activity.slice(0, classStart) + "\n" + ACTIVITY_BODY;
+    if (missing.length) {
+        activity = activity.replace(/^import android\.os\.Bundle[ \t]*$/m, (line) => line + "\n" + missing.join("\n"));
+    }
 }
-
-if (!activity.includes(ACTIVITY_MARKER) || !activity.includes("handleOpenIntent")) {
-    fail("MainActivity patch did not apply (markers missing).", activity, activityFile);
-}
-writeFileSync(activityFile, activity);
-console.log(`Patched ${activityFile}:`);
-console.log("  + system-bar inset padding (status/cutout/nav)");
-console.log("  + ACTION_VIEW capture (content:// copied to cache, incoming.json marker)");
-console.log("  + app-style back handler (IME -> web app -> finish)");
-console.log("  + system document picker bridge (PaperlingAndroid.openDocument)");
 
 // ---- 3. Launcher icon safe zone ----
 //
@@ -904,56 +1342,45 @@ console.log("  + system document picker bridge (PaperlingAndroid.openDocument)")
 // resolution — the first inset attempt pointed the adaptive icon at
 // @drawable/ic_launcher_foreground and phones rendered the template's logo
 // instead of ours.
-const resDir = join(genDir, "app", "src", "main", "res");
+const resDir = join(mainDir, "res");
 const iconMarkerFile = join(genDir, ".paperling-icons-padded");
+const foregrounds = ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"]
+    .map((density) => ({ density, path: join(resDir, `mipmap-${density}`, "ic_launcher_foreground.png") }))
+    .filter(({ path }) => existsSync(path));
+if (!foregrounds.length) {
+    fail("No mipmap-*/ic_launcher_foreground.png found. Copy launcher icons before patching.", "", resDir);
+}
+if (!existsSync(join(resDir, "values", "ic_launcher_background.xml"))) {
+    fail("values/ic_launcher_background.xml missing. The adaptive icon needs a background color.", "", resDir);
+}
 
+// Record exactly which images received the padding. A timestamp cannot
+// distinguish current assets from a subsequent icon copy or a partial run.
+const SAFE_ZONE_FRACTION = 0.6;
+const fingerprint = (buffers) => JSON.stringify({
+    fraction: SAFE_ZONE_FRACTION,
+    icons: buffers.map((bytes, i) => [foregrounds[i].density, createHash("sha256").update(bytes).digest("hex")]),
+});
+const originals = foregrounds.map(({ path }) => readFileSync(path));
+const padded = [];
 if (existsSync(iconMarkerFile)) {
-    console.log("Launcher icon foregrounds already padded (marker file present)");
+    if (readTemplate(iconMarkerFile).trim() !== fingerprint(originals)) {
+        fail("Outdated launcher icon marker. Copy fresh icons into a clean Android project before patching.", "", iconMarkerFile);
+    }
 } else {
-    const foregrounds = ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"]
-        .map((d) => join(resDir, `mipmap-${d}`, "ic_launcher_foreground.png"))
-        .filter(existsSync);
-    if (foregrounds.length === 0) {
-        fail("No mipmap-*/ic_launcher_foreground.png found — run `tauri icon` / the icon copy step before this patch.", "", resDir);
-    }
-    if (!existsSync(join(resDir, "values", "ic_launcher_background.xml"))) {
-        fail("values/ic_launcher_background.xml missing — the adaptive background color must exist for the adaptive icon XML to compile.", "", resDir);
-    }
-
     const sharp = (await import("sharp")).default;
-    const SAFE_ZONE_FRACTION = 0.6;
-    for (const p of foregrounds) {
-        const meta = await sharp(p).metadata();
-        if (!meta.width || !meta.height) fail(`Cannot read dimensions of ${p}.`, "", p);
-        const inner = Math.round(Math.min(meta.width, meta.height) * SAFE_ZONE_FRACTION);
-        const content = await sharp(p)
-            .resize(inner, inner, { fit: "inside" })
-            .png()
-            .toBuffer();
-        const padded = await sharp({
-            create: {
-                width: meta.width,
-                height: meta.height,
-                channels: 4,
-                background: { r: 0, g: 0, b: 0, alpha: 0 },
-            },
-        })
-            .composite([
-                {
-                    input: content,
-                    left: Math.round((meta.width - inner) / 2),
-                    top: Math.round((meta.height - inner) / 2),
-                },
-            ])
-            .png()
-            .toBuffer();
-        writeFileSync(p, padded);
+    for (const bytes of originals) {
+        const { width, height } = await sharp(bytes).metadata();
+        if (!width || !height) fail("Cannot read launcher icon dimensions.", "", resDir);
+        const inner = Math.max(1, Math.round(Math.min(width, height) * SAFE_ZONE_FRACTION));
+        const content = await sharp(bytes).resize(inner, inner, { fit: "inside" }).png().toBuffer();
+        const background = { r: 0, g: 0, b: 0, alpha: 0 };
+        padded.push(await sharp({ create: { width, height, channels: 4, background } })
+            .composite([{ input: content, gravity: "centre" }]).png().toBuffer());
     }
+}
 
-    // The adaptive icons point straight at the padded mipmap bitmaps — no
-    // drawable indirection (see the v24 note above).
-    mkdirSync(join(resDir, "mipmap-anydpi-v26"), { recursive: true });
-    const ADAPTIVE_ICON_XML = `\
+const ADAPTIVE_ICON_XML = `\
 <?xml version="1.0" encoding="utf-8"?>
 <!-- ${MANIFEST_MARKER}: foreground baked with safe-zone padding by the CI patch. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
@@ -961,14 +1388,37 @@ if (existsSync(iconMarkerFile)) {
     <background android:drawable="@color/ic_launcher_background" />
 </adaptive-icon>
 `;
-    writeFileSync(join(resDir, "mipmap-anydpi-v26", "ic_launcher.xml"), ADAPTIVE_ICON_XML);
-    writeFileSync(join(resDir, "mipmap-anydpi-v26", "ic_launcher_round.xml"), ADAPTIVE_ICON_XML);
 
-    // Self-heal: a previous version of this patch routed the foreground
-    // through drawable/ic_launcher_foreground.xml; remove it so the template's
-    // v24 vector can never shadow the real logo again.
-    rmSync(join(resDir, "drawable", "ic_launcher_foreground.xml"), { force: true });
-
-    writeFileSync(iconMarkerFile, new Date().toISOString() + "\n");
-    console.log(`Padded ${foregrounds.length} launcher foreground PNGs into the launcher safe zone`);
+// AGP loads the app module's .pro files. The webview discovers these
+// methods by name and runtime annotation, including on an anonymous object.
+const bridgeRulesPath = join(genDir, "app", "paperling-bridge.pro");
+const bridgeRules = `-keepattributes RuntimeVisibleAnnotations
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface public <methods>;
 }
+`;
+const existingRules = existsSync(bridgeRulesPath);
+if (existingRules && lf(readTemplate(bridgeRulesPath)) !== bridgeRules) {
+    fail("Unexpected Android bridge rules. Regenerate the Android project.", "", bridgeRulesPath);
+}
+
+// All checks succeeded. Refresh generated XML even on a repeat run, e.g.
+// after an interrupted copy left old backup rules or missing round artwork.
+const xmlDir = join(resDir, "xml");
+const adaptiveDir = join(resDir, "mipmap-anydpi-v26");
+if (!existingRules) writeFileSync(bridgeRulesPath, bridgeRules, { flag: "wx" });
+mkdirSync(xmlDir, { recursive: true });
+mkdirSync(adaptiveDir, { recursive: true });
+writeFileSync(join(xmlDir, "paperling_backup_rules.xml"), BACKUP_RULES_XML);
+writeFileSync(join(xmlDir, "paperling_data_extraction_rules.xml"), EXTRACTION_RULES_XML);
+writeFileSync(join(adaptiveDir, "ic_launcher.xml"), ADAPTIVE_ICON_XML);
+writeFileSync(join(adaptiveDir, "ic_launcher_round.xml"), ADAPTIVE_ICON_XML);
+if (padded.length) {
+    // A crash midway now leaves detectable mismatched hashes, never an
+    // unmarked half-padded set that would shrink a second time on retry.
+    writeFileSync(iconMarkerFile, fingerprint(padded) + "\n");
+    padded.forEach((bytes, i) => writeFileSync(foregrounds[i].path, bytes));
+}
+if (manifest !== lf(rawManifest)) writeFileSync(manifestPath, originalEndings(manifest, rawManifest));
+if (activity !== lf(rawActivity)) writeFileSync(activityFile, originalEndings(activity, rawActivity));
+console.log(`Verified MainActivity, intent filters, backup rules and ${foregrounds.length} launcher foregrounds.`);

@@ -77,6 +77,20 @@ describe("textCommandSpec", () => {
         expect(next.selection.ranges.map((r) => next.sliceDoc(r.from, r.to))).toEqual(["STRASSE", "STRASSE"]);
     });
 
+    it("changes overlapping word targets once and maps later selections after expansion", () => {
+        const state = EditorState.create({
+            doc: "straße end",
+            selection: EditorSelection.create([
+                EditorSelection.cursor(1), EditorSelection.cursor(4), EditorSelection.range(7, 10),
+            ], 2),
+            extensions: [EditorState.allowMultipleSelections.of(true)],
+        });
+        const next = state.update(textCommandSpec(state, "upper", NOW)!).state;
+        expect(next.doc.toString()).toBe("STRASSE END");
+        expect(next.selection.ranges.map((r) => [r.from, r.to])).toEqual([[0, 7], [8, 11]]);
+        expect(next.selection.main.from).toBe(8);
+    });
+
     it("has nothing to change on an empty line", () => {
         expect(run("a\n\nb", 2, 2, "upper")).toBeNull();
     });

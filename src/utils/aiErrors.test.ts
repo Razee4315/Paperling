@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AISetupError, aiStatusError, aiTransportError } from "./aiErrors";
 import type { AIConfig } from "./aiConfig";
+import { t, tEn } from "../i18n";
 
 const openai: AIConfig = { endpoint: "https://api.openai.com/v1/chat/completions", model: "gpt-x", apiKey: "k" };
 const ollama: AIConfig = { endpoint: "http://localhost:11434/v1/chat/completions", model: "llama3.2", apiKey: "" };
@@ -11,8 +12,17 @@ describe("aiStatusError (AI-16)", () => {
     it("sends a wrong key to Settings, also when Gemini calls it a 400", () => {
         for (const error of [status(401, ""), status(400, "API key not valid. Please pass a valid API key.")]) {
             expect(error).toBeInstanceOf(AISetupError);
-            expect(error.message).toMatch(/didn't accept your API key/);
+            expect(error.message).toBe(t("aiError.key"));
         }
+        expect(tEn("aiError.key")).toMatch(/rejected your API key.*check the service address.*before entering/i);
+    });
+
+    it("does not ask for a new key on a generic refusal or keyless service", () => {
+        for (const code of [401, 403]) {
+            expect(status(code, "Access denied", ollama).message).toBe(t("aiError.refused", { status: code }));
+        }
+        expect(status(403, "Access denied").message).toBe(t("aiError.refused", { status: 403 }));
+        expect(status(403, "Invalid API key").message).toBe(t("aiError.key"));
     });
 
     it("tells a missing model apart from a wrong address", () => {

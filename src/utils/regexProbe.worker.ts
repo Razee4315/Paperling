@@ -9,7 +9,10 @@ self.onmessage = (event: MessageEvent<{ texts: string[]; source: string; flags: 
                 if (match.index === re.lastIndex) re.lastIndex++;
             }
         }
-    } catch { /* an invalid pattern is reported by the find bar itself */ }
+    } catch {
+        self.postMessage("failed");
+        return;
+    }
     self.postMessage("done");
 };
 // The time limit counts from here, not from when the thread was asked for.

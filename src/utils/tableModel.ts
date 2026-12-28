@@ -13,6 +13,9 @@
  */
 
 import type { EditorState, EditorResult } from "./editorActions";
+import { isEscaped } from "./editorLinks";
+import { parseFrontmatter } from "./frontmatter";
+import { INLINE_PROTECTED_RE, stripNoteComments, WIKILINK_RE } from "./remarkNoteSyntax";
 
 export type Align = "none" | "left" | "center" | "right";
 
@@ -42,22 +45,82 @@ export type TableOp =
     | { kind: "col-delete" }
     | { kind: "align"; align: Align };
 
-const SEPARATOR_RE = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+/** TABLE-09. A table needs a blank line against neighboring prose, especially
+ * prose with pipes which would become an editable row. Only the two nearest
+ * characters on either side matter, so paste can pass a small editor slice. */
+export function insertTableBlock(state: EditorState, table: string, caretOffset?: number): EditorResult {
+    const before = state.text.slice(0, state.selStart);
+    const after = state.text.slice(state.selEnd);
+    const leading = !before || before === "\n" || before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+    const trailing = !after ? "\n" : after === "\n" || after.startsWith("\n\n") ? "" : after.startsWith("\n") ? "\n" : "\n\n";
+    // Rest on the blank line, not at the start of the following paragraph.
+    const caret = before.length + leading.length + (caretOffset ?? table.length + 1);
+    return { text: before + leading + table + trailing + after, selStart: caret, selEnd: caret };
+}
 
-const isPipeRow = (line: string): boolean => {
-    const t = line.trim();
-    return t.length > 0 && t.includes("|");
-};
+const SEPARATOR_RE = /^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/;
+const MAX_TABLE_CELLS = 500_000;
+const MAX_FORMATTED_LENGTH = 16 * 1024 * 1024;
 
-const isSeparatorRow = (line: string): boolean => SEPARATOR_RE.test(line) && line.includes("-");
+// Block openers can contain literal pipes without being table cells. Share
+// these boundaries with Tab and the toolbar, not just destructive edits.
+const BLOCK_START = /^(?:#{1,6}(?:\s|$)|>|`{3,}|~{3,}|(?:[-+*]|\d{1,9}[.)])\s|\[[^\]\n]+\]:|<[!?])/;
+const HTML_BLOCK = /^<\/?(?:address|article|aside|base|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|nav|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?:\s|\/?>)/i;
 
-/** Split a table row into trimmed cells, tolerating optional outer pipes and
- *  honouring escaped pipes (`\|`) as literal cell content. */
+/** One tokenizer for the model, keyboard navigation and floating toolbar.
+ * Outer pipes are optional. An odd run of backslashes escapes a pipe. */
+export function tableCells(line: string): { from: number; to: number }[] {
+    if (!line.includes("|")) return [];
+    const start = line.trimStart();
+    // Tab and the toolbar inspect individual lines. Stop at a standalone
+    // note comment too. findTableAt checks multiline context before editing.
+    if (start.startsWith("%%") && !stripNoteComments(start).trim()) return [];
+    if ((BLOCK_START.test(start) && !isSeparatorRow(line)) || HTML_BLOCK.test(start)) return [];
+    const pipes: number[] = [];
+    let escaped = false;
+    for (let i = 0; i < line.length; i++) {
+        if (line[i] === "|" && !escaped) pipes.push(i);
+        escaped = line[i] === "\\" && !escaped;
+    }
+    if (!pipes.length || line.trim() === "|") return [];
+    let from = line.search(/\S|$/);
+    let end = line.trimEnd().length;
+    if (pipes[0] === from) { from++; pipes.shift(); }
+    if (pipes[pipes.length - 1] === end - 1) { end--; pipes.pop(); }
+    return [...pipes, end].map((to) => {
+        const cell = { from, to };
+        from = to + 1;
+        return cell;
+    });
+}
+
+export function tableColumn(cells: ReturnType<typeof tableCells>, offset: number): number {
+    const index = cells.findIndex((cell) => offset <= cell.to);
+    return index < 0 ? Math.max(0, cells.length - 1) : index;
+}
+
+export function isPipeRow(line: string): boolean {
+    // Most large tables have a leading pipe. No need to allocate every
+    // cell in every row just to locate the header.
+    if (!line.includes("|")) return false;
+    const start = line.trimStart();
+    return start.startsWith("|") ? start.trimEnd().length > 1 : tableCells(line).length > 0;
+}
+
+export const isSeparatorRow = (line: string): boolean => line.includes("-") && SEPARATOR_RE.test(line.trim());
+
+// TABLE-10. GFM requires one delimiter for each header cell. Body rows
+// can be ragged, but an invalid start stays ordinary, non-editable prose.
+export function tableHeaderWidth(header: string, separator: string): number {
+    if (!separator.includes("|") || !isSeparatorRow(separator)) return 0;
+    const width = tableCells(separator).length;
+    return width === tableCells(header).length ? width : 0;
+}
+
 function splitRow(line: string): string[] {
-    let s = line.trim();
-    if (s.startsWith("|")) s = s.slice(1);
-    if (s.endsWith("|")) s = s.slice(0, -1);
-    return s.split(/(?<!\\)\|/).map((c) => c.trim());
+    if (!line.includes("|")) return [line.trim()];
+    const cells = tableCells(line);
+    return cells.length ? cells.map(({ from, to }) => line.slice(from, to).trim()) : [line.trim()];
 }
 
 function parseAlign(cell: string): Align {
@@ -70,17 +133,37 @@ function parseAlign(cell: string): Align {
     return "none";
 }
 
-/** Parse the lines of a table block (header, separator, body...) into a model
- *  with a rectangular shape (every row padded/truncated to the header count). */
+export function tableAlignment(separator: string, column: number): Align {
+    return parseAlign(splitRow(separator)[column] ?? "");
+}
+
+/** Preserve every cell, padding short rows to the widest row. */
 export function parseTable(lines: string[]): TableModel {
     const rawHeaders = splitRow(lines[0] ?? "");
     const rawSep = splitRow(lines[1] ?? "");
     const rawRows = lines.slice(2).map((line) => splitRow(line));
-    const n = Math.max(rawHeaders.length, ...rawRows.map((r) => r.length));
+    const n = rawRows.reduce((width, row) => Math.max(width, row.length), Math.max(rawHeaders.length, rawSep.length));
     const headers = Array.from({ length: n }, (_, i) => rawHeaders[i] ?? "");
     const aligns: Align[] = Array.from({ length: n }, (_, i) => parseAlign(rawSep[i] ?? ""));
     const rows = rawRows.map((cells) => Array.from({ length: n }, (_, c) => cells[c] ?? ""));
     return { headers, aligns, rows };
+}
+
+// TABLE-11. A raw alias or embed pipe can disappear in Reader's rewrite.
+// Allow GFM's escaped form, but refuse to reserialize an ambiguous row.
+function hasRawAliasPipe(line: string): boolean {
+    if (!line.includes("[[") || !line.includes("]]")) return false;
+    return line.split(INLINE_PROTECTED_RE).some((part, index) => {
+        if (index % 2) return false;
+        for (const match of part.matchAll(WIKILINK_RE)) {
+            if (!match[3] || isEscaped(part, match.index!)) continue;
+            const link = match[0];
+            for (let i = link.indexOf("|"); i !== -1; i = link.indexOf("|", i + 1)) {
+                if (!isEscaped(link, i)) return true;
+            }
+        }
+        return false;
+    });
 }
 
 /** Locate the contiguous markdown table block containing `pos`, or null. A valid
@@ -104,17 +187,33 @@ export function findTableAt(text: string, pos: number): TableRegion | null {
     }
     if (!isPipeRow(lines[caretLine])) return null;
 
+    // Reader removes note comments before parsing the table. A hidden row
+    // ends the table, even when the comment opened on another line. Keep
+    // the original offsets and never rewrite a partly hidden row.
+    const shown = text.includes("%%") ? stripNoteComments(parseFrontmatter(text).body).split("\n") : null;
+    const offset = shown ? lines.length - shown.length : 0;
+    const hidden = (i: number) => shown && !shown[i - offset]?.trim();
+    if (hidden(caretLine)) return null;
     let top = caretLine;
-    while (top > 0 && isPipeRow(lines[top - 1])) top--;
+    while (top > 0 && !hidden(top - 1) && isPipeRow(lines[top - 1])) top--;
     let bot = caretLine;
-    while (bot < lines.length - 1 && isPipeRow(lines[bot + 1])) bot++;
+    while (bot < lines.length - 1 && !hidden(bot + 1) && isPipeRow(lines[bot + 1])) bot++;
 
     // Need at least a header + separator, and the 2nd line must be a separator.
     if (bot - top < 1) return null;
-    if (!isSeparatorRow(lines[top + 1])) return null;
+    if (!tableHeaderWidth(lines[top], lines[top + 1])) return null;
 
     const from = starts[top];
     const to = starts[bot] + lines[bot].length;
+    // A single ragged row can turn a few kilobytes into millions of
+    // blank cells. Leave the source intact if it cannot be edited safely.
+    const height = bot - top + 1;
+    const maxWidth = Math.floor(MAX_TABLE_CELLS / height);
+    if (!maxWidth) return null;
+    for (let i = top; i <= bot; i++) {
+        if ((shown && shown[i - offset] !== lines[i]) || hasRawAliasPipe(lines[i])) return null;
+        if (lines[i].length >= maxWidth && tableCells(lines[i]).length > maxWidth) return null;
+    }
     const model = parseTable(lines.slice(top, bot + 1));
     return { from, to, text: text.slice(from, to), model };
 }
@@ -127,13 +226,8 @@ export function locateCell(region: TableRegion, pos: number): { lineIndex: numbe
     const lineStart = nthLineStart(region.text, lineIndex);
     const localPos = Math.max(0, local - lineStart);
     const line = nthLine(region.text, lineIndex);
-    // column = number of unescaped pipes before the local position, minus the leading pipe
-    let pipes = 0;
-    for (let i = 0; i < line.length && i < localPos; i++) {
-        if (line[i] === "|" && line[i - 1] !== "\\") pipes++;
-    }
-    const n = region.model.headers.length;
-    const colIndex = clamp(pipes - 1, 0, Math.max(0, n - 1));
+    const column = tableColumn(tableCells(line), localPos);
+    const colIndex = clamp(column, 0, Math.max(0, region.model.headers.length - 1));
     return { lineIndex, colIndex };
 }
 
@@ -297,6 +391,9 @@ export function applyTableOp(state: EditorState, op: TableOp): EditorResult | nu
     // Keep the table where it is: without its indent a table inside a list item
     // became a table after the list, and split it in two. TABLE-07.
     const indent = /^[ \t]*/.exec(region.text)![0];
+    // A very long cell also pads every other row in its column.
+    const lineSize = columnWidths(next).reduce((size, width) => size + width + 3, indent.length + 2);
+    if (lineSize * (next.rows.length + 2) > MAX_FORMATTED_LENGTH) return null;
     const serialized = serializeTable(next).split("\n").map((line) => indent + line).join("\n");
     const text = state.text.slice(0, region.from) + serialized + state.text.slice(region.to);
     const lastLine = 1 + next.rows.length;

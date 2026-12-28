@@ -27,6 +27,19 @@ describe("useCustomCss (THEME-05)", () => {
         expect(styleEl()).toBeNull();
     });
 
+    it("ignores malformed CSS preferences and removes user styles on unmount", () => {
+        localStorage.setItem("paperling:customCss", JSON.stringify({ css: "bad value" }));
+        const { unmount } = renderHook(() => useCustomCss());
+        expect(styleEl()).toBeNull();
+        act(() => {
+            setCustomCss("body { display: none }");
+            window.dispatchEvent(new Event("paperling:custom-css-change"));
+        });
+        expect(styleEl()?.textContent).toContain("display: none");
+        unmount();
+        expect(styleEl()).toBeNull();
+    });
+
     it("caps what it stores", () => {
         setCustomCss("x".repeat(300_000));
         expect(getCustomCss().length).toBeLessThanOrEqual(100_000);

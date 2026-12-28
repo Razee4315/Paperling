@@ -18,11 +18,12 @@ import en, { type Dict } from "./en";
 import {
     getDictRevision,
     getLocale,
-    getLocalePreference,
     LOCALES,
     notifyLocaleDictLoaded,
+    notifyLocaleLoadFailed,
     subscribeLocale,
     useLocale,
+    useLocalePreference,
     type Locale,
     type LocalePreference,
 } from "./locale";
@@ -56,22 +57,25 @@ export const DICTS: Partial<Record<Locale, Dict>> = LOADED_DICTS;
  * dictionary matches the active locale so every `useI18n()` component re-renders.
  */
 export function ensureLocaleLoaded(locale: Locale): Promise<Dict> {
+    if (!LOCALES.includes(locale)) return Promise.resolve(en);
     const cached = LOADED_DICTS[locale];
     if (cached) return Promise.resolve(cached);
     const pending = PENDING_LOADS.get(locale);
     if (pending) return pending;
     const loader = LOADERS[locale as LazyLocale];
     if (!loader) return Promise.resolve(en);
-    const promise = loader()
-        .then((mod) => {
-            const dict = mod.default;
-            LOADED_DICTS[locale] = dict;
-            if (getLocale() === locale) notifyLocaleDictLoaded();
-            return dict;
-        })
-        .catch(() => en)
-        .finally(() => {
+    const promise = Promise.resolve().then(loader).then((mod) => mod.default)
+        .then((dict) => {
             PENDING_LOADS.delete(locale);
+            LOADED_DICTS[locale] = dict;
+            notifyLocaleDictLoaded(locale);
+            return dict;
+        }, () => {
+            // Release first so even a synchronous retry from a subscriber
+            // starts a fresh import. Never cache English under another locale.
+            PENDING_LOADS.delete(locale);
+            notifyLocaleLoadFailed(locale);
+            return en;
         });
     PENDING_LOADS.set(locale, promise);
     return promise;
@@ -146,11 +150,11 @@ export function tEn(key: TKey, params?: TParams): string {
  * time) plus the locale itself, and subscribes the calling component so both
  * a language switch and a lazy dictionary chunk arrival re-render its text.
  */
-export function useI18n(): { t: typeof t; locale: Locale; preference: LocalePreference } {
+export function useI18n(): { t: typeof t; locale: Locale; preference: LocalePreference; revision: number } {
     const locale = useLocale();
-    useSyncExternalStore(subscribeLocale, getDictRevision, getDictRevision);
-    const preference = getLocalePreference();
-    return { t, locale, preference };
+    const revision = useSyncExternalStore(subscribeLocale, getDictRevision, getDictRevision);
+    const preference = useLocalePreference();
+    return { t, locale, preference, revision };
 }
 
 const numberFormatters = new Map<Locale, Intl.NumberFormat>();

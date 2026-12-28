@@ -1,17 +1,20 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
-    # Website, docs and packaging manifests can't break the app build, so a
-    # change that only touches them skips the three-OS build. The website's
-    # own lockfile still triggers it, so the OSV scan sees its dependencies.
+      - "fix/**"
+      - "feat/**"
+    # The bundled tutorial is part of the app. Website lock changes also
+    # need an OSV scan, even if no desktop code changed.
     paths:
       - "**"
       - "!docs/**"
       - "!**.md"
       - "!packaging/**"
+      - "src/**"
       - "docs/package.json"
       - "docs/bun.lock"
   pull_request:
@@ -22,11 +25,16 @@ on:
       - "!docs/**"
       - "!**.md"
       - "!packaging/**"
+      - "src/**"
       - "docs/package.json"
       - "docs/bun.lock"
 
-# Build-only workflow: nothing here publishes, so the jobs get a read-only
-# token even if the repo default is ever loosened.
+# Supersede the previous validation of a working branch on a new push.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# Builds need only read access. OSV's SARIF integration is scoped below.
 permissions:
   contents: read
 
@@ -43,35 +51,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        # The stable toolchain installs with the minimal profile, which omits
-        # clippy — request it explicitly so the lint step below has it.
-        with:
-          components: clippy
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
-        # Caching is an optimization — a flaky GitHub cache service must never
-        # fail the build (it took down a Windows release once).
-        continue-on-error: true
-        with:
-          workspaces: './src-tauri -> target'
-          # PRs restore main's cache but must not duplicate gigabytes per ref.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-24.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.4.0"
 
       - name: Install frontend dependencies
+        id: frontend
         # --frozen-lockfile makes CI fail if bun.lock doesn't match package.json,
         # so a PR can't silently swap or add dependencies without an obvious
         # lockfile diff to review.
@@ -81,17 +67,236 @@ jobs:
         run: bun run build
 
       - name: Run frontend tests
+        # Collect the independent diagnostics even after a type error.
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         run: bun run test
 
-      # clippy compiles the crate (so it subsumes `cargo check`) while also
-      # failing the build on any lint warning, keeping the Rust side clean.
-      - name: Lint Rust (clippy)
-        working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+      - name: Require the production bundle inspected by Vitest
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
+        shell: bash
+        run: test -s dist/index.html && test -d dist/assets
 
-      - name: Test Rust
+  # cargo test and Clippy build the native development configuration.
+  # Tauri uses devUrl in that profile. The real Vite build and its bundle
+  # assertions stay together above, on every platform, including ARM64.
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows-latest, windows-11-arm, ubuntu-24.04, macos-latest]
+        task: [test, clippy]
+    runs-on: ${{ matrix.platform }}
+    env:
+      # Omit debug symbols while keeping assertions. Never change the
+      # production, installer or developer profiles for this optimization.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          components: ${{ matrix.task == 'clippy' && 'clippy' || '' }}
+
+      - name: Rust dependency cache
+        uses: swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        continue-on-error: true
+        with:
+          workspaces: './src-tauri -> target'
+          # Keep Clippy metadata apart from test binaries. Ref scoping stops
+          # pull requests from writing to the base branch. Do not save PRs.
+          shared-key: ci-${{ matrix.task }}-v1
+          cache-bin: false
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      # CI-14. Refresh the signed index every time. APT supplies the exact
+      # filenames, sizes and SHA-256 values without installing anything yet.
+      - name: Resolve Linux dependencies
+        id: plan
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update --error-on=any
+          packages="libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          sudo apt-get -o Acquire::ForceHash=SHA256 --print-uris -y --no-install-recommends install $packages |
+            awk '$4 ~ /^SHA256:/ {print $2, $3, $4}' | LC_ALL=C sort -u > "$RUNNER_TEMP/debs.plan"
+          if [[ -s "$RUNNER_TEMP/debs.plan" ]]; then
+            digest=$(sha256sum "$RUNNER_TEMP/debs.plan")
+            echo "key=ci-ubuntu-24-debs-v1-${digest%% *}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore Linux downloads
+        id: debs
+        if: steps.plan.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/paperling-debs/*.deb
+          key: ${{ steps.plan.outputs.key }}
+
+      - name: Install Linux dependencies
+        id: install
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          PACKAGES: ${{ steps.plan.outputs.packages }}
+          SAVE_DEBS: ${{ steps.plan.outputs.key != '' && matrix.task == 'test' && github.event_name != 'pull_request' && steps.debs.outputs.cache-hit != 'true' }}
+        run: |
+          read -ra packages <<< "$PACKAGES"
+          archives=/var/cache/apt/archives
+          cached="$HOME/.cache/paperling-debs"
+          verified=$(mktemp -d)
+          if [[ -d "$cached" ]]; then
+            if python3 -I -B scripts/verified_debs.py "$cached" "$verified" "$RUNNER_TEMP/debs.plan"; then
+              find "$verified" -type f -name '*.deb' -exec sudo install -m 0644 -t "$archives" -- {} +
+            else
+              echo "::warning::Ignoring the package cache. APT will fetch the dependencies."
+            fi
+          fi
+          if [[ "$SAVE_DEBS" == true ]]; then
+            sudo apt-get install -y --download-only --no-install-recommends "${packages[@]}"
+            mkdir -p "$cached"
+            find "$archives" -maxdepth 1 -type f -name '*.deb' -exec cp -t "$cached" -- {} +
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          fi
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      - name: Keep Linux downloads for this package set
+        if: steps.install.outputs.save == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/paperling-debs/*.deb
+          key: ${{ steps.plan.outputs.key }}
+
+      - name: Lint Rust (clippy)
+        if: matrix.task == 'clippy'
         working-directory: src-tauri
-        run: cargo test
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test Rust
+        if: matrix.task == 'test'
+        working-directory: src-tauri
+        run: cargo test --locked
+
+  # Neither cargo tree nor generating notices needs GTK or native binaries.
+  dependencies:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.0"
+
+      - name: Install frontend dependencies
+        id: frontend
+        run: bun install --frozen-lockfile
+
+      # OSV also scans dormant entries in Cargo.lock. Check normal and build
+      # edges independently for each shipped target (RUSTSEC-2026-0724).
+      - name: Verify the active D-Bus stacks
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-pc-windows-msvc \
+                        x86_64-apple-darwin aarch64-apple-darwin aarch64-linux-android; do
+            echo "D-Bus dependencies for $target"
+            tree=$(cargo tree --locked --target "$target" --edges normal,build --prefix none)
+            grep -E '^(zbus|zbus_names|zvariant|dbus-secret-service|secret-service) v' <<< "$tree" | sort -u || true
+            if grep -q '^zbus v4\.' <<< "$tree"; then
+              echo "::error::zbus 4 is active on $target. Review RUSTSEC-2026-0724 before shipping."
+              exit 1
+            fi
+          done
+
+      - name: Set up Node for third-party notices
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+
+      - name: Test release, packaging, notice and lockfile checks offline
+        run: |
+          python3 -I -B -m unittest discover -s scripts -p 'test_*.py'
+          node --test scripts/*.test.mjs
+
+      - name: Regenerate notices from locked dependencies
+        id: notices
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
+        run: node scripts/make-notices.mjs
+
+      - name: Keep generated notices for review
+        if: ${{ !cancelled() && steps.notices.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: paperling-notices
+          path: src/assets/third-party-notices.txt
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Check the bundled notices match the lockfiles
+        if: ${{ !cancelled() && steps.notices.outcome == 'success' }}
+        run: git diff --exit-code -- src/assets/third-party-notices.txt
+
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.0"
+      - run: bun install --frozen-lockfile
+      - working-directory: scripts/browser
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Provide East Asian fonts for language and UTF-8 checks
+        timeout-minutes: 4
+        run: |
+          # CI-12. Avoid a full package index update and the 61 MB font
+          # package on every walkthrough. Verify the regular OTC before use.
+          has_cjk() {
+            local language
+            for language in zh-cn zh-tw ja ko; do
+              fc-list -q ":lang=$language" || return 1
+            done
+          }
+          if ! has_cjk; then
+            font="$RUNNER_TEMP/NotoSansCJK-Regular.ttc"
+            url="https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTC/NotoSansCJK-Regular.ttc"
+            if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 8 --max-time 40 --retry 1 -o "$font" "$url"; then
+              echo "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a  $font" | sha256sum --check
+              install -Dm644 "$font" "$HOME/.local/share/fonts/NotoSansCJK-Regular.ttc"
+              fc-cache -f "$HOME/.local/share/fonts"
+            else
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+            fi
+            has_cjk
+          fi
+      - name: Exercise desktop and mobile layouts with fixture files
+        id: smoke
+        timeout-minutes: 12
+        run: |
+          node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 1420 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          node scripts/browser/smoke.mjs app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() && (steps.smoke.outcome == 'success' || steps.smoke.outcome == 'failure') }}
+        with:
+          name: paperling-browser-checks
+          path: browser-results
+          retention-days: 14
+          if-no-files-found: warn
 
   # ─── Supply-chain: Rust dependencies ──────────────────────────
   # Fails the build on a known-vulnerable crate (RUSTSEC advisory), a banned
@@ -107,16 +312,27 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
 
-      - name: Install cargo-deny
-        run: cargo install cargo-deny --locked --version 0.20.2
+      - name: Install the pinned cargo-deny checker
+        shell: bash
+        run: |
+          set -euo pipefail
+          package=cargo-deny-0.20.2-x86_64-unknown-linux-musl
+          archive="$RUNNER_TEMP/$package.tar.gz"
+          tools="$RUNNER_TEMP/deny-bin"
+          mkdir -p "$tools"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/$package.tar.gz" -o "$archive"
+          echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $archive" | sha256sum --check
+          tar -xzOf "$archive" "$package/cargo-deny" > "$tools/cargo-deny"
+          chmod +x "$tools/cargo-deny"
+          echo "$tools" >> "$GITHUB_PATH"
 
       - name: Check advisories, bans, and sources
         run: cargo deny --manifest-path src-tauri/Cargo.toml check advisories bans sources
 
   # ─── Supply-chain: known-vulnerability scan (npm + Cargo) ─────
-  # Scans every lockfile in the repo against the OSV database and fails on any
-  # package with a known vulnerability. Covers the frontend (bun.lock, both the
-  # app and docs/) and Rust (Cargo.lock) in one pass.
+  # Scans the frontend, website, test tools and Rust lockfiles. Advisory
+  # reporting is separate from the cargo-deny gate above.
   #
   # Tag verified against github.com/google/osv-scanner-action releases; Dependabot
   # (github-actions ecosystem) will keep it current.
@@ -127,10 +343,9 @@ jobs:
       security-events: write
       actions: read
     with:
-      # Report-only for now: the existing dependency tree already has known npm
-      # advisories, so blocking would fail every PR on pre-existing debt. Results
-      # still upload to the Security tab. Once the current vulns are cleaned up,
-      # set this to true to make it a hard gate on newly-introduced vulnerabilities.
+      upload-sarif: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
+      # Keep the report visible without treating every dormant lockfile entry
+      # as active. cargo-deny and the target-specific checks above still gate CI.
       fail-on-vuln: false
       scan-args: |-
         -r

@@ -1,17 +1,14 @@
 import { memo } from "react";
-import { formatShortcut, type BindingId } from "../config/keybindings";
+import type { BindingId } from "../config/keybindings";
+import { useShortcutLabel } from "../hooks/useGlobalShortcuts";
 import { useI18n, type TKey } from "../i18n";
+import { IS_TOUCH } from "../utils/platform";
 
 export type ViewMode = "preview" | "code" | "split";
 
 interface ModeToggleProps {
     mode: ViewMode;
     onSetMode: (mode: ViewMode) => void;
-    /** Shift left when the AI panel is open so the toggle isn't hidden behind it. */
-    aiPanelOpen?: boolean;
-    /** The panel's current width in px; it is user-resizable (#111). */
-    aiPanelWidth?: number;
-    rightPanelWidth?: string;
 }
 
 const MODES: Array<{ id: ViewMode; icon: string; labelKey: TKey; ariaKey: TKey; titleKey: TKey; binding: BindingId }> = [
@@ -26,22 +23,24 @@ const MODES: Array<{ id: ViewMode; icon: string; labelKey: TKey; ariaKey: TKey; 
  * someone reading their first note saw "Reader" next to two bare icons
  * (`< >` for the editor) and nothing that said the text can be changed.
  */
-export const ModeToggle = memo(function ModeToggle({ mode, onSetMode, aiPanelOpen, aiPanelWidth = 400, rightPanelWidth }: ModeToggleProps) {
+export const ModeToggle = memo(function ModeToggle({ mode, onSetMode }: ModeToggleProps) {
     const { t } = useI18n();
+    const toggleMode = useShortcutLabel("toggleMode");
+    const toggleSplit = useShortcutLabel("toggleSplit");
     return (
         <div
-            // bottom-10: the 28px status bar plus a 12px gap.
-            className="fixed bottom-10 z-50"
-            style={{ right: rightPanelWidth ? `calc(${rightPanelWidth} + 1.5rem)` : aiPanelOpen ? `calc(min(${aiPanelWidth}px, 90vw) + 1.5rem)` : "1.5rem", transition: "right 0.15s ease" }}
+            // Dock alongside the tabs. Reserve space in the row itself so the
+            // switch never obscures text, selections or horizontal scrollbars.
+            className="@container flex-none self-stretch w-[clamp(6.5rem,51%,17rem)]"
             role="group"
             aria-label={t("modeToggle.group")}
             // The welcome tour points here (TOUR-02).
             data-tour="mode"
         >
-            <div className="bg-[var(--bg-secondary)] border border-[var(--border)] rounded-full p-1 flex items-center gap-0.5 shadow-xl transition-colors animate-fade-in">
+            <div className="flex justify-end items-center h-full gap-0.5 px-1 bg-[var(--bg-titlebar)] border-b border-l border-[var(--border)]">
                 {MODES.map((m) => {
                     const active = mode === m.id;
-                    const shortcut = formatShortcut(m.binding);
+                    const shortcut = m.binding === "toggleSplit" ? toggleSplit : toggleMode;
                     return (
                         <button
                             key={m.id}
@@ -49,15 +48,13 @@ export const ModeToggle = memo(function ModeToggle({ mode, onSetMode, aiPanelOpe
                             aria-label={t(m.ariaKey)}
                             aria-pressed={active}
                             title={shortcut ? t(m.titleKey, { shortcut }) : t(m.ariaKey)}
-                            className={`btn-press flex items-center gap-1.5 h-9 px-3 rounded-full whitespace-nowrap text-[13px] ${active
-                                ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-semibold ring-1 ring-[var(--accent)]"
+                            className={`btn-press flex-auto flex items-center justify-center gap-1 ${IS_TOUCH ? "h-11" : "h-7"} px-1 @[12rem]:px-1.5 focus-visible:-outline-offset-4 min-w-0 rounded-[var(--radius-sm)] whitespace-nowrap text-xs ${active
+                                ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-semibold inset-ring-1 inset-ring-[var(--accent-ink)]"
                                 : "text-[var(--text-secondary)] font-medium hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                 }`}
                         >
                             <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{m.icon}</span>
-                            {/* In a very narrow window Split keeps only its icon,
-                                so the pill covers less of the note. */}
-                            <span className={m.id === "split" && !active ? "hidden sm:inline" : undefined}>{t(m.labelKey)}</span>
+                            <span className="hidden @[13rem]:inline truncate">{t(m.labelKey)}</span>
                         </button>
                     );
                 })}

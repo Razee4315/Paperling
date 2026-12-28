@@ -1,6 +1,7 @@
 import type TurndownService from "turndown";
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import { isTocMarker } from "./tableOfContents";
+import { emojiNamesCache, hasEmojiShortcode } from "./emoji";
 
 /** Set on a rendered island while Reader editing is on; holds its exact source. */
 export const READER_ISLAND_ATTR = "data-md-src";
@@ -46,13 +47,7 @@ function buildConverter(Ctor: typeof TurndownService): TurndownService {
                 const start = listStart(parent);
                 prefix = `${start + Array.prototype.indexOf.call(parent.children, node)}. `;
             }
-            const paragraph = /\n$/.test(content);
-            let text = content.replace(/^\n+|\n+$/g, "");
-            // A task box needs exactly one space before its text to stay a task;
-            // browsers drop that space while typing into a freshly added item.
-            if ((node as HTMLElement).firstElementChild?.matches("input[type='checkbox']")) text = text.replace(/^(\[[ xX]\])[ \t]*/, "$1 ");
-            const body = (text + (paragraph ? "\n" : "")).replace(/\n/g, `\n${" ".repeat(prefix.length)}`);
-            return prefix + body + (node.nextSibling ? "\n" : "");
+            return formatItem(node as Element, prefix, content);
         },
     });
     return converter;
@@ -81,8 +76,29 @@ function listStart(list: HTMLElement): number {
     return Number.isInteger(start) ? start : 1;
 }
 
+// READ-12: both converters must keep a loose item's paragraphs distinct.
+// Indent continuation text to the marker width, including multi-digit lists.
+// Leave blank lines empty so the two paths agree even before Turndown loads.
+function formatItem(item: Element, prefix: string, content: string): string {
+    let text = content.replace(/^\n+|\n+$/g, "");
+    if (item.firstElementChild?.matches("input[type='checkbox']")) {
+        // Browsers can remove the space after a newly created checkbox.
+        text = text.replace(/^(\[[ xX]\])[ \t]*/, "$1 ");
+    }
+    const body = text.replace(/\n(?=[^\n])/g, "\n" + " ".repeat(prefix.length));
+    const loose = item.querySelector(":scope > p, :scope > div");
+    return prefix + body + (item.nextElementSibling ? loose ? "\n\n" : "\n" : "");
+}
+
 function serializeFallbackNode(node: Node): string {
-    if (node.nodeType === 3) return escapeLiterals(node.textContent ?? "");
+    if (node.nodeType === 3) {
+        // Match the full converter's escaping for pasted punctuation while
+        // the lazy chunk is in flight. This only applies to ordinary text.
+        const raw = node.textContent ?? "";
+        return escapeLiterals(raw.replace(/([\\*`_\[\]])/g, "\\$1")
+            .replace(/^(\s*)([-+#>])(?=\s)/gm, "$1\\$2")
+            .replace(/^(\s*\d+)\.(?=\s)/gm, "$1\\."));
+    }
     if (node.nodeType !== 1) return "";
     const el = node as HTMLElement;
     if (el.hasAttribute(READER_ISLAND_ATTR)) {
@@ -94,7 +110,7 @@ function serializeFallbackNode(node: Node): string {
         const raw = el.textContent ?? "";
         if (!raw) return "";
         const runs = raw.match(/`+/g);
-        const fence = "`".repeat(runs ? Math.max(...runs.map((r) => r.length)) + 1 : 1);
+        const fence = "`".repeat((runs ?? []).reduce((longest, run) => Math.max(longest, run.length), 0) + 1);
         const pad = raw.startsWith("`") || raw.endsWith("`") ? " " : "";
         return `${fence}${pad}${raw}${pad}${fence}`;
     }
@@ -114,7 +130,10 @@ function serializeFallbackNode(node: Node): string {
     if (tag === "A") {
         const href = el.getAttribute("href");
         const inner = children();
-        return href ? `[${inner}](${href})` : inner;
+        const title = el.getAttribute("title");
+        const suffix = title ? " " + JSON.stringify(title) : "";
+        const dest = href?.replace(/[()]/g, "\\$&");
+        return dest ? `[${inner}](${dest}${suffix})` : inner;
     }
     if (/^H[1-6]$/.test(tag)) {
         const inner = children().trim();
@@ -128,23 +147,20 @@ function serializeFallbackNode(node: Node): string {
             if (child.tagName !== "LI") continue;
             const prefix = tag === "OL" ? `${start + idx}. ` : "- ";
             idx++;
-            const parts: string[] = [];
-            for (const liChild of Array.from(child.childNodes)) {
-                if (liChild.nodeType === 1 && ((liChild as HTMLElement).tagName === "UL" || (liChild as HTMLElement).tagName === "OL")) {
-                    const nested = serializeFallbackNode(liChild);
-                    if (nested) parts.push(`\n${nested}`);
-                } else {
-                    parts.push(serializeFallbackNode(liChild));
-                }
+            let text = "";
+            let previousBlock = false;
+            for (const part of Array.from(child.childNodes)) {
+                const nested = /^(UL|OL)$/.test(part.nodeName);
+                const block = nested || /^(P|DIV|BLOCKQUOTE|H[1-6])$/.test(part.nodeName);
+                const value = serializeFallbackNode(part);
+                if (!value || ((!text || previousBlock) && !value.trim())) continue;
+                if (text && (previousBlock || block)) text += nested && !previousBlock ? "\n" : "\n\n";
+                text += value;
+                previousBlock = block;
             }
-            let text = parts.join("").replace(/^\n+|\n+$/g, "");
-            if (child.firstElementChild?.matches("input[type='checkbox']")) {
-                text = text.replace(/^(\[[ xX]\])[ \t]*/, "$1 ");
-            }
-            const body = text.replace(/\n/g, `\n${" ".repeat(prefix.length)}`);
-            items.push(prefix + body);
+            items.push(formatItem(child, prefix, text));
         }
-        return items.join("\n");
+        return items.join("");
     }
     if (tag === "BLOCKQUOTE") {
         const inner = Array.from(el.childNodes)
@@ -312,6 +328,14 @@ export function readerEditRange(
         syntax = masked + rawSyntax.slice(cursor);
     }
     if (UNSUPPORTED_SYNTAX_RE.test(syntax) || UNSHOWN_LINK_RE.test(syntax)) return null;
+    // The preview substitutes a Unicode glyph for a shortcode. Rewriting the
+    // block from that glyph silently drops the author's exact name. Keep such
+    // blocks in Source, allowing harmless unknown codes and times once loaded.
+    if (hasEmojiShortcode(syntax)) {
+        const names = emojiNamesCache;
+        if (!names || Array.from(syntax.matchAll(/:([a-z0-9_+-]+):/gi)).some((match) =>
+            Object.prototype.hasOwnProperty.call(names, match[1]))) return null;
+    }
     return { start, end, source, islands };
 }
 
@@ -329,16 +353,59 @@ export function readerHtmlToMarkdown(html: string, crlf: boolean): string {
         void preloadReaderConverter().catch(() => {});
         markdown = fallbackHtmlToMarkdown(html);
     }
+    // READ-10. Adjacent text nodes and transparent spans can each contribute
+    // a single percent sign. Protect the joined output, using the same inline
+    // code boundaries as stripNoteComments, before %% can hide the next page.
+    if (markdown.includes("%%")) {
+        markdown = markdown.replace(/(`+[^`\n]*`+)|%{2,}/g,
+            (run, code) => code ? run : "&#37;".repeat(run.length));
+    }
     return crlf ? markdown.replace(/\n/g, "\r\n") : markdown;
 }
 
 /** Reject stale offsets instead of overwriting another tab or external edit. */
 export function applyReaderEdit(document: string, range: ReaderEditRange, replacement: string): string | null {
-    if (document.slice(range.start, range.end) !== range.source) return null;
+    if (!Number.isInteger(range.start) || !Number.isInteger(range.end) ||
+        range.start < 0 || range.end < range.start || range.end > document.length ||
+        document.slice(range.start, range.end) !== range.source) return null;
     return document.slice(0, range.start) + replacement + document.slice(range.end);
 }
 
 export interface ReaderChange { from: number; before: string; after: string }
+
+// READ-15. Keep the original aggregate limit even when a single edit
+// needs more than one tab's usual share. Count both sides of the diff.
+const HISTORY_TABS = 20;
+const TAB_UNITS = 1_000_000;
+export const READER_HISTORY_UNITS = HISTORY_TABS * TAB_UNITS;
+
+export function trimReaderUndo(stack: { change: ReaderChange }[]): number {
+    let first = stack.length, units = 0;
+    while (first > 0 && stack.length - first < 200) {
+        const change = stack[first - 1].change;
+        const next = units + change.before.length + change.after.length;
+        // Only the newest step may borrow space. A change larger than
+        // the entire budget remains unrecorded, as before.
+        if (next > (first === stack.length ? READER_HISTORY_UNITS : TAB_UNITS)) break;
+        units = next;
+        first--;
+    }
+    if (first) stack.splice(0, first);
+    return units;
+}
+
+/** Moving a step between Undo and Redo does not change its retained size. */
+export function rememberReaderHistory<K, H extends { units: number }>(tabs: Map<K, H>, key: K, history: H): void {
+    tabs.delete(key);
+    tabs.set(key, history);
+    let units = 0;
+    for (const tab of tabs.values()) units += tab.units;
+    for (const [id, tab] of tabs) {
+        if (tabs.size <= HISTORY_TABS && units <= READER_HISTORY_UNITS) break;
+        units -= tab.units;
+        tabs.delete(id);
+    }
+}
 
 /** Store only a changed span in undo history, not a full large note per key. */
 export function readerChange(before: string, after: string): ReaderChange | null {

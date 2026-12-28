@@ -64,28 +64,15 @@ export function deletedChunkElementAt(view: EditorView, anchor: number): HTMLEle
     }
 }
 
-/**
- * Highlight occurrence `ordinal` of `query` inside one removed chunk.
- *
- * Returns whether a highlight was actually painted, so callers can tell "shown"
- * from "scrolled but not painted" rather than guessing.
- *
- * Bails out, leaving nothing painted, when:
- *  - the query spans lines: the model counts such a match but the rendered
- *    lines are separate elements with no newline between them, so the ordinals
- *    would not line up;
- *  - the DOM yields fewer occurrences than the model did, which happens when a
- *    line is split at a change boundary mid-match (see domTextMatches'
- *    documented element-boundary limit). Painting `ranges[ordinal]` blindly
- *    there would emphasise the wrong hit;
- *  - the platform has no Custom Highlight API.
- */
+/** Paint the already checked model hit, even across split syntax spans.
+ * Never execute the user's regex again against unprobed DOM text. The
+ * literal fallback is for callers that only have an occurrence index. */
 export function highlightRemovedMatch(
     chunkEl: HTMLElement | null,
     query: string,
     caseSensitive: boolean,
     ordinal: number,
-    regex = false,
+    hit?: { text: string; from: number; to: number },
 ): boolean {
     clearRemovedHighlight();
     if (!chunkEl || !query || query.includes("\n")) return false;
@@ -94,10 +81,40 @@ export function highlightRemovedMatch(
     const H = HighlightCtor();
     if (!reg || !H) return false;
 
-    const ranges = collectDomMatches(chunkEl, query, caseSensitive, SKIP_INSIDE, regex);
-    const range = ranges[ordinal];
+    const range = hit
+        ? rangeForModelHit(chunkEl, hit)
+        : collectDomMatches(chunkEl, query, caseSensitive, SKIP_INSIDE)[ordinal];
     if (!range) return false;
 
     reg.set(HIGHLIGHT_REMOVED, new H(range));
     return true;
+}
+
+function rangeForModelHit(root: HTMLElement, hit: { text: string; from: number; to: number }): Range | null {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    let rendered = "";
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.parentElement?.closest(".cm-chunkButtons")) continue;
+        nodes.push(node as Text);
+        rendered += node.textContent ?? "";
+    }
+    // Each removed line is its own block with no newline text node.
+    // Refuse a stale or unexpected widget rather than mark another hit.
+    if (hit.text.replace(/\n/g, "") !== rendered) return null;
+    const start = hit.text.slice(0, hit.from).replace(/\n/g, "").length;
+    const end = start + hit.text.slice(hit.from, hit.to).replace(/\n/g, "").length;
+    if (start === end) return null;
+    const range = document.createRange();
+    let offset = 0;
+    for (const node of nodes) {
+        const next = offset + node.length;
+        if (start >= offset && start < next) range.setStart(node, start - offset);
+        if (end > offset && end <= next) {
+            range.setEnd(node, end - offset);
+            return range;
+        }
+        offset = next;
+    }
+    return null;
 }

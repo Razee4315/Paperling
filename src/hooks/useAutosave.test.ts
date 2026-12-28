@@ -3,6 +3,7 @@ import { act, renderHook } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useAutosave, type UseAutosaveOptions } from "./useAutosave";
+import { saveTextFile } from "../utils/fileIO";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn() }));
@@ -181,7 +182,7 @@ describe("useAutosave pre-write guard (EXT-06)", () => {
     const beforeWrite = vi.fn().mockResolvedValue(false);
     renderHook((p: UseAutosaveOptions) => useAutosave(p), { initialProps: base({ onSaved, beforeWrite }) });
     await vi.advanceTimersByTimeAsync(2000);
-    expect(beforeWrite).toHaveBeenCalledWith("C:/doc.md");
+    expect(beforeWrite).toHaveBeenCalledWith("C:/doc.md", expect.any(Function));
     expect(invoke).not.toHaveBeenCalledWith("save_file", expect.anything());
     expect(onSaved).not.toHaveBeenCalled();
   });
@@ -201,5 +202,90 @@ describe("useAutosave pre-write guard (EXT-06)", () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(invoke).not.toHaveBeenCalledWith("save_file", expect.anything());
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("does not announce or retry a save declined by its final guard before effect cleanup", async () => {
+    let finish!: (stamp: number) => void;
+    (invoke as Mock).mockImplementationOnce(() => new Promise<number>((resolve) => { finish = resolve; }));
+    const path = "C:/queued.md";
+    const earlier = saveTextFile(path, "earlier");
+    const paused = { current: false };
+    const props = base({ filePath: path, paused });
+    renderHook(() => useAutosave(props));
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // No rerender. fileIO will consult isCurrent after the older write.
+    paused.current = true;
+    finish(42);
+    await earlier;
+    await vi.advanceTimersByTimeAsync(0);
+    paused.current = false;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(props.onError).not.toHaveBeenCalled();
+    expect(props.onSaved).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("still reports a real write failure if a hold starts after dispatch", async () => {
+    let fail!: () => void;
+    (invoke as Mock).mockImplementationOnce(() => new Promise((_, reject) => {
+      fail = () => reject("full");
+    }));
+    const paused = { current: false };
+    const props = base({ paused, canRetry: () => false });
+    renderHook(() => useAutosave(props));
+    await vi.advanceTimersByTimeAsync(1500);
+    paused.current = true;
+    fail();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(props.onError).toHaveBeenCalledExactlyOnceWith("full", "C:/doc.md");
+    expect(props.onSaved).not.toHaveBeenCalled();
+  });
+
+  it("keeps a dispatched write serialized when a later waiter is cancelled (CLOSE-07)", async () => {
+    let release!: (mtime: number) => void;
+    (invoke as Mock).mockImplementationOnce(() => new Promise<number>((resolve) => { release = resolve; }));
+    const beforeWrite = vi.fn().mockResolvedValue(true);
+    const paused = { current: false };
+    const props = base({ beforeWrite, paused });
+    const { rerender } = renderHook((p: UseAutosaveOptions) => useAutosave(p), { initialProps: props });
+
+    await vi.advanceTimersByTimeAsync(1500);
+    rerender({ ...props, content: "queued" });
+    await vi.advanceTimersByTimeAsync(1500);
+    paused.current = true;
+    rerender({ ...props, enabled: false });
+    paused.current = false;
+    rerender({ ...props, content: "latest" });
+    await vi.advanceTimersByTimeAsync(1500);
+    const checksWhileWriting = beforeWrite.mock.calls.length;
+
+    release(123);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(checksWhileWriting).toBe(1);
+    expect(beforeWrite).toHaveBeenCalledTimes(2);
+    expect(props.onSaved).toHaveBeenNthCalledWith(1, 123, "new", "C:/doc.md");
+    expect(props.onSaved).toHaveBeenNthCalledWith(2, 1700000000000, "latest", "C:/doc.md");
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("checks a local note while a previous network preflight is still waiting", async () => {
+    let release!: (allowed: boolean) => void;
+    const slow = new Promise<boolean>((resolve) => { release = resolve; });
+    const beforeWrite = vi.fn((path: string) => path === "N:/slow.md" ? slow : Promise.resolve(true));
+    const { rerender } = renderHook((p: UseAutosaveOptions) => useAutosave(p), {
+      initialProps: base({ filePath: "N:/slow.md", beforeWrite }),
+    });
+    await vi.advanceTimersByTimeAsync(1500);
+    rerender(base({ filePath: "C:/fast.md", beforeWrite }));
+    await vi.advanceTimersByTimeAsync(1500);
+    const whilePending = beforeWrite.mock.calls.map(([path]) => path);
+    release(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(whilePending).toEqual(["N:/slow.md", "C:/fast.md"]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("save_file", expect.objectContaining({ path: "C:/fast.md" }));
   });
 });

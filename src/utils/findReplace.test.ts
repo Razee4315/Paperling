@@ -65,13 +65,23 @@ describe("expandReplacement", () => {
     it("reads every template the way JavaScript's own replace does (FIND-13)", () => {
         const cases: Array<[string, string]> = [["(abc)", "x abc"], ["(?<w>a)(b)?", "ab a"], ["abc", "abc"]];
         for (const [pattern, input] of cases) {
-            for (const template of ["$1", "$12", "$01", "$0", "$00", "$2", "$21", "$<w>", "$<no>", "$$1", "$&$&", "$`|$'", "$", "$<w"]) {
+            for (const template of [
+                "$1", "$12", "$01", "$0", "$00", "$2", "$21", "$<w>", "$<no>", "$$1", "$&$&", "$`|$'", "$", "$<w",
+                "$<$1>", "$<name$&>", "$<$$>", "$<missing$1", "$<w>$<$1>",
+            ]) {
                 const re = new RegExp(pattern);
                 const m = re.exec(input)!;
                 const mine = input.slice(0, m.index) + expandReplacement(m, template) + input.slice(m.index + m[0].length);
                 expect(mine, `${pattern} ${template}`).toBe(input.replace(re, template));
             }
         }
+    });
+
+    it("checks the size of an inner substitution even inside a literal named reference", () => {
+        const capture = exec("(abc)", "abc");
+        expect(expandReplacement(capture, "$<$1>")).toBe("$<abc>");
+        expect(() => expandReplacement(capture, "$<$1>", 5)).toThrow(RangeError);
+        expect(expandReplacement(exec("(?<w>abc)", "abc"), "$<$1>")).toBe("");
     });
 
     it("expands numbered capture groups", () => {
@@ -143,11 +153,10 @@ describe("replaceAllMatches", () => {
 
     it("uses native regex replacement with backreferences", () => {
         const matches = findAll("a1 b2", "([a-z])(\\d)", false, true); // [0, 3]
-        // Cursor uses the replacement template length ("$2$1" → 4), matching the
-        // existing behaviour: min(matches[0] + 4, content length).
+        // The caret follows the expanded replacement, not its template.
         expect(replaceAllMatches("a1 b2", matches, "([a-z])(\\d)", "$2$1", false, true)).toEqual({
             content: "1a 2b",
-            cursor: 4,
+            cursor: 2,
         });
     });
 
@@ -196,7 +205,19 @@ describe("isValidPattern", () => {
         expect(rep?.content).toBe("[42] [99]");
     });
 
-    it("handles non-ASCII docs (em-dash, curly quotes, emoji) via the length-preserving indexOf fast path", () => {
+    it("uses the same Unicode folding for Find, Replace and Replace All", () => {
+        const source = "Σ σ ς";
+        expect(findAll(source, "σ", false, false)).toEqual([0, 2, 4]);
+        expect(findAll(source, "σ", true, false)).toEqual([2]);
+        expect(replaceOne(source, 4, "Σ", "end", false, false)).toEqual({ content: "Σ σ end", cursor: 7 });
+        expect(replaceAllMatches(source, [0, 2, 4], "ς", "x", false, false)?.content).toBe("x x x");
+        expect(findAll("s ſ S", "s", false, false)).toEqual([0, 2, 4]);
+        expect(findAll("s S", "ſ", false, false)).toEqual([0, 2]);
+        expect(replaceOne("a ſ", 2, "s", "x", false, false)?.content).toBe("a x");
+        expect(replaceOne("a ſ", 0, "s", "x", false, false)).toBeNull();
+    });
+
+    it("keeps UTF-16 offsets in non-ASCII documents with punctuation and emoji", () => {
         const doc = "Café — it’s a café 🚀 and CAFÉ!";
         const hits = findAllMatches(doc, "café", false, false);
         expect(hits).toEqual([
@@ -229,4 +250,12 @@ it("replaces a million matches without listing them first (FIND-13)", () => {
     const result = replaceAllMatches(text, [0], "a", "bb", false, false)!;
     expect(result.content.length).toBe(3_000_000);
     expect(result.content.startsWith("bb bb ")).toBe(true);
+});
+
+it("does not replace stale plain offsets or expand beyond the available budget", () => {
+    expect(replaceOne("cat", 0, "dog", "new", false, false)).toBeNull();
+    expect(replaceOne("cat", -1, "cat", "new", false, false)).toBeNull();
+    const match = /b/.exec("abcdef")!;
+    expect(() => expandReplacement(match, "$'$'", 6)).toThrow(RangeError);
+    expect(findAllMatches("aaa", "a", false, false, 0)).toEqual([]);
 });

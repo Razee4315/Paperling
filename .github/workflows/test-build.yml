@@ -1,15 +1,15 @@
 name: Test Build
 
 # Manual TEST builds, for trying changes on a real machine without heating up
-# a dev laptop and without cutting a release. Produces the Windows installers
-# as run ARTIFACTS only: Actions tab -> Test Build -> Run workflow, then
-# download the zip from the run page (collaborators only; nothing public, no
-# tag, no version bump, no updater manifest — the in-app updater cannot see
-# these builds). For a real release use release.yml.
+# a dev laptop and without cutting a release. Produces downloadable packages
+# as run artifacts. Download the zip from the run page. Treat artifacts of
+# a public repository as public. No tag, version bump or updater manifest
+# is produced. For a real release use release.yml.
 #
-# A plain run builds Windows x64 only. Two more runners are opt-in, in the Run
+# A plain run builds Windows x64 only. Other targets are opt-in from the Run
 # workflow form or with `gh workflow run`:
 #   -f macos=true   the macOS dmg
+#   -f linux=true   the Linux x86_64 DEB, RPM and AppImage
 #   -f arm64=true   the Windows on ARM installers, plus a check that they refuse
 #                   to install on an Intel/AMD PC (INST-01)
 #   -f store=true   the Microsoft Store package instead, installed and tried on a
@@ -19,6 +19,10 @@ on:
     inputs:
       macos:
         description: "Also build the macOS dmg"
+        type: boolean
+        default: false
+      linux:
+        description: "Also build and verify the Linux x86_64 DEB, RPM and AppImage"
         type: boolean
         default: false
       arm64:
@@ -66,12 +70,8 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Build Windows bundles
-        # createUpdaterArtifacts is on in tauri.conf.json, so the build needs
-        # the signing key even though these artifacts never reach the updater.
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        run: bun run tauri build --target x86_64-pc-windows-msvc
+        # Artifact-only jobs must never receive the production updater key.
+        run: bun run tauri build --config src-tauri/tauri.test.conf.json --target x86_64-pc-windows-msvc
 
       - name: Silent install works on this PC (INST-01 must not block it)
         timeout-minutes: 5
@@ -80,9 +80,10 @@ jobs:
 
       - name: Package portable zip (verification for issue #48)
         shell: pwsh
-        run: pwsh scripts/make-portable-zip.ps1 `
-          -ExeDir "src-tauri/target/x86_64-pc-windows-msvc/release" `
-          -OutFile "dist/Paperling-portable-test.zip"
+        run: |
+          ./scripts/make-portable-zip.ps1 `
+            -ExeDir "src-tauri/target/x86_64-pc-windows-msvc/release" `
+            -OutFile "dist/Paperling-portable-test.zip"
 
       - name: Upload installers as run artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -123,10 +124,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Build Windows ARM64 bundles
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        run: bun run tauri build --target aarch64-pc-windows-msvc
+        run: bun run tauri build --config src-tauri/tauri.test.conf.json --target aarch64-pc-windows-msvc
 
       - name: Silent install works on an ARM PC
         timeout-minutes: 5
@@ -194,10 +192,11 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Build universal macOS bundle
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        run: bun run tauri build --target universal-apple-darwin
+        run: bun run tauri build --config src-tauri/tauri.test.conf.json --target universal-apple-darwin
+
+      - name: Verify the DMG contains both Intel and Apple Silicon code
+        shell: bash
+        run: bash scripts/test-macos-dmg.sh src-tauri/target/universal-apple-darwin/release/bundle/dmg
 
       - name: Upload macOS bundle as run artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -205,5 +204,79 @@ jobs:
           name: paperling-macos-universal-test
           path: |
             src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  build-linux:
+    if: ${{ inputs.linux }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        continue-on-error: true
+        with:
+          workspaces: './src-tauri -> target'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # CI-14. Native CI writes these downloads. Test Build needs extra tools,
+      # so reuse only the archives that match this runner's fresh APT plan.
+      - name: Restore Linux downloads from native CI
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/paperling-debs/*.deb
+          key: test-build-ubuntu-24-debs-v1
+          restore-keys: ci-ubuntu-24-debs-v1-
+
+      - name: Install Linux build and package inspection tools
+        shell: bash
+        run: |
+          packages=(libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+            rpm libarchive-tools desktop-file-utils file xvfb xauth dbus-daemon xdotool)
+          sudo apt-get update --error-on=any
+          cached="$HOME/.cache/paperling-debs"
+          if [[ -d "$cached" ]]; then
+            verified=$(mktemp -d)
+            if sudo apt-get -o Acquire::ForceHash=SHA256 --print-uris install -y "${packages[@]}" |
+                awk '$4 ~ /^SHA256:/ {print $2, $3, $4}' | LC_ALL=C sort -u > "$verified/plan" &&
+              python3 -I -B scripts/verified_debs.py "$cached" "$verified" "$verified/plan"; then
+              find "$verified" -type f -name '*.deb' -exec sudo install -m 0644 -t /var/cache/apt/archives -- {} +
+            else
+              echo "::warning::Ignoring the package cache. APT will fetch the dependencies."
+            fi
+          fi
+          sudo apt-get install -y "${packages[@]}"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.0"
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build unsigned Linux bundles
+        run: bun run tauri build --config src-tauri/tauri.test.conf.json --bundles deb,rpm,appimage -- --locked
+
+      - name: Verify Linux packages and open a note from the extracted DEB
+        shell: bash
+        run: bash scripts/test-linux-packages.sh --tauri src-tauri/target/release/bundle --smoke
+
+      - name: Upload Linux packages as run artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: paperling-linux-x64-test
+          path: |
+            src-tauri/target/release/bundle/deb/*_amd64.deb
+            src-tauri/target/release/bundle/rpm/*.x86_64.rpm
+            src-tauri/target/release/bundle/appimage/*_amd64.AppImage
           if-no-files-found: error
           retention-days: 14

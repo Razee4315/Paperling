@@ -113,3 +113,11 @@ describe("highlightRemovedMatch", () => {
         expect(painted()).toBeUndefined();
     });
 });
+
+it("uses exact UTF-16 offsets across nested spans without re-running a regex", () => {
+    const el = chunk(["İ cat", "İ <em>ca</em>t"]);
+    const source = "İ cat\nİ cat\n";
+    expect(highlightRemovedMatch(el, "c.t", false, 1, { text: source, from: 8, to: 11 })).toBe(true);
+    expect(painted()?.ranges[0].toString()).toBe("cat");
+    expect(highlightRemovedMatch(el, "c.t", false, 1, { text: "stale", from: 0, to: 3 })).toBe(false);
+});

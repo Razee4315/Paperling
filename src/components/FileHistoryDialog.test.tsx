@@ -3,6 +3,12 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { FileHistoryDialog } from "./FileHistoryDialog";
 import type { Snapshot } from "../utils/fileHistory";
 
+const platform = vi.hoisted(() => ({ IS_MOBILE: false }));
+vi.mock("../utils/platform", async (original) => ({
+    ...await original<typeof import("../utils/platform")>(),
+    get IS_MOBILE() { return platform.IS_MOBILE; },
+}));
+
 const list = vi.hoisted(() => vi.fn());
 vi.mock("../utils/fileHistory", () => ({ fileHistory: { list } }));
 
@@ -15,13 +21,36 @@ const open = (current: string, onRestore = vi.fn()) => {
     return onRestore;
 };
 
-afterEach(() => { cleanup(); list.mockReset(); });
+afterEach(() => { cleanup(); list.mockReset(); platform.IS_MOBILE = false; });
 
 describe("FileHistoryDialog (HIST-01)", () => {
     it("explains an empty history", async () => {
         list.mockResolvedValue([]);
         open("text");
+        expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
         expect(await screen.findByText(/No earlier versions yet/)).toBeTruthy();
+    });
+
+    it("exposes the full path without hovering and starts above the comparison on a phone", async () => {
+        platform.IS_MOBILE = true;
+        const path = "/files/" + "folder-".repeat(22) + "/a.md";
+        const onClose = vi.fn();
+        const onRestore = vi.fn();
+        list.mockResolvedValue([snap(2, "current"), snap(1, "earlier")].map((item) => ({ ...item, path })));
+        render(<FileHistoryDialog isOpen path={path} fileName="a.md" current="current" onRestore={onRestore} onClose={onClose} />);
+        const dialog = screen.getByRole("dialog", { name: "File history: a.md" });
+        expect(screen.getByText(path)).toBeVisible();
+        expect(dialog).toHaveAccessibleDescription(/folder-.*a\.md Kept on this device/);
+        await screen.findByRole("list", { name: "Versions" });
+        expect(dialog).toHaveFocus();
+        const restore = screen.getByRole("button", { name: "Restore this version" });
+        fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+        expect(restore).toHaveFocus();
+        fireEvent.keyDown(restore, { key: "Tab" });
+        expect(screen.getByRole("button", { pressed: false })).toHaveFocus();
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(onRestore).not.toHaveBeenCalled();
     });
 
     it("starts on the newest version that differs, and restores it", async () => {
@@ -46,5 +75,22 @@ describe("FileHistoryDialog (HIST-01)", () => {
         open("same");
         await screen.findByText("Same as your current text");
         expect((screen.getByRole("button", { name: "Restore this version" }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it("clears previous restore targets before the next list arrives and names the keyboard-readable comparison", async () => {
+        list.mockResolvedValueOnce([snap(1, "previous")]).mockReturnValueOnce(new Promise(() => {}));
+        const props = { isOpen: true, current: "now", onRestore: vi.fn(), onClose: vi.fn() };
+        const { rerender } = render(<FileHistoryDialog {...props} path="/a.md" fileName="a.md" />);
+        await screen.findByRole("list", { name: "Versions" });
+        // HIST-12. VersionDiff mounts CodeMirror in an effect after the
+        // list renders. Wait for the labelled comparison itself.
+        const diff = await screen.findByLabelText(/^a\.md · /, { selector: ".cm-content" });
+        expect(diff).toHaveAttribute("tabindex", "0");
+        expect(diff).toHaveAttribute("aria-readonly", "true");
+        expect(diff).toHaveAccessibleDescription(/Kept on this device/);
+        rerender(<FileHistoryDialog {...props} path="/b.md" fileName="b.md" />);
+        expect(diff).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Restore this version" })).toBeDisabled();
+        expect(screen.queryByRole("list")).toBeNull();
     });
 });

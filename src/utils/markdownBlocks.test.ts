@@ -55,6 +55,78 @@ describe("splitMarkdownBlocks (PERF-02)", () => {
         expect(splitMarkdownBlocks("See[^1].\n\n[^1]: note")).toBeNull();
     });
 
+    it.each(["```", "~~~"])("splits around literal footnotes inside %s fences (PERF-D4)", (marker) => {
+        const fence = marker + marker[0];
+        const example = [fence + "md", marker, "", "[^1]: literal", fence].join("\n");
+        const note = "Intro\n\n" + example + "\n\n# End";
+        const parts = splitMarkdownBlocks(note, 0)!;
+        expect(parts.map((block) => block.text)).toEqual(["Intro", example, "# End"]);
+        expect(parts.map((block) => block.lineOffset)).toEqual([0, 2, 8]);
+        expect(splitMarkdownBlocks(note + "\n\nLive[^2]\n\n  [^2]: real")).toBeNull();
+    });
+
+    it("keeps the whole document for invalid fences and ambiguous container boundaries", () => {
+        expect(splitMarkdownBlocks("Live[^x]\n\n```info`here\n\n[^x]: real")).toBeNull();
+        expect(splitMarkdownBlocks("- item\n  ```\n[^x]: real")).toBeNull();
+        expect(splitMarkdownBlocks("<pre>\n```\n</pre>\n\nLive[^x]\n\n[^x]: real")).toBeNull();
+    });
+
+    it("keeps a cross-section footnote after a literal fence inside raw HTML", () => {
+        const intro = "Read[^x]\n\n# Example\n\n<p>\n~~~\n</p>\n\n";
+        expect(splitMarkdownBlocks(intro + "[^x]: real")).toBeNull();
+        expect(splitMarkdownBlocks("Read[^x]\n\n   <p>\n~~~\n   </p>\n\n[^x]: real")).toBeNull();
+        expect(splitMarkdownBlocks(intro + "~~~\n\n~~~\n\n[^x]: real")).toBeNull();
+        const example = "Code:\n~~~\n[^x]: literal\n~~~";
+        expect(texts("<p>Intro</p>\n\n" + example)).toEqual(["<p>Intro</p>", example]);
+    });
+
+    it.each(["<p>\n~~~\n</p>", "<p>Intro</p>\n~~~", '<span title=">">\n~~~\n</span>', "<pre>\n\n~~~\n</pre>"])(
+        "finds link definitions after a literal fence in %s", (html) => {
+            const read = "Read [a][d].", definition = "[d]: https://example.com";
+            const parts = texts([read, html, definition].join("\n\n"))!;
+            expect(parts[0]).toBe(read + "\n\n" + definition);
+            expect(parts[1]).toBe(html);
+        },
+    );
+
+    it.each(["# Heading", "Heading\n===", "***", "~~~\n~~~"])(
+        "allows a complete tag after %s without a blank line", (prefix) => {
+            expect(splitMarkdownBlocks("Read[^x]\n\n" + prefix + "\n<span>\n~~~\n</span>\n\n[^x]: real")).toBeNull();
+        },
+    );
+
+    it.each(["    code", "\tcode", "  \tcode\n    second"])(
+        "keeps cross-section footnotes when HTML follows indented code %j (PERF-D6)", (code) => {
+            const note = "Read[^x]\n\n# H\n\n" + code + "\n<span>\n~~~\n</span>\n\n[^x]: real";
+            expect(splitMarkdownBlocks(note)).toBeNull();
+        },
+    );
+
+    it.each(["</span extra>", "</span/>", "text\n    continuation\n<span>", "text\n\tcontinuation\n<span>"])(
+        "keeps a fenced heading literal after %j with default grouping (PERF-D6)", (prefix) => {
+            const example = prefix + "\n~~~\n\n# literal\n\n~~~";
+            expect(splitMarkdownBlocks(example)?.map((block) => block.text)).toEqual([example]);
+        },
+    );
+
+    it("allows whitespace after the name of a complete closing tag", () => {
+        expect(splitMarkdownBlocks("Read[^x]\n\n# H\n</span  >\n~~~\n\n[^x]: real")).toBeNull();
+    });
+
+    it("leaves a tag after an ambiguous loose-list continuation to the full parser", () => {
+        const note = "- item\n\n    continuation\n  <span>\n~~~\n\n# literal\n\n~~~";
+        expect(splitMarkdownBlocks(note)).toBeNull();
+        expect(splitMarkdownBlocks(note, 0)).toBeNull();
+        expect(texts("- item\n\n    continuation\n\n# Real")).toEqual(["- item\n\n    continuation", "# Real"]);
+    });
+
+    it.each(["<https://example.com>", "<name@example.com>", "<span>inline</span>", "text\n<span>"])(
+        "recognizes a real fence after %s", (text) => {
+            const example = text + "\n~~~\n\n[^x]: literal\n~~~";
+            expect(texts(example + "\n\nafter")).toEqual([example, "after"]);
+        },
+    );
+
     it("appends link reference definitions to blocks that might use them", () => {
         const blocks = splitMarkdownBlocks("Read [the docs][d].\n\nNo links here.\n\n[d]: https://example.com", 0)!;
         expect(blocks[0].text).toBe("Read [the docs][d].\n\n[d]: https://example.com");

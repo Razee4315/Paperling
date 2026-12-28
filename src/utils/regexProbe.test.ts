@@ -35,3 +35,27 @@ describe("isRegexTooSlow (FIND-10)", () => {
         expect(workers).toHaveLength(before);
     });
 });
+
+it("never runs unchecked expressions when a worker cannot start or fails", async () => {
+    vi.stubGlobal("Worker", undefined);
+    expect(await isRegexTooSlow(["a"], "(a?){30}b", false)).toBe(true);
+    vi.useFakeTimers();
+    stubWorker();
+    const cold = isRegexTooSlow(["a"], "a?b", false);
+    vi.advanceTimersByTime(5000);
+    expect(await cold).toBe(true);
+    const failed = isRegexTooSlow(["a"], "(a)+b", false);
+    workers.at(-1)!.onmessage!({ data: "failed" });
+    expect(await failed).toBe(true);
+});
+
+it("settles superseded probes and ignores late worker replies", async () => {
+    stubWorker();
+    const first = isRegexTooSlow(["a"], "(a?){30}b", true);
+    const oldWorker = workers.at(-1)!;
+    const second = isRegexTooSlow(["b"], "b+", true);
+    expect(await first).toBe(true);
+    oldWorker.onmessage!({ data: "done" });
+    workers.at(-1)!.onmessage!({ data: "done" });
+    expect(await second).toBe(false);
+});

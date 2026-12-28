@@ -1,21 +1,24 @@
-import { Children, useEffect, useRef, useState, useCallback, type ReactNode } from "react";
+import { CloseIcon } from "./CloseIcon";
+import { Children, Fragment, useId, useLayoutEffect, type KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState, useCallback, type ReactNode } from "react";
+import { flushSync } from "react-dom";
+import { useAppearanceKeys, ZoomButtons } from "./SettingsMenu";
 import { useTheme, ACCENT_CHOICES, type Theme, type FontFamily, type FontSize } from "../context/ThemeContext";
-import { ShortcutSettings } from "./ShortcutSettings";
+import { ShortcutSettings, shortcutMatches } from "./ShortcutSettings";
 import { getInstalledFontFamilies } from "../utils/fontDiscovery";
 import { PRIVACY_URL, REPORT_AI_URL } from "../config/links";
 import { IS_MOBILE } from "../utils/platform";
 import type { TextDirection } from "../utils/textDirection";
-import { isMac } from "../config/keybindings";
+import { aiShortcutLabel, isMac } from "../config/keybindings";
 import {
     getTypewriterMode, setTypewriterMode,
     getToolbarEnabled, setToolbarEnabled,
-    getAIConfig, setAIConfig, flushPendingAIKey,
+    getAIConfig, setAIConfig, flushPendingAIKey, confirmAIKey, hasPendingAIKey,
     getAIEnabled, setAIEnabled,
-    initAIKey, deleteChatSessions,
+    clearAIKey, initAIKey, deleteChatSessions,
     getWordWrap, setWordWrap,
     getCodeFolding, setCodeFolding,
     getAutoCloseBrackets, setAutoCloseBrackets,
-    getCustomCss, setCustomCss,
+    getCustomCss, setCustomCss, MAX_CUSTOM_CSS_CHARS,
     getFileHistory, setFileHistory,
     getSpellCheck, setSpellCheck,
     getLivePreview, setLivePreview,
@@ -37,20 +40,21 @@ import {
     getAIIconAnimation, setAIIconAnimation,
 } from "../utils/persistence";
 import { matchProvider, visibleProviders, type AIProvider } from "../utils/aiProviders";
-import { attachFocusTrap } from "../utils/focusTrap";
+import { attachFocusTrap, dismissOnEscape } from "../utils/focusTrap";
 import {
     changeLocale,
     detectSystemLocale,
     LOCALES,
     LOCALE_NAMES,
-    t,
+    resolveLocale,
+    t, tEn,
     useI18n,
-    useLocalePreference,
     type LocalePreference,
     type TKey,
 } from "../i18n";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { isValidEndpoint, endpointLeaksKey, runAIAction } from "../utils/aiAssist";
+import { normalizeAIEndpoint } from "../utils/aiEndpoint";
 import mascotWave from "../assets/mascot/mascot-wave.png";
 import {
     ReadingWidthDefaultIcon,
@@ -59,14 +63,13 @@ import {
     ReadingWidthDiagram,
 } from "./ReadingWidthIcons";
 
-// Platform-aware AI shortcut hint (Windows/Linux: Alt+J; macOS: ⌘J). Windows
-// can't use Ctrl+J because WebView2 reserves it for its Downloads UI.
-const IS_MAC = typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent || "");
-const AI_SHORTCUT = IS_MAC ? "⌘J" : "Alt+J";
-
 interface SettingsModalProps {
     isOpen: boolean;
     onClose: () => void;
+    /** The focus trap remembers the opener. The shell may now become inert. */
+    onReady?: () => void;
+    /** The disk conflict owns Back. Keep this form mounted until it is resolved. */
+    coveredByConflict?: boolean;
     /** Section to show first: an AI error's "Open settings" goes to AI. SET-12. */
     initialSection?: SettingsSection;
 }
@@ -79,27 +82,9 @@ const sections: Array<{ id: SettingsSection; labelKey: TKey; icon: string }> = [
     { id: "appearance", labelKey: "settings.sectionAppearance", icon: "palette" },
     { id: "editor", labelKey: "settings.sectionEditor", icon: "edit" },
     { id: "shortcuts", labelKey: "settings.sectionShortcuts", icon: "keyboard" },
-    { id: "ai", labelKey: "settings.sectionAi", icon: "auto_awesome" },
+    { id: "ai", labelKey: "settings.sectionAi", icon: "add_comment" },
     { id: "about", labelKey: "settings.sectionAbout", icon: "info" },
 ];
-
-// Settings-search synonyms live in the dictionary (SET-05): they have to be
-// searchable in the language being read, so "主题" finds the theme row exactly
-// like "theme" does. Translated keywords are appended to the English ones, so
-// either language keeps working from either UI language, and the search still
-// jumps to the first matching section ("vim" from Appearance finds the Editor
-// rows). Kept dictionary-driven across the upstream 1.2.0 merge.
-// The names printed on the rows are searchable too: "reading width", copied
-// straight off the screen, used to answer "No settings match". SET-07.
-const SECTION_LABELS: Record<SettingsSection, TKey[]> = {
-    appearance: ["settings.sectionAppearance", "settings.language", "settings.theme", "settings.themeSystem", "settings.themeLight", "settings.themePaper", "settings.themeGraphite", "settings.themeDark", "settings.themeNord", "settings.themeMidnight", "settings.themeDracula", "settings.accentColor", "settings.font", "settings.fontSize"],
-    editor: ["settings.sectionEditor", "settings.toolbar", "settings.livePreview", "settings.spellCheck", "settings.autoCloseBrackets", "settings.wordWrap", "settings.folding", "settings.typewriter", "settings.vim", "settings.autosave", "settings.openInReader", "settings.keepHistory", "settings.clearHistory", "settings.reopenSession", "settings.readingWidth", "settings.readableLength", "settings.readerEditing", "settings.remoteImages", "settings.textDirection", "settings.directionChord", "settings.zenMode", "settings.customCss"],
-    shortcuts: ["settings.sectionShortcuts"],
-    ai: ["settings.sectionAi", "settings.aiProvider", "settings.aiEndpoint", "settings.aiModel", "settings.aiApiKey", "settings.aiHistoryDepth"],
-    about: ["settings.sectionAbout"],
-};
-const sectionKeywords = (id: SettingsSection): string =>
-    `${t(`settings.keywords.${id}` as TKey)} ${SECTION_LABELS[id].map((key) => t(key)).join(" ")}`.toLowerCase();
 
 // Theme names are translated; the ones that are proper nouns (Nord, Dracula)
 // simply read the same in every language.
@@ -133,6 +118,147 @@ const fontSizes: Array<{ id: FontSize; nameKey: TKey; sample: number }> = [
     { id: "xlarge", nameKey: "settings.fontSizeXlarge", sample: 20 },
 ];
 
+// SET-14: use one index for both section navigation and row filtering.
+// Previously “Fira Sans” matched its row but missed the section and vice versa.
+const editorGroups = ["groupWriting", "groupSaving", "groupReading"] as const;
+type EditorGroup = typeof editorGroups[number];
+
+interface SearchRow {
+    id: TKey;
+    section: "appearance" | "editor";
+    aliases: string;
+    group?: EditorGroup;
+    hint?: TKey;
+    labels?: TKey[];
+    hidden?: boolean;
+}
+const rows: SearchRow[] = [
+    { id: "settings.language", section: "appearance", hint: "settings.languageHint", aliases: "language interface english chinese spanish español french français german deutsch japanese 日本語 korean 한국어 portuguese português" },
+    { id: "settings.theme", section: "appearance", hint: "settings.themeSystemHint", aliases: "theme color colour system auto dark light paper dracula graphite nord midnight", labels: ["settings.themeSystem", ...themes.map((theme) => theme.nameKey)] },
+    { id: "settings.accentColor", section: "appearance", aliases: "theme accent color colour", labels: ["settings.accentThemeDefault", "settings.accentBlue", "settings.accentViolet", "settings.accentMagenta", "settings.accentGreen", "settings.accentAmber", "settings.accentOrange", "settings.accentCyan"] },
+    { id: "settings.font", section: "appearance", aliases: "font typeface custom font inter merriweather lora source serif fira sans", labels: ["settings.fontCustom", "settings.fontCustomKind", "settings.fontCustomAria", "settings.fontKindSans", "settings.fontKindSerif"] },
+    { id: "settings.fontSize", section: "appearance", aliases: "font size text size large small", labels: ["settingsMenu.textSize", ...fontSizes.map((size) => size.nameKey)] },
+    { id: "settingsMenu.zoom", section: "appearance", hint: "settings.zoomHint", aliases: "zoom magnify scale enlarge shrink", labels: ["shortcuts.item.zoomIn", "shortcuts.item.zoomOut", "shortcuts.item.zoomReset"] },
+    { id: "settings.toolbar", section: "editor", group: "groupWriting", hint: "settings.toolbarHint", aliases: "toolbar", hidden: IS_MOBILE },
+    { id: "settings.livePreview", section: "editor", group: "groupWriting", hint: "settings.livePreviewHint", aliases: "live preview hide markdown symbols syntax wysiwyg" },
+    { id: "settings.spellCheck", section: "editor", group: "groupWriting", hint: "settings.spellCheckHint", aliases: "spell check" },
+    { id: "settings.autoCloseBrackets", section: "editor", group: "groupWriting", hint: "settings.autoCloseBracketsDesc", aliases: "auto close auto-close brackets quotes parentheses pairs matching" },
+    { id: "settings.wordWrap", section: "editor", group: "groupWriting", hint: "settings.wordWrapHint", aliases: "word wrap" },
+    { id: "settings.folding", section: "editor", group: "groupWriting", hint: "settings.foldingHint", aliases: "folding fold collapse arrows gutter", hidden: IS_MOBILE },
+    { id: "settings.typewriter", section: "editor", group: "groupWriting", hint: "settings.typewriterHint", aliases: "typewriter", hidden: IS_MOBILE },
+    { id: "settings.vim", section: "editor", group: "groupWriting", hint: "settings.vimHint", aliases: "vim" },
+    { id: "settings.autosave", section: "editor", group: "groupSaving", hint: "settings.autosaveHint", aliases: "autosave auto save" },
+    { id: "settings.openInReader", section: "editor", group: "groupSaving", hint: "settings.openInReaderHint", aliases: "open files in reader mode" },
+    { id: "settings.keepHistory", section: "editor", group: "groupSaving", hint: "settings.keepHistoryHint", aliases: "file history versions local backup recover restore timeline" },
+    { id: "settings.clearHistory", section: "editor", group: "groupSaving", hint: "settings.clearHistoryHint", aliases: "file history versions clear delete privacy" },
+    { id: "settings.reopenSession", section: "editor", group: "groupSaving", hint: "settings.reopenSessionHint", aliases: "reopen last session launch startup recovery" },
+    { id: "settings.readingWidth", section: "editor", group: "groupReading", hint: "settings.readingWidthHint", aliases: "readable line length preview reading width column custom full default", labels: ["settings.readableLength", "settings.readingWidthDefault", "settings.readingWidthFull", "settings.readingWidthCustom"] },
+    { id: "settings.readerEditing", section: "editor", group: "groupReading", hint: "settings.readerEditingHint", aliases: "edit reader wysiwyg rich text" },
+    { id: "settings.remoteImages", section: "editor", group: "groupReading", hint: "settings.remoteImagesHint", aliases: "load remote images privacy badges" },
+    { id: "settings.textDirection", section: "editor", group: "groupReading", hint: "settings.textDirectionHint", aliases: "text direction right to left rtl ltr arabic hebrew persian urdu", labels: ["settings.directionLtr", "settings.directionRtl", "settings.directionAuto"] },
+    { id: "settings.directionChord", section: "editor", group: "groupReading", hint: "settings.directionChordHint", aliases: "text direction right to left rtl ltr ctrl shift chord", hidden: IS_MOBILE || isMac },
+    { id: "settings.zenMode", section: "editor", group: "groupReading", hint: "settings.zenModeHint", aliases: "zen mode" },
+    { id: "settings.customCss", section: "editor", group: "groupReading", hint: "settings.customCssHint", aliases: "custom css style stylesheet theme" },
+];
+const visibleSections = sections.filter(({ id }) => !IS_MOBILE || (id !== "ai" && id !== "shortcuts"));
+const aiLabels: TKey[] = ["settings.aiEnable", "settings.aiProvider", "settings.aiEndpoint", "settings.aiModel", "settings.aiApiKey", "settings.aiHistoryDepth", "settings.aiClearChats", "settings.aiClearKey", "settings.aiTest", "aiPanel.reportHint"];
+const aboutLabels: TKey[] = ["settings.aboutPrivacy", "settings.aboutLicences", "settings.aboutCreatedBy"];
+if (!IS_MOBILE) aboutLabels.push("settings.aboutReplayTour");
+
+function searchSettings(query: string, endpoint: string, aiEnabled: boolean) {
+    const q = query.trim().toLowerCase();
+    const includes = (text: string) => text.toLowerCase().includes(q);
+    const label = (id: TKey) => includes(t(id)) || includes(tEn(id));
+    const hits = new Set<SettingsSection>();
+    const matchingRows = new Set<TKey>();
+    let shortcutRowFilter = "";
+    // A section name should show the whole section even if one hint contains it.
+    const exact = (key: TKey) => t(key).toLowerCase() === q || tEn(key).toLowerCase() === q;
+    const section = q && visibleSections.find((s) => exact(s.labelKey));
+    const group = q && editorGroups.find((id) => exact(`settings.${id}`));
+    if (section) {
+        hits.add(section.id);
+    } else if (group) {
+        hits.add("editor");
+        for (const row of rows) if (!row.hidden && row.group === group) matchingRows.add(row.id);
+    } else if (q) {
+        for (const section of visibleSections) {
+            if (label(section.labelKey)) hits.add(section.id);
+        }
+        // "Saving" reaches "Saving and files", but "read" must also find
+        // "Open files in reader mode" outside the Reading group.
+        // Two characters can be a whole word in East Asian translations.
+        const minimum = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(q) ? 2 : 3;
+        const prefixes: EditorGroup[] = q.length < minimum ? [] : editorGroups.filter((id) => {
+            const key = `settings.${id}` as const;
+            return [t(key), tEn(key)].some((title) => title.toLowerCase().startsWith(q));
+        });
+        // Labels and aliases come first. The translated explanations help
+        // with questions like "IP address" without matching hidden phone rows.
+        const hints: SearchRow[] = [];
+        for (const row of rows) {
+            if (row.hidden) continue;
+            if ((row.group && prefixes.includes(row.group))
+                || includes(row.aliases) || label(row.id) || row.labels?.some(label)
+                || (row.id === "settings.language" && Object.values(LOCALE_NAMES).some(includes))
+                || (row.id === "settings.font" && fonts.some(({ name }) => includes(name)))) {
+                matchingRows.add(row.id);
+                hits.add(row.section);
+            } else if (row.hint && label(row.hint)) hints.push(row);
+        }
+        if (!matchingRows.size) {
+            for (const row of hints) {
+                matchingRows.add(row.id);
+                hits.add(row.section);
+            }
+        }
+        if (!IS_MOBILE) {
+            const animationMatch = aiEnabled && (label("settings.aiAnimateIcon") || label("settings.aiAnimateIconHint"));
+            if (animationMatch || aiLabels.some(label) || visibleProviders(endpoint).some((p) => includes(p.name))) hits.add("ai");
+            if (shortcutMatches(q)) {
+                hits.add("shortcuts");
+                shortcutRowFilter = query;
+            }
+        }
+        if (aboutLabels.some(label) || (!IS_MOBILE && label("settings.keywords.tour"))) hits.add("about");
+        // A synonym without a one-to-one row label opens a whole section.
+        // Don't send a phone user to an unavailable desktop-only control.
+        for (const { id } of visibleSections) {
+            if (IS_MOBILE && id === "editor") continue;
+            if (label(`settings.keywords.${id}` as TKey)) hits.add(id);
+        }
+    }
+    const matches = (id: TKey) => {
+        const row = rows.find((item) => item.id === id);
+        return !!row && !row.hidden && (!q || matchingRows.has(id)
+            || (hits.has(row.section) && !rows.some((item) => item.section === row.section && matchingRows.has(item.id))));
+    };
+    return { hits, matches, noResults: !!q && !hits.size, shortcutRowFilter };
+}
+
+function navigateRadios(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (e.altKey || e.metaKey || e.ctrlKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
+    const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]:enabled'));
+    const current = buttons.indexOf(e.target as HTMLButtonElement);
+    if (current < 0) return;
+    let next = current;
+    switch (e.key) {
+        case "ArrowDown": next++; break;
+        case "ArrowUp": next--; break;
+        case "ArrowRight": case "ArrowLeft":
+            next += (e.key === "ArrowRight") !== (getComputedStyle(e.currentTarget).direction === "rtl") ? 1 : -1;
+            break;
+        case "Home": next = 0; break;
+        case "End": next = buttons.length - 1; break;
+        default: return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    const button = buttons[(next + buttons.length) % buttons.length];
+    button.focus();
+    button.click();
+}
+
 interface ToggleRowProps {
     label: string;
     description: string;
@@ -142,12 +268,12 @@ interface ToggleRowProps {
 
 /** A titled card of setting rows. Renders nothing when the search filter has
  *  hidden every row inside it. SET-06. */
-function SettingsGroup({ title, children }: { title: string; children: ReactNode }) {
+function SettingsGroup({ id, title, children }: { id: string; title: string; children: ReactNode }) {
     const rows = Children.toArray(children);
     if (rows.length === 0) return null;
     return (
         <section>
-            <h3 className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-2">{title}</h3>
+            <h3 id={id} tabIndex={-1} className="scroll-mt-4 rounded-[var(--radius-sm)] mb-2 text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
             <div className="rounded-[var(--radius-lg)] border border-[var(--border)] divide-y divide-[var(--border-subtle)] overflow-hidden">
                 {rows}
             </div>
@@ -155,7 +281,7 @@ function SettingsGroup({ title, children }: { title: string; children: ReactNode
     );
 }
 
-const openLink = (url: string) => { openUrl(url).catch(() => { window.open(url, "_blank"); }); };
+const openLink = (url: string) => { openUrl(url).catch(() => { window.open(url, "_blank", "noopener,noreferrer"); }); };
 
 /** The licences of everything that ships inside the app. They have to come with
  *  it, not only sit in the repository. LEGAL-01. */
@@ -177,44 +303,87 @@ function ThirdPartyNotices() {
 }
 
 /** Deletes something for good, so the first press only asks. SET-13. */
-function ClearButton({ label, onClear }: { label: string; onClear: () => void | Promise<void> }) {
+function ClearButton({ label, onClear, cancelRequest, failureKey = "settings.clearFailed" }: {
+    label: string; onClear: () => void | Promise<void>; failureKey?: TKey;
+    cancelRequest: { current: (() => void) | null };
+}) {
     const { t } = useI18n();
-    const [state, setState] = useState<"idle" | "asking" | "busy" | "done">("idle");
-    return (
+    const [state, setState] = useState<"idle" | "asking" | "busy" | "done" | "failed">("idle");
+    const button = useRef<HTMLButtonElement>(null);
+    const errorId = useId();
+    useEffect(() => {
+        if (state !== "done") return;
+        const reset = window.setTimeout(() => setState("idle"), 2400);
+        return () => window.clearTimeout(reset);
+    }, [state]);
+    useLayoutEffect(() => {
+        if (!IS_MOBILE || state !== "asking") return;
+        const cancel = () => {
+            // SET-18. Restore the original accessible name before focus.
+            flushSync(() => setState("idle"));
+            button.current?.focus({ preventScroll: true });
+        };
+        cancelRequest.current = cancel;
+        return () => {
+            if (cancelRequest.current === cancel) cancelRequest.current = null;
+        };
+    }, [cancelRequest, state]);
+    const trigger = (
         <button
+            ref={button}
             type="button"
+            aria-busy={state === "busy"}
+            aria-describedby={state === "failed" ? errorId : undefined}
             aria-label={state === "asking" ? `${t("search.confirm")}: ${label}` : label}
-            onClick={async () => {
-                if (state === "busy") return;
+            onKeyDown={(event) => {
+                // A held Enter generates multiple native clicks with detail
+                // zero. Confirmation needs a separate key press. SET-15.
+                if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+            }}
+            onClick={async (event) => {
+                if (state === "busy" || event.detail > 1) return;
                 if (state !== "asking") { setState("asking"); return; }
                 setState("busy");
                 try { await onClear(); setState("done"); }
-                catch (error) {
-                    console.error("Could not delete:", error);
-                    window.dispatchEvent(new CustomEvent("paperling:notify", { detail: { messageKey: "settings.clearFailed", type: "error" } }));
-                    setState("idle");
+                catch {
+                    // A toast outside the modal can be inaccessible. Keep
+                    // the error here unless the row has already closed.
+                    if (button.current?.isConnected) setState("failed");
+                    else window.dispatchEvent(new CustomEvent("paperling:notify", { detail: { messageKey: failureKey, type: "error" } }));
                 }
             }}
             onBlur={() => setState((s) => (s === "asking" ? "idle" : s))}
             className={`shrink-0 px-2.5 py-1 text-xs rounded-[var(--radius-sm)] border hover:bg-[var(--bg-hover)] ${state === "asking" ? "border-[var(--danger)] text-[var(--danger)]" : "border-[var(--border)] text-[var(--text-secondary)]"}`}
         >
-            {state === "asking" || state === "busy" ? t("search.confirm") : state === "done" ? <span role="status">{t("settings.cleared")}</span> : t("settings.clear")}
+            {state === "busy" ? t("common.loading") : state === "asking" ? t("search.confirm") : state === "done" ? <span role="status">{t("settings.cleared")}</span> : t("settings.clear")}
         </button>
+    );
+    return (
+        <div className="flex max-w-[50%] flex-col items-end gap-1">
+            {trigger}
+            {state === "failed" && <span id={errorId} role="alert" className="text-xs text-[var(--danger)]">{t(failureKey)}</span>}
+        </div>
     );
 }
 
 function ToggleRow({ label, description, checked, onChange }: ToggleRowProps) {
+    const hintId = useId();
     return (
         <button
             type="button"
             role="switch"
             aria-checked={checked}
+            aria-label={label}
+            aria-describedby={hintId}
             onClick={() => onChange(!checked)}
-            className="group w-full flex items-center justify-between gap-4 px-3.5 py-3 hover:bg-[var(--bg-hover)] transition-colors text-left"
+            className="group w-full flex items-center justify-between gap-4 focus-visible:-outline-offset-2 px-3.5 py-3 hover:bg-[var(--bg-hover)] transition-colors text-left"
         >
             <div className="flex flex-col items-start min-w-0">
                 <span className="text-sm font-medium text-[var(--text-primary)]">{label}</span>
-                <span className="text-[11px] text-[var(--text-muted)] mt-0.5">{description}</span>
+                <span id={hintId} className="text-[11px] text-[var(--text-muted)] mt-0.5">{description}</span>
             </div>
             <span
                 className={`relative inline-block w-[42px] h-[24px] rounded-full shrink-0 transition-colors duration-200 ${checked ? "bg-[var(--accent)]" : "bg-[var(--text-muted)]/45 group-hover:bg-[var(--text-muted)]/60"}`}
@@ -253,7 +422,7 @@ function SegmentedRow<T extends string>({ id, labelKey, hint, value, options, on
                 <span id={id} className="text-sm font-medium text-[var(--text-primary)]">{t(labelKey)}</span>
                 <span className="text-[11px] text-[var(--text-muted)] mt-0.5">{hint}</span>
             </div>
-            <div role="radiogroup" aria-labelledby={id} className="flex flex-wrap min-w-0 rounded-[var(--radius-md)] border border-[var(--border)] overflow-hidden">
+            <div role="radiogroup" onKeyDown={navigateRadios} aria-labelledby={id} className="flex flex-wrap min-w-0 rounded-[var(--radius-md)] border border-[var(--border)] overflow-hidden">
                 {options.map((o) => {
                     const active = value === o.id;
                     return (
@@ -262,6 +431,7 @@ function SegmentedRow<T extends string>({ id, labelKey, hint, value, options, on
                             type="button"
                             role="radio"
                             aria-checked={active}
+                            tabIndex={active ? 0 : -1}
                             onClick={() => onChange(o.id)}
                             className={`px-2.5 py-1 text-xs font-medium transition-colors ${active
                                 ? "bg-[var(--accent)] text-[var(--accent-text)]"
@@ -317,6 +487,7 @@ function ReadingWidthRow({
     onCustomPxCommit: (px: number) => void;
 }) {
     const { t } = useI18n();
+    const slider = useRef<HTMLInputElement>(null);
     const displayLabel = mode === "full" ? "100%" : `${mode === "custom" ? customPx : READING_WIDTH_DEFAULT_PX} px`;
     return (
         <div className="w-full px-3.5 py-3 space-y-2.5">
@@ -325,7 +496,7 @@ function ReadingWidthRow({
                     <span id="setting-reading-width" className="text-sm font-medium text-[var(--text-primary)]">{t("settings.readingWidth")}</span>
                     <span className="text-[11px] text-[var(--text-muted)] mt-0.5">{t("settings.readingWidthHint")}</span>
                 </div>
-                <div role="radiogroup" aria-labelledby="setting-reading-width" className="flex flex-wrap min-w-0 rounded-[var(--radius-md)] border border-[var(--border)] overflow-hidden">
+                <div role="radiogroup" onKeyDown={navigateRadios} aria-labelledby="setting-reading-width" className="flex flex-wrap min-w-0 rounded-[var(--radius-md)] border border-[var(--border)] overflow-hidden">
                     {READING_WIDTH_OPTIONS.map(({ id, labelKey, Icon }) => {
                         const active = mode === id;
                         return (
@@ -334,6 +505,7 @@ function ReadingWidthRow({
                                 type="button"
                                 role="radio"
                                 aria-checked={active}
+                                tabIndex={active ? 0 : -1}
                                 onClick={() => onModeChange(id)}
                                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium transition-colors ${active
                                     ? "bg-[var(--accent)] text-[var(--accent-text)]"
@@ -355,19 +527,21 @@ function ReadingWidthRow({
             />
 
             {mode === "custom" && (
-                <div className="flex items-center gap-3 pt-0.5">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-0.5">
                     <input
+                        ref={slider}
                         type="range"
                         min={READING_WIDTH_MIN_PX}
                         max={READING_WIDTH_MAX_PX}
                         step={READING_WIDTH_STEP_PX}
                         value={customPx}
                         aria-label={t("settings.readingWidth")}
+                        aria-valuetext={displayLabel}
                         onChange={(e) => onCustomPxInput(Number(e.target.value))}
                         onPointerUp={(e) => onCustomPxCommit(Number((e.target as HTMLInputElement).value))}
                         onKeyUp={(e) => onCustomPxCommit(Number((e.target as HTMLInputElement).value))}
                         onBlur={(e) => onCustomPxCommit(Number(e.target.value))}
-                        className="flex-1 accent-[var(--accent)] cursor-pointer"
+                        className="min-w-0 flex-[1_1_8rem] accent-[var(--accent)] cursor-pointer"
                     />
                     <span className="text-xs font-mono tabular-nums text-[var(--text-secondary)] w-16 text-right shrink-0">
                         {displayLabel}
@@ -378,8 +552,9 @@ function ReadingWidthRow({
                             onClick={() => {
                                 onCustomPxInput(READING_WIDTH_DEFAULT_PX);
                                 onCustomPxCommit(READING_WIDTH_DEFAULT_PX);
+                                slider.current?.focus();
                             }}
-                            className="shrink-0 px-2 py-0.5 text-[11px] rounded-[var(--radius-sm)] border border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            className="max-w-full px-2 py-0.5 text-[11px] rounded-[var(--radius-sm)] border border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
                             {t("settings.readingWidthReset")}
                         </button>
@@ -397,7 +572,7 @@ function ReadingWidthRow({
  * the active UI language can immediately spot and switch to theirs.
  */
 function LanguageRow({ value, onChange }: { value: LocalePreference; onChange: (v: LocalePreference) => void }) {
-    const { t } = useI18n();
+    const { t, locale } = useI18n();
     const systemLanguage = LOCALE_NAMES[detectSystemLocale()];
     const options: Array<{ id: LocalePreference; label: string }> = [
         { id: "system", label: t("settings.languageSystem", { language: systemLanguage }) },
@@ -408,8 +583,11 @@ function LanguageRow({ value, onChange }: { value: LocalePreference; onChange: (
             <div className="flex flex-col items-start min-w-0">
                 <span id="setting-language" className="text-sm font-medium text-[var(--text-primary)]">{t("settings.language")}</span>
                 <span className="text-[11px] text-[var(--text-muted)] mt-0.5">{t("settings.languageHint")}</span>
+                {locale === "en" && resolveLocale(value) !== locale && (
+                    <span role="alert" className="mt-1 text-xs text-[var(--danger)]">{t("settings.languageUnavailable")}</span>
+                )}
             </div>
-            <div role="radiogroup" aria-labelledby="setting-language" className="flex flex-wrap gap-1.5">
+            <div role="radiogroup" onKeyDown={navigateRadios} aria-labelledby="setting-language" className="flex flex-wrap gap-1.5">
                 {options.map((o) => {
                     const active = value === o.id;
                     return (
@@ -418,8 +596,10 @@ function LanguageRow({ value, onChange }: { value: LocalePreference; onChange: (
                             type="button"
                             role="radio"
                             aria-checked={active}
+                            tabIndex={active ? 0 : -1}
+                            lang={o.id === "system" ? undefined : o.id}
                             onClick={() => onChange(o.id)}
-                            className={`px-2.5 py-1.5 text-xs font-medium rounded-[var(--radius-md)] border transition-colors ${active
+                            className={`px-2.5 py-1.5 text-xs font-medium rounded-[var(--radius-md)] border focus-visible:-outline-offset-2 transition-colors ${active
                                 ? "bg-[var(--accent)] text-[var(--accent-text)] border-[var(--accent)]"
                                 : "border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}
                         >
@@ -432,12 +612,26 @@ function LanguageRow({ value, onChange }: { value: LocalePreference; onChange: (
     );
 }
 
-export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }: SettingsModalProps) {
+export function SettingsModal({ isOpen, onClose, onReady, coveredByConflict = false, initialSection = "appearance" }: SettingsModalProps) {
     const dialogRef = useRef<HTMLDivElement>(null);
-    const { t } = useI18n();
-    const preference = useLocalePreference();
-    const [section, setSection] = useState<SettingsSection>(initialSection);
+    const cancelClear = useRef<(() => void) | null>(null);
+    const onAppearanceKey = useAppearanceKeys();
+    const { t, preference } = useI18n();
+    const [selectedSection, setSection] = useState<SettingsSection>(() =>
+        visibleSections.some((s) => s.id === initialSection) ? initialSection : "appearance");
     const [filter, setFilter] = useState("");
+    const sectionHeading = useId();
+    const paneRef = useRef<HTMLDivElement>(null);
+    const [jumpGroup, setJumpGroup] = useState<EditorGroup | null>(null);
+    // The destination may be in a different section. Focus its heading only
+    // after React has mounted it, so Tab reaches the first control there.
+    useLayoutEffect(() => {
+        if (!jumpGroup) return;
+        const heading = document.getElementById(`${sectionHeading}-${jumpGroup}`);
+        heading?.focus({ preventScroll: true });
+        heading?.scrollIntoView?.({ block: "start", inline: "nearest" });
+        setJumpGroup(null);
+    }, [jumpGroup, sectionHeading]);
     const { theme, setTheme, followSystem, setFollowSystem, accent, setAccent, font, setFont, customFont, setCustomFont, fontSize, setFontSize } = useTheme();
 
     const [typewriter, setTypewriterLocal] = useState(getTypewriterMode);
@@ -454,6 +648,13 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
     const [openInReader, setOpenInReaderLocal] = useState(getOpenInReader);
     const [reopenSession, setReopenSessionLocal] = useState(getReopenSession);
     const [remoteImages, setRemoteImagesLocal] = useState(getRemoteImages);
+    useEffect(() => {
+        if (!isOpen) return;
+        const refresh = () => setRemoteImagesLocal(getRemoteImages());
+        window.addEventListener("paperling:remote-images-toggle", refresh);
+        refresh();
+        return () => window.removeEventListener("paperling:remote-images-toggle", refresh);
+    }, [isOpen]);
     const [readerEditing, setReaderEditingLocal] = useState(getReaderEditing);
     const [readingWidthMode, setReadingWidthModeLocal] = useState<ReadingWidthMode>(getReadingWidthMode);
     const [readingWidthPx, setReadingWidthPxLocal] = useState<number>(getReadingWidthPx);
@@ -479,7 +680,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
         return () => window.removeEventListener("paperling:direction-chord-toggle", onChord);
     }, []);
     // Installed-font suggestions for the custom-font input. Computed lazily on
-    // first focus (never at startup), cached per session; the <datalist> does
+    // a click or typing (never on Tab or startup), cached per session; the <datalist> does
     // the type-to-filter natively. SET-03.
     const [fontSuggestions, setFontSuggestions] = useState<string[]>([]);
     const hydrateFontSuggestions = useCallback(() => {
@@ -497,61 +698,59 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
     const [showAiKey, setShowAiKey] = useState(false);
     const [licencesOpen, setLicencesOpen] = useState(false);
     const [aiEnabled, setAiEnabledLocal] = useState(getAIEnabled);
-    const [aiHistoryTurns, setAiHistoryTurnsLocal] = useState(getAIHistoryTurns);
+    const [aiHistoryTurns, setAiHistoryTurnsLocal] = useState<number | "">(getAIHistoryTurns);
     const [aiIconAnimation, setAiIconAnimationLocal] = useState(getAIIconAnimation);
     const aiEndpointInvalid = ai.endpoint.length > 0 && !isValidEndpoint(ai.endpoint);
     // Sending a key unencrypted off the machine is refused before the request
     // is made, so surface it here rather than as a failed "Test connection".
     const aiKeyInsecure = endpointLeaksKey(ai.endpoint, ai.apiKey);
     const aiEndpointBad = aiEndpointInvalid || aiKeyInsecure;
-    const aiConfigured = !!ai.endpoint && !aiEndpointBad && !!ai.model;
+    const activeProvider = matchProvider(ai.endpoint);
+    const pendingKey = hasPendingAIKey(ai.endpoint);
+    const missingKey = !!activeProvider && !activeProvider.keyOptional && !ai.apiKey.trim();
+    const aiConfigured = !!ai.endpoint && !aiEndpointBad && !!ai.model.trim() && !missingKey && !pendingKey;
 
     // Connection-test state for the "Test connection" button (AI-04).
     const [aiTest, setAiTest] = useState<{ state: "idle" | "testing" | "ok" | "error"; msg?: string }>({ state: "idle" });
 
-    // Update an AI field, clear any stale test result, and persist immediately
-    // (when the endpoint is empty or valid) so edits survive a close-before-blur.
+    // AI-22: a key is bound by an explicit edit only. Selecting a different
+    // service (including after pasting a new key) never transfers that secret.
     const updateAi = (patch: Partial<typeof ai>) => {
         const next = { ...ai, ...patch };
-        aiEditedRef.current = true;
-        if (patch.apiKey !== undefined) aiKeyEditedRef.current = true;
-        // The answer to a test of the old values says nothing about these.
+        if (patch.endpoint !== undefined) setShowAiKey(false);
         aiTestAbortRef.current?.abort();
         setAiTest({ state: "idle" });
-        const valid = !next.endpoint || isValidEndpoint(next.endpoint);
-        if (!aiKeyEditedRef.current) {
-            // A stored key stays with the service it was stored for: with another
-            // one the field is empty, and full again when that one is picked. A key
-            // typed just now is for whatever is chosen next. AI-21.
-            if (valid) {
-                setAIConfig({ endpoint: next.endpoint, model: next.model });
-                next.apiKey = getAIConfig().apiKey;
+        if (next.endpoint && !isValidEndpoint(next.endpoint)) {
+            // If closed before the URL is corrected, leave AI disconnected.
+            // Do not retain a former destination or persist a pasted secret.
+            next.apiKey = "";
+            setAIConfig({ endpoint: "", model: next.model });
+        } else {
+            setAIConfig({ endpoint: next.endpoint, model: next.model, apiKey: patch.apiKey });
+            if (patch.apiKey === undefined) {
+                const stored = getAIConfig();
+                next.apiKey = stored.endpoint === next.endpoint ? stored.apiKey : "";
             }
-        } else if (valid) setAIConfig(next);
-        // Clearing the key always counts, also while the address is half typed.
-        else if (!next.apiKey) setAIConfig({ ...getAIConfig(), apiKey: "" });
+        }
         setAi(next);
     };
-    // The key comes from the system keychain a moment after Settings opens.
-    // Saving the form on close with the field still empty deleted it. AI-20.
-    // The same goes for a changed address while the key is still on its way.
-    const aiEditedRef = useRef(false);
-    const aiKeyEditedRef = useRef(false);
+
+    // Loading after an address change is safe only if both the selected
+    // endpoint and the credential's owner still agree (AI-20).
     useEffect(() => {
+        if (!isOpen || IS_MOBILE) return;
         let gone = false;
         void initAIKey().then(() => {
-            if (gone || aiKeyEditedRef.current) return;
+            if (gone) return;
             const stored = getAIConfig();
-            setAi((shown) => (aiEditedRef.current ? { ...shown, apiKey: stored.apiKey } : stored));
+            setAi((shown) => shown.endpoint === stored.endpoint ? { ...shown, apiKey: stored.apiKey } : shown);
         });
-        return () => { gone = true; };
-    }, []);
+        return () => {
+            gone = true;
+            flushPendingAIKey();
+        };
+    }, [isOpen]);
 
-    // Derived, not stored: the provider pill is whichever preset the current
-    // endpoint equals, so hand-edited endpoints simply select nothing.
-    const activeProvider = matchProvider(ai.endpoint);
-    // Fills endpoint + default model. Re-picking a provider never wipes a pasted
-    // key; see updateAi for what happens to a stored one.
     const applyProvider = (p: AIProvider) => updateAi({ endpoint: p.endpoint, model: p.defaultModel });
 
     // Provider ids are data (aiProviders.ts), not a literal union, so the
@@ -585,26 +784,40 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
     const fire = (event: string, enabled: boolean) =>
         window.dispatchEvent(new CustomEvent(event, { detail: { enabled } }));
 
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
+    // DLG-07. A conflict can interrupt an edit, even while Settings is
+    // loading. Keep the original opener's trap until Settings actually
+    // closes, but never register a new trap above an existing conflict.
+    const releaseTrap = useRef<(() => void) | null>(null);
+    const lastControl = useRef<HTMLElement | null>(null);
     useEffect(() => {
         if (!isOpen) return;
+        return () => {
+            releaseTrap.current?.();
+            releaseTrap.current = null;
+            lastControl.current = null;
+        };
+    }, [isOpen]);
+    useEffect(() => {
+        const dialog = dialogRef.current;
+        if (!isOpen || coveredByConflict || !dialog) return;
+        releaseTrap.current ??= attachFocusTrap(dialog);
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                e.preventDefault();
-                onClose();
-            }
+            if (dismissOnEscape(e, dialog)) onCloseRef.current();
         };
         document.addEventListener("keydown", onKey);
-        const detach = attachFocusTrap(dialogRef.current);
-        // Move focus INTO the dialog: the trap only engages once focus is
-        // inside the container, and screen readers need the dialog announced.
-        // Mirrors the cheatsheet/palette, which focus their filter inputs.
-        const searchInput = dialogRef.current?.querySelector<HTMLInputElement>("input[data-settings-search]");
-        searchInput?.focus();
-        return () => {
-            document.removeEventListener("keydown", onKey);
-            detach();
-        };
-    }, [isOpen, onClose]);
+        // Making the sheet inert can blur its field before the conflict
+        // captures focus. Resume that field if it still exists.
+        const previous = lastControl.current;
+        if (previous && dialog.contains(previous)) previous.focus({ preventScroll: true });
+        // On phones, start on the current section so opening settings
+        // doesn't raise the keyboard over the controls.
+        const initial = IS_MOBILE ? "button[aria-current]" : "input[data-settings-search]";
+        if (!dialog.contains(document.activeElement)) dialog.querySelector<HTMLElement>(initial)?.focus();
+        onReady?.();
+        return () => document.removeEventListener("keydown", onKey);
+    }, [isOpen, coveredByConflict, onReady]);
 
     // Resolve the app version once the modal is first opened (#148). Lazily
     // imported so a plain browser session, where the Tauri IPC doesn't exist,
@@ -619,40 +832,95 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
         return () => { cancelled = true; };
     }, [isOpen, appVersion]);
 
-    // Persist AI fields on unmount / close transition (SettingsModal is mounted
-    // conditionally on showSettings, so cleanup always runs on close).
-    const aiRef = useRef(ai);
-    aiRef.current = ai;
-    useEffect(() => {
-        return () => {
-            const current = aiRef.current;
-            if (!aiEditedRef.current) return;
-            if (current.endpoint && !isValidEndpoint(current.endpoint)) return;
-            setAIConfig(aiKeyEditedRef.current ? current : { endpoint: current.endpoint, model: current.model }, true);
-        };
-    }, []);
+    const { hits, matches, noResults, shortcutRowFilter } = searchSettings(filter, ai.endpoint, aiEnabled);
+    const section = hits.size && !hits.has(selectedSection) ? [...hits][0] : selectedSection;
+    useEffect(() => { setShowAiKey(false); }, [section, isOpen, aiEnabled]);
 
+    // Search can activate an offscreen section in a short window or a
+    // translated phone tab strip. Keep typing focus in the search field.
+    useLayoutEffect(() => {
+        if (!isOpen) return;
+        dialogRef.current?.querySelector<HTMLElement>("nav [aria-current]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }, [isOpen, section]);
+    // Turning AI off can remove the last result along with its focused switch.
+    useEffect(() => {
+        if (isOpen && !coveredByConflict && noResults && !IS_MOBILE && document.activeElement === document.body) {
+            dialogRef.current?.querySelector<HTMLElement>("input[data-settings-search]")?.focus();
+        }
+    }, [isOpen, coveredByConflict, noResults]);
+
+    const changeSearch = (value: string) => {
+        setFilter(value);
+        if (paneRef.current) paneRef.current.scrollTop = 0;
+    };
+    useLayoutEffect(() => {
+        if (!IS_MOBILE || !isOpen || coveredByConflict) return;
+        const onBack = (event: Event) => {
+            if (event.defaultPrevented) return;
+            // Handle a pending confirmation before its filter in the same
+            // listener. A Back must dismiss exactly one of them.
+            // SET-18. The native bridge dispatches outside React. Commit the
+            // new state before focus announces the disclosure or section.
+            if (cancelClear.current) {
+                event.preventDefault();
+                cancelClear.current();
+            } else if (section === "about" && !noResults && licencesOpen) {
+                event.preventDefault();
+                flushSync(() => setLicencesOpen(false));
+                dialogRef.current?.querySelector<HTMLElement>("[data-licences]")?.focus();
+            } else if (filter) {
+                event.preventDefault();
+                flushSync(() => changeSearch(""));
+                // The results can lose their focused row. Return to a
+                // visible section button without bringing up the IME.
+                const nav = dialogRef.current?.querySelector("nav");
+                nav?.querySelector<HTMLElement>(`button[data-section="${selectedSection}"]`)?.focus();
+            }
+        };
+        window.addEventListener("paperling:settings-back", onBack);
+        return () => window.removeEventListener("paperling:settings-back", onBack);
+    });
     if (!isOpen) return null;
 
-    // `matches` takes the English keyword(s) AND the translated row label, so a
-    // search works in either language regardless of which one the UI is in.
-    const trimmedFilter = filter.trim();
-    const normalizedFilter = trimmedFilter.toLowerCase();
-    const matches = (...texts: string[]) =>
-        !normalizedFilter || texts.some((text) => text.toLowerCase().includes(normalizedFilter));
-    // Searching for the section itself ("shortcuts", "keyboard"…) shows every
-    // row; a command name ("bold") narrows the list.
-    const shortcutRowFilter = /^(shortcuts?|keyboard|key ?bindings?|hotkeys?|rebind)$/i.test(trimmedFilter) ? "" : filter;
-    const noResults =
-        !!trimmedFilter &&
-        !sections.some((s) => sectionKeywords(s.id).includes(normalizedFilter));
+    // SET-17. In the 144px desktop rail leave room for Appearance and its
+    // search dot. Move the Editor shortcuts with the label, keeping the
+    // search field, phone layout and wrapping for longer translations.
+    const navPadding = IS_MOBILE ? "px-2" : "px-1 sm:px-2";
+    const sectionSpacing = IS_MOBILE ? "px-3 gap-2" : "px-2 gap-1 sm:px-3 sm:gap-2";
+    const jumpPadding = IS_MOBILE ? "px-2" : "pr-2 sm:pl-2";
+    const groupLinks = !filter.trim() && (
+        <div role="group" aria-label={t("settings.sectionEditor")} className="settings-jumps">
+            {editorGroups.map((group) => (
+                <button
+                    key={group}
+                    type="button"
+                    aria-controls={section === "editor" ? `${sectionHeading}-${group}` : undefined}
+                    onClick={() => {
+                        setSection("editor");
+                        setJumpGroup(group);
+                    }}
+                    className={`rounded-[var(--radius-sm)] text-left ${jumpPadding} py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:-outline-offset-2`}
+                >
+                    {t(`settings.${group}`)}
+                </button>
+            ))}
+        </div>
+    );
 
     return (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center" role="dialog" aria-modal="true" aria-label={t("settings.title")}>
-            <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} aria-hidden="true" />
+        <div
+            className={`fixed inset-0 flex items-center justify-center ${coveredByConflict ? "z-[99]" : "z-[100]"}`}
+            inert={coveredByConflict}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("settings.title")}
+        >
+            <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={coveredByConflict ? undefined : onClose} aria-hidden="true" />
 
             <div
                 ref={dialogRef}
+                onFocusCapture={(event) => { if (event.target instanceof HTMLElement) lastControl.current = event.target; }}
+                onKeyDown={section === "appearance" && matches("settingsMenu.zoom") ? onAppearanceKey : undefined}
                 className="settings-shell relative z-10 w-[min(820px,95vw)] h-[min(600px,90dvh)] flex bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl overflow-hidden animate-fade-in"
             >
                 {/* Font suggestions (SET-03): only mount the potentially 500-option
@@ -667,47 +935,51 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                     On mobile the shell CSS turns this into a horizontal icon
                     rail (full-screen sheet layout). */}
                 <aside className="settings-nav w-36 sm:w-48 shrink-0 bg-[var(--bg-secondary)] border-r border-[var(--border)] flex flex-col">
-                    <div className="px-4 py-3 border-b border-[var(--border)]">
+                    <div className="flex shrink-0 items-center px-4 py-3 border-b border-[var(--border)]">
                         <input
-                            type="text"
+                            type="search"
                             value={filter}
-                            onChange={(e) => {
-                                const next = e.target.value;
-                                setFilter(next);
-                                const q = next.trim().toLowerCase();
-                                if (q && !sectionKeywords(section).includes(q)) {
-                                    const hit = sections.find(
-                                        (s) => sectionKeywords(s.id).includes(q) && (!IS_MOBILE || (s.id !== "ai" && s.id !== "shortcuts")),
-                                    );
-                                    if (hit) setSection(hit.id);
-                                }
+                            onChange={(e) => changeSearch(e.target.value)}
+                            onKeyDown={(e) => {
+                                if (!filter || e.key !== "Escape" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                changeSearch("");
                             }}
                             placeholder={t("settings.searchPlaceholder")}
                             aria-label={t("settings.searchAriaLabel")}
                             data-settings-search
-                            className="w-full px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded-[var(--radius-md)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                            className="min-h-8 min-w-0 w-full px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded-[var(--radius-md)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                         />
                     </div>
-                    <nav className="flex-1 py-2">
-                        {/* AI needs an endpoint configured on a keyboard and is
-                            switched off by default; on the phone it's just a
-                            dead section, so it isn't offered. */}
-                        {sections
-                            .filter((s) => !IS_MOBILE || (s.id !== "ai" && s.id !== "shortcuts"))
-                            .map((s) => (
-                            <button
-                                key={s.id}
-                                data-active={section === s.id}
-                                onClick={() => setSection(s.id)}
-                                aria-current={section === s.id ? "true" : undefined}
-                                className={`w-full flex items-center gap-2 px-4 py-2 text-sm text-left transition-colors ${section === s.id
-                                    ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium"
-                                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                    }`}
-                            >
-                                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{s.icon}</span>
-                                {t(s.labelKey)}
-                            </button>
+                    <nav aria-label={t("settings.title")} className={`flex-1 py-2 ${navPadding} overflow-y-auto`}>
+                        {visibleSections.map((s) => (
+                            <Fragment key={s.id}>
+                                <button
+                                    type="button"
+                                    data-section={s.id}
+                                    data-active={section === s.id}
+                                    onClick={() => {
+                                        if (!hits.has(s.id)) setFilter("");
+                                        setSection(s.id);
+                                        if (paneRef.current) paneRef.current.scrollTop = 0;
+                                    }}
+                                    aria-current={section === s.id ? "true" : undefined}
+                                    title={hits.has(s.id) && section !== s.id ? t("settings.moreMatches") : undefined}
+                                    aria-description={hits.has(s.id) && section !== s.id ? t("settings.moreMatches") : undefined}
+                                    className={`settings-destination w-full flex items-center ${sectionSpacing} py-2 text-sm text-left rounded-[var(--radius-md)] transition-colors ${section === s.id
+                                        ? "text-[var(--text-primary)] font-semibold"
+                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                >
+                                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{s.icon}</span>
+                                    <span className="min-w-0 [overflow-wrap:anywhere]">{t(s.labelKey)}</span>
+                                    {hits.has(s.id) && section !== s.id && (
+                                        <span aria-hidden="true" className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-ink)]" />
+                                    )}
+                                </button>
+                                {s.id === "editor" && !IS_MOBILE && groupLinks}
+                            </Fragment>
                         ))}
                     </nav>
                 </aside>
@@ -719,27 +991,32 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                     were unreachable because the pane never scrolled.
                     SET-02. */}
                 <div className="flex-1 flex flex-col min-w-0 min-h-0">
-                    <header className="flex items-center justify-between px-6 py-3 border-b border-[var(--border)]">
-                        <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                    <div className="flex shrink-0 items-center justify-between px-3 sm:px-6 py-3 border-b border-[var(--border)]">
+                        <h2 id={sectionHeading} className="text-base font-semibold text-[var(--text-primary)]">
                             {t(sections.find((s) => s.id === section)?.labelKey ?? "settings.title")}
                         </h2>
-                        <button onClick={onClose} aria-label={t("settings.close")} className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors">
-                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                        <button onClick={onClose} aria-label={t("settings.close")} className="panel-close size-8 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors">
+                            <CloseIcon />
                         </button>
-                    </header>
+                    </div>
 
-                    <div className="flex-1 overflow-y-auto px-6 py-4 space-y-6">
+                    <div ref={paneRef} key={section} role="region" aria-labelledby={sectionHeading} className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 [overflow-wrap:anywhere] space-y-6">
                         {section === "appearance" && (
                             <>
                                 {/* Language first: it is the one setting someone
                                     who cannot read the current UI has to be
                                     able to find. I18N-01. */}
-                                {matches("language interface english chinese spanish español french français german deutsch japanese 日本語 korean 한국어 portuguese português", t("settings.language")) && (
+                                {matches("settings.language") && (
                                     <section>
                                         <div className="rounded-[var(--radius-lg)] border border-[var(--border)] divide-y divide-[var(--border-subtle)] overflow-hidden">
                                             <LanguageRow
                                                 value={preference}
                                                 onChange={(v) => {
+                                                    // A search in the previous language may no longer
+                                                    // match this row. Keep the focused radio mounted,
+                                                    // even if search brought us from a different tab.
+                                                    setSection("appearance");
+                                                    setFilter("");
                                                     changeLocale(v);
                                                     window.dispatchEvent(new CustomEvent("paperling:locale-change", { detail: { preference: v } }));
                                                 }}
@@ -747,10 +1024,10 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                         </div>
                                     </section>
                                 )}
-                                {matches("theme color colour system auto dark light paper dracula graphite nord midnight", t("settings.theme"), t("settings.themeSystem"), ...themes.map((th) => t(th.nameKey))) && (
+                                {matches("settings.theme") && (
                                     <section>
                                         <h3 className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-2">{t("settings.theme")}</h3>
-                                        <div className="grid grid-cols-4 gap-2">
+                                        <div className="grid grid-cols-2 min-[420px]:grid-cols-4 gap-2">
                                             {/* THEME-01: follows the OS light/dark setting. */}
                                             <button
                                                 onClick={() => setFollowSystem(true)}
@@ -788,7 +1065,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                         </div>
                                     </section>
                                 )}
-                                {matches("theme accent color colour", t("settings.accentColor")) && (
+                                {matches("settings.accentColor") && (
                                     <section>
                                         <h3 className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-2">{t("settings.accentColor")}</h3>
                                         <div className="flex items-center gap-2.5 flex-wrap">
@@ -828,7 +1105,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                         </div>
                                     </section>
                                 )}
-                                {matches("font typeface custom font inter merriweather lora source serif fira sans", t("settings.font")) && (
+                                {matches("settings.font") && (
                                     <section>
                                         <h3 className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-2">{t("settings.font")}</h3>
                                         <div className="grid grid-cols-2 gap-2">
@@ -870,8 +1147,9 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                                     value={customFont}
                                                     maxLength={100}
                                                     list="paperling-installed-fonts"
-                                                    onFocus={() => { setFont("custom"); hydrateFontSuggestions(); }}
-                                                    onChange={(e) => setCustomFont(e.target.value)}
+                                                    onPointerDown={hydrateFontSuggestions}
+                                                    onInput={hydrateFontSuggestions}
+                                                    onChange={(e) => { setFont("custom"); setCustomFont(e.target.value); }}
                                                     onBlur={() => setCustomFont(customFont.trim())}
                                                     placeholder={t("settings.fontCustomPlaceholder")}
                                                     aria-label={t("settings.fontCustomAria")}
@@ -883,10 +1161,10 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                         </div>
                                     </section>
                                 )}
-                                {matches("font size text size large small", t("settings.fontSize")) && (
+                                {matches("settings.fontSize") && (
                                     <section>
                                         <h3 className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-2">{t("settings.fontSize")}</h3>
-                                        <div className="grid grid-cols-4 gap-2">
+                                        <div className="grid grid-cols-2 min-[420px]:grid-cols-4 gap-2">
                                             {fontSizes.map((s) => {
                                                 const active = fontSize === s.id;
                                                 return (
@@ -907,6 +1185,17 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                         </div>
                                     </section>
                                 )}
+                                {matches("settingsMenu.zoom") && (
+                                    <div role="group" aria-label={t("settingsMenu.zoom")} className="flex items-center justify-between flex-wrap gap-x-4 gap-y-2 px-3.5 py-3 rounded-[var(--radius-lg)] border border-[var(--border)]">
+                                        <div className="flex-1 min-w-[8rem]">
+                                            <h3 className="text-sm font-medium text-[var(--text-primary)]">{t("settingsMenu.zoom")}</h3>
+                                            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">{t("settings.zoomHint")}</p>
+                                        </div>
+                                        <div className="flex items-center gap-1">
+                                            <ZoomButtons />
+                                        </div>
+                                    </div>
+                                )}
                             </>
                         )}
 
@@ -915,76 +1204,78 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                             // to scan. Grouped by what they affect; a group whose rows
                             // are all filtered out by the search disappears with them.
                             <div className="space-y-6">
-                                <SettingsGroup title={t("settings.groupWriting")}>
+                                {IS_MOBILE && groupLinks}
+                                <SettingsGroup id={`${sectionHeading}-groupWriting`} title={t("settings.groupWriting")}>
                                     {/* Not offered on mobile: the toolbar is the
                                         phone's only formatting surface, always on. */}
-                                    {matches("toolbar", t("settings.toolbar")) && !IS_MOBILE && (
+                                    {matches("settings.toolbar") && (
                                         <ToggleRow label={t("settings.toolbar")} description={t("settings.toolbarHint")} checked={toolbar}
                                             onChange={(v) => { setToolbarLocal(v); setToolbarEnabled(v); fire("paperling:toolbar-toggle", v); }} />
                                     )}
-                                    {matches("live preview hide markdown symbols syntax wysiwyg", t("settings.livePreview")) && (
+                                    {matches("settings.livePreview") && (
                                         <ToggleRow label={t("settings.livePreview")} description={t("settings.livePreviewHint")} checked={livePreview}
                                             onChange={(v) => { setLivePreviewLocal(v); setLivePreview(v); fire("paperling:live-preview-toggle", v); }} />
                                     )}
-                                    {matches("spell check", t("settings.spellCheck")) && (
+                                    {matches("settings.spellCheck") && (
                                         <ToggleRow label={t("settings.spellCheck")} description={t("settings.spellCheckHint")} checked={spellCheck}
                                             onChange={(v) => { setSpellCheckLocal(v); setSpellCheck(v); fire("paperling:spellcheck-toggle", v); }} />
                                     )}
-                                    {matches("auto close auto-close brackets quotes parentheses pairs matching", t("settings.autoCloseBrackets")) && (
+                                    {matches("settings.autoCloseBrackets") && (
                                         <ToggleRow label={t("settings.autoCloseBrackets")} description={t("settings.autoCloseBracketsDesc")} checked={autoCloseBrackets}
                                             onChange={(v) => { setAutoCloseBracketsLocal(v); setAutoCloseBrackets(v); fire("paperling:auto-close-brackets-toggle", v); }} />
                                     )}
-                                    {matches("word wrap", t("settings.wordWrap")) && (
+                                    {matches("settings.wordWrap") && (
                                         <ToggleRow label={t("settings.wordWrap")} description={t("settings.wordWrapHint")} checked={wordWrap}
                                             onChange={(v) => { setWordWrapLocal(v); setWordWrap(v); fire("paperling:wordwrap-toggle", v); }} />
                                     )}
-                                    {matches("folding fold collapse arrows gutter", t("settings.folding")) && !IS_MOBILE && (
+                                    {matches("settings.folding") && (
                                         <ToggleRow label={t("settings.folding")} description={t("settings.foldingHint")} checked={codeFolding}
                                             onChange={(v) => { setCodeFoldingLocal(v); setCodeFolding(v); fire("paperling:folding-toggle", v); }} />
                                     )}
                                     {/* Typewriter scrolling orbits a physical
                                         keyboard's caret line; on touch it's a
                                         solution without a problem. */}
-                                    {matches("typewriter", t("settings.typewriter")) && !IS_MOBILE && (
+                                    {matches("settings.typewriter") && (
                                         <ToggleRow label={t("settings.typewriter")} description={t("settings.typewriterHint")} checked={typewriter}
                                             onChange={(v) => { setTypewriterLocal(v); setTypewriterMode(v); fire("paperling:typewriter-toggle", v); }} />
                                     )}
-                                    {matches("vim", t("settings.vim")) && (
+                                    {matches("settings.vim") && (
                                         <ToggleRow label={t("settings.vim")} description={t("settings.vimHint")} checked={vimMode}
                                             onChange={(v) => { setVimModeLocal(v); setVimMode(v); fire("paperling:vim-toggle", v); }} />
                                     )}
                                 </SettingsGroup>
-                                <SettingsGroup title={t("settings.groupSaving")}>
-                                    {matches("autosave auto save", t("settings.autosave")) && (
+                                <SettingsGroup id={`${sectionHeading}-groupSaving`} title={t("settings.groupSaving")}>
+                                    {matches("settings.autosave") && (
                                         <ToggleRow label={t("settings.autosave")} description={t("settings.autosaveHint")} checked={autoSave}
                                             onChange={(v) => { setAutoSaveLocal(v); setAutoSave(v); fire("paperling:autosave-toggle", v); }} />
                                     )}
-                                    {matches("open files in reader mode", t("settings.openInReader")) && (
+                                    {matches("settings.openInReader") && (
                                         // No window event: App reads the flag live at each
                                         // file open (same pattern as toggle-ai-panel).
                                         <ToggleRow label={t("settings.openInReader")} description={t("settings.openInReaderHint")} checked={openInReader}
                                             onChange={(v) => { setOpenInReaderLocal(v); setOpenInReader(v); }} />
                                     )}
-                                    {matches("file history versions local backup recover restore timeline", t("settings.keepHistory")) && (
+                                    {matches("settings.keepHistory") && (
                                         <ToggleRow label={t("settings.keepHistory")} description={t("settings.keepHistoryHint")} checked={keepHistory}
-                                            onChange={(v) => { setKeepHistoryLocal(v); setFileHistory(v); }} />
+                                            onChange={(v) => { setFileHistory(v); setKeepHistoryLocal(getFileHistory()); }} />
                                     )}
-                                    {matches("file history versions clear delete privacy", t("settings.clearHistory")) && (
+                                    {matches("settings.clearHistory") && (
                                         <div className="flex items-center justify-between gap-4 px-3.5 py-3">
                                             <div className="flex flex-col items-start min-w-0">
                                                 <span className="text-sm font-medium text-[var(--text-primary)]">{t("settings.clearHistory")}</span>
                                                 <span className="text-[11px] text-[var(--text-muted)] mt-0.5">{t("settings.clearHistoryHint")}</span>
                                             </div>
-                                            <ClearButton label={t("settings.clearHistory")} onClear={async () => (await import("../utils/fileHistory")).fileHistory.clear()} />
+                                            <ClearButton cancelRequest={cancelClear} label={t("settings.clearHistory")} failureKey="settings.clearHistoryFailed"
+                                                onClear={async () => (await import("../utils/fileHistory")).fileHistory.clear()} />
                                         </div>
                                     )}
-                                    {matches("reopen last session launch startup recovery", t("settings.reopenSession")) && (
+                                    {matches("settings.reopenSession") && (
                                         <ToggleRow label={t("settings.reopenSession")} description={t("settings.reopenSessionHint")} checked={reopenSession}
                                             onChange={(v) => { setReopenSessionLocal(v); setReopenSession(v); fire("paperling:reopen-session-toggle", v); }} />
                                     )}
                                 </SettingsGroup>
-                                <SettingsGroup title={t("settings.groupReading")}>
-                                    {matches("readable line length preview reading width column custom full default", t("settings.readingWidth"), t("settings.readableLength")) && (
+                                <SettingsGroup id={`${sectionHeading}-groupReading`} title={t("settings.groupReading")}>
+                                    {matches("settings.readingWidth") && (
                                         <ReadingWidthRow
                                             mode={readingWidthMode}
                                             customPx={readingWidthPx}
@@ -1006,15 +1297,18 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                             }}
                                         />
                                     )}
-                                    {matches("edit reader wysiwyg rich text", t("settings.readerEditing")) && (
+                                    {matches("settings.readerEditing") && (
                                         <ToggleRow label={t("settings.readerEditing")} description={t("settings.readerEditingHint")} checked={readerEditing}
                                             onChange={(v) => { setReaderEditingLocal(v); setReaderEditing(v); fire("paperling:reader-editing-toggle", v); }} />
                                     )}
-                                    {matches("load remote images privacy badges", t("settings.remoteImages")) && (
+                                    {matches("settings.remoteImages") && (
                                         <ToggleRow label={t("settings.remoteImages")} description={t("settings.remoteImagesHint")} checked={remoteImages}
-                                            onChange={(v) => { setRemoteImagesLocal(v); setRemoteImages(v); fire("paperling:remote-images-toggle", v); }} />
+                                            onChange={(v) => {
+                                                setRemoteImages(v);
+                                                fire("paperling:remote-images-toggle", getRemoteImages());
+                                            }} />
                                     )}
-                                    {matches("text direction right to left rtl ltr arabic hebrew persian urdu", t("settings.textDirection")) && (
+                                    {matches("settings.textDirection") && (
                                         <DirectionRow value={textDirection} showChordHint={!isMac && !IS_MOBILE && directionChord}
                                             onChange={(v) => {
                                                 setTextDirectionLocal(v);
@@ -1022,25 +1316,26 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                                 window.dispatchEvent(new CustomEvent("paperling:text-direction-change", { detail: { direction: v } }));
                                             }} />
                                     )}
-                                    {!isMac && !IS_MOBILE && matches("text direction right to left rtl ltr ctrl shift chord", t("settings.directionChord")) && (
+                                    {matches("settings.directionChord") && (
                                         <ToggleRow label={t("settings.directionChord")} description={t("settings.directionChordHint")} checked={directionChord}
                                             onChange={(v) => { setDirectionChordLocal(v); setDirectionChordEnabled(v); fire("paperling:direction-chord-toggle", v); }} />
                                     )}
-                                    {matches("zen mode", t("settings.zenMode")) && (
+                                    {matches("settings.zenMode") && (
                                         <ToggleRow label={t("settings.zenMode")} description={t("settings.zenModeHint")} checked={zenMode}
                                             onChange={(v) => { setZenModeLocal(v); setZenMode(v); fire("paperling:zen-toggle", v); }} />
                                     )}
-                                    {matches("custom css style stylesheet theme", t("settings.customCss")) && (
+                                    {matches("settings.customCss") && (
                                         <label className="block px-3.5 py-3">
                                             <span className="text-sm font-medium text-[var(--text-primary)]">{t("settings.customCss")}</span>
                                             <span className="block text-[11px] text-[var(--text-muted)] mt-0.5">{t("settings.customCssHint")}</span>
                                             <textarea
                                                 value={customCss}
+                                                maxLength={MAX_CUSTOM_CSS_CHARS}
                                                 spellCheck={false}
                                                 rows={5}
                                                 placeholder=".markdown-body h1 { color: tomato; }"
                                                 onChange={(e) => {
-                                                    const next = e.target.value;
+                                                    const next = e.target.value.slice(0, MAX_CUSTOM_CSS_CHARS);
                                                     setCustomCssLocal(next);
                                                     pendingCustomCssRef.current = next;
                                                     if (customCssTimerRef.current !== null) window.clearTimeout(customCssTimerRef.current);
@@ -1049,6 +1344,11 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                                 onBlur={flushCustomCss}
                                                 className="mt-2 w-full px-2 py-1.5 font-mono text-xs rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] resize-y"
                                             />
+                                            {customCss.length >= MAX_CUSTOM_CSS_CHARS && (
+                                                <span role="status" className="block text-xs text-[var(--danger)]">
+                                                    {t("settings.cssLimit", { count: MAX_CUSTOM_CSS_CHARS })}
+                                                </span>
+                                            )}
                                         </label>
                                     )}
                                 </SettingsGroup>
@@ -1056,11 +1356,14 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                         )}
 
                         {noResults && (
-                            <p className="text-sm text-[var(--text-secondary)]">{t("settings.noResults", { query: filter.trim() })}</p>
+                            <p role="status" className="text-sm text-[var(--text-secondary)]">{t("settings.noResults", { query: filter.trim() })}</p>
                         )}
 
                         {section === "shortcuts" && !IS_MOBILE && !noResults && (
-                            <ShortcutSettings filter={shortcutRowFilter} />
+                            <ShortcutSettings filter={shortcutRowFilter} onMatchLost={() => {
+                                setSection("shortcuts");
+                                setFilter("");
+                            }} />
                         )}
 
                         {section === "ai" && !IS_MOBILE && !noResults && (
@@ -1076,20 +1379,22 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                 <div className="flex items-start justify-between gap-3">
                                     <p className="text-sm text-[var(--text-secondary)]">
                                         {t("settings.aiIntroBefore")}
-                                        <kbd className="px-1 font-mono rounded border border-[var(--border)] bg-[var(--bg-input)]">{AI_SHORTCUT}</kbd>
+                                        <kbd className="px-1 font-mono rounded border border-[var(--border)] bg-[var(--bg-input)]">{aiShortcutLabel}</kbd>
                                         {t("settings.aiIntroBetween")}
-                                        <span className="material-symbols-outlined text-[14px] align-middle" aria-hidden="true">auto_awesome</span>
+                                        <strong>{t("settings.sectionAi")}</strong>
                                         {t("settings.aiIntroAfter")}
                                     </p>
                                     <span
-                                        className={`shrink-0 px-2 py-0.5 rounded-[var(--radius-pill)] text-[11px] font-medium border ${aiEndpointBad
+                                        className={`max-w-[45%] break-words px-2 py-0.5 rounded-[var(--radius-pill)] text-[11px] font-medium border ${!aiEnabled
+                                            ? "text-[var(--text-secondary)] border-[var(--border)]"
+                                            : aiEndpointBad
                                             ? "text-[var(--danger)] border-[var(--danger)]"
                                             : aiConfigured
                                                 ? "text-[color-mix(in_srgb,var(--status-saved)_45%,var(--text-primary))] border-[var(--status-saved)]"
                                                 : "text-[color-mix(in_srgb,var(--status-unsaved)_45%,var(--text-primary))] border-[var(--status-unsaved)]"
                                             }`}
                                     >
-                                        {aiEndpointInvalid
+                                        {!aiEnabled ? t("settings.aiStatusOff") : aiEndpointInvalid
                                             ? t("settings.aiStatusInvalidEndpoint")
                                             : aiKeyInsecure
                                                 ? t("settings.aiStatusInsecure")
@@ -1128,14 +1433,18 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                             value={ai.endpoint}
                                             onChange={(e) => updateAi({ endpoint: e.target.value })}
                                             placeholder={t("settings.aiEndpointPlaceholder")}
+                                            aria-label={t("settings.aiEndpoint")}
+                                            aria-describedby={aiEndpointBad
+                                                ? [aiEndpointInvalid && "ai-endpoint-invalid", aiKeyInsecure && "ai-endpoint-insecure"].filter(Boolean).join(" ")
+                                                : undefined}
                                             aria-invalid={aiEndpointBad}
                                             className={`mt-1 w-full px-3 py-2 text-sm bg-[var(--bg-input)] border rounded-[var(--radius-md)] text-[var(--text-primary)] outline-none font-mono ${aiEndpointBad ? "border-[var(--danger)] focus:border-[var(--danger)]" : "border-[var(--border)] focus:border-[var(--accent)]"}`}
                                         />
                                         {aiEndpointInvalid && (
-                                            <span className="block mt-1 text-[11px] text-[var(--danger)]">{t("settings.aiEndpointInvalid")}</span>
+                                            <span id="ai-endpoint-invalid" className="block mt-1 text-[11px] text-[var(--danger)]">{t("settings.aiEndpointInvalid")}</span>
                                         )}
                                         {aiKeyInsecure && (
-                                            <span className="block mt-1 text-[11px] text-[var(--danger)]">
+                                            <span id="ai-endpoint-insecure" className="block mt-1 text-[11px] text-[var(--danger)]">
                                                 {t("settings.aiEndpointInsecure")}
                                             </span>
                                         )}
@@ -1150,10 +1459,15 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                             className="mt-1 w-full px-3 py-2 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded-[var(--radius-md)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] font-mono"
                                         />
                                     </label>
-                                    <label className="block">
-                                        <span className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">{t("settings.aiApiKey")}</span>
+                                    <div>
+                                        <label htmlFor="settings-ai-key" className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">{t("settings.aiApiKey")}</label>
                                         <div className="mt-1 relative flex items-center">
                                             <input
+                                                id="settings-ai-key"
+                                                disabled={!ai.endpoint || aiEndpointInvalid}
+                                                aria-describedby={missingKey ? "settings-key-required" : undefined}
+                                                spellCheck={false}
+                                                autoCapitalize="none"
                                                 type={showAiKey ? "text" : "password"}
                                                 value={ai.apiKey}
                                                 onChange={(e) => updateAi({ apiKey: e.target.value })}
@@ -1168,6 +1482,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                             />
                                             <button
                                                 type="button"
+                                                disabled={!ai.apiKey}
                                                 onClick={() => setShowAiKey((v) => !v)}
                                                 aria-label={showAiKey ? t("settings.aiHideKey") : t("settings.aiShowKey")}
                                                 className="absolute right-2 p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1177,10 +1492,42 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                                 </span>
                                             </button>
                                         </div>
+                                        {pendingKey && (
+                                            <div className="mt-2 space-y-1 text-xs text-[var(--text-secondary)]">
+                                                <p id="settings-previous-key">
+                                                    {t("settings.aiConfirmKeyHint")}
+                                                    <bdi dir="ltr" className="block break-all font-mono select-text">{normalizeAIEndpoint(ai.endpoint)}</bdi>
+                                                </p>
+                                                <button
+                                                    type="button"
+                                                    aria-describedby="settings-previous-key"
+                                                    className="min-h-8 text-[var(--accent-ink)] underline"
+                                                    onClick={() => {
+                                                        cancelAITest();
+                                                        confirmAIKey(ai.endpoint);
+                                                        setAi(getAIConfig());
+                                                    }}
+                                                >
+                                                    {t("settings.aiConfirmKey")}
+                                                </button>
+                                            </div>
+                                        )}
+                                        {missingKey && (
+                                            <span id="settings-key-required" className="block mt-1 text-xs text-[var(--text-secondary)]">{t("settings.aiKeyRequired")}</span>
+                                        )}
                                         {activeProvider && (
                                             <span className="block mt-1 text-[11px] text-[var(--text-muted)]">{providerText("aiKeyHint", activeProvider.id, activeProvider.keyHint)}</span>
                                         )}
-                                    </label>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-4">
+                                        <span className="text-sm text-[var(--text-primary)]">{t("settings.aiClearKey")}</span>
+                                        <ClearButton cancelRequest={cancelClear} label={t("settings.aiClearKey")} onClear={async () => {
+                                            setShowAiKey(false);
+                                            cancelAITest();
+                                            setAi((shown) => ({ ...shown, apiKey: "" }));
+                                            await clearAIKey();
+                                        }} />
+                                    </div>
                                     <label className="block">
                                         <span className="block text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">{t("settings.aiHistoryDepth")}</span>
                                         <input
@@ -1188,8 +1535,12 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                             min={0}
                                             max={AI_HISTORY_TURNS_MAX}
                                             step={1}
+                                            aria-label={t("settings.aiHistoryDepth")}
+                                            aria-describedby="ai-history-hint"
                                             value={aiHistoryTurns}
+                                            onBlur={() => { if (aiHistoryTurns === "") setAiHistoryTurnsLocal(getAIHistoryTurns()); }}
                                             onChange={(e) => {
+                                                if (e.target.value === "") { setAiHistoryTurnsLocal(""); return; }
                                                 const n = e.target.valueAsNumber;
                                                 if (!Number.isFinite(n)) return;
                                                 const clamped = Math.min(AI_HISTORY_TURNS_MAX, Math.max(0, Math.round(n)));
@@ -1198,7 +1549,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                             }}
                                             className="mt-1 w-24 px-3 py-2 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded-[var(--radius-md)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] font-mono"
                                         />
-                                        <span className="block mt-1 text-[11px] text-[var(--text-muted)]">
+                                        <span id="ai-history-hint" className="block mt-1 text-[11px] text-[var(--text-muted)]">
                                             {t("settings.aiHistoryHint")}
                                         </span>
                                     </label>
@@ -1226,7 +1577,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                     </div>
                                     <div className="flex items-center justify-between gap-4">
                                         <span className="text-sm text-[var(--text-primary)]">{t("settings.aiClearChats")}</span>
-                                        <ClearButton label={t("settings.aiClearChats")} onClear={() => { deleteChatSessions(); window.dispatchEvent(new Event("paperling:ai-chats-cleared")); }} />
+                                        <ClearButton cancelRequest={cancelClear} label={t("settings.aiClearChats")} onClear={() => { deleteChatSessions(); window.dispatchEvent(new Event("paperling:ai-chats-cleared")); }} />
                                     </div>
                                     <button type="button" onClick={() => openLink(REPORT_AI_URL)} className="text-[12px] underline text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
                                         {t("aiPanel.reportHint")}
@@ -1297,7 +1648,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
 
                                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
                                     <button type="button" onClick={() => openLink(PRIVACY_URL)} className="underline hover:text-[var(--text-primary)]">{t("settings.aboutPrivacy")}</button>
-                                    <button type="button" aria-expanded={licencesOpen} onClick={() => setLicencesOpen((open) => !open)} className="underline hover:text-[var(--text-primary)]">{t("settings.aboutLicences")}</button>
+                                    <button type="button" data-licences="" aria-expanded={licencesOpen} onClick={() => setLicencesOpen((open) => !open)} className="underline hover:text-[var(--text-primary)]">{t("settings.aboutLicences")}</button>
                                 </div>
                                 {licencesOpen && <ThirdPartyNotices />}
 

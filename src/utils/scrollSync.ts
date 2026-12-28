@@ -15,7 +15,8 @@
  *
  * To avoid feedback loops, when we set the position programmatically on side
  * X we mark X as "ignoring" for a short window — its native scroll handler
- * fires from the imperative scrollTop change, and we drop that echo.
+ * fires from the imperative scrollTop change, and we drop that echo. A fresh
+ * wheel, touch, key or pointer gesture takes precedence over the timer.
  */
 
 export interface Scroller {
@@ -26,6 +27,10 @@ export interface Scroller {
     /** Scroll so this (fractional) source line sits at the top edge. A
      *  `handoff` call (view-mode switch) may also bring the caret along. */
     scrollToLine?: (line: number, opts?: HandoffOptions) => void;
+    /** The current bottom is a temporary end while more blocks render. */
+    isPartial?: () => boolean;
+    /** A direct user gesture supersedes any deferred scroll replay. */
+    cancelPendingScroll?: () => void;
 }
 
 export type SyncSide = "code" | "preview";
@@ -42,6 +47,8 @@ export interface ScrollSync {
     register: (side: SyncSide, scroller: Scroller | null) => void;
     /** Side X reports a scroll (user-driven or not); fraction is 0..1. */
     notify: (side: SyncSide, fraction: number) => void;
+    /** A fresh scroll gesture on side X, before its native scroll fires. */
+    userInput: (side: SyncSide) => void;
     /** Disable / enable syncing (used to turn off in non-split modes). */
     setEnabled: (enabled: boolean) => void;
     /** Top line side X last reported while it was visible (null = never). */
@@ -55,10 +62,13 @@ export interface ScrollSync {
     /** Record side X's current top line now, if it can be measured (a
      *  visible pane). Called right before a layout change. MODE-02. */
     capture: (side: SyncSide) => void;
+    /** Cancel late handoffs and drop the previous document's positions on a swap. */
+    beginLayout: (documentChanged: boolean) => void;
 }
 
 /** Top/bottom snap zone for the fraction ends. */
 const END_EPSILON = 0.002;
+export const isBottomFraction = (fraction: number): boolean => fraction >= 1 - END_EPSILON;
 
 export function createScrollSync(): ScrollSync {
     const scrollers: Record<SyncSide, Scroller | null> = { code: null, preview: null };
@@ -68,6 +78,7 @@ export function createScrollSync(): ScrollSync {
     const lastFraction: Record<SyncSide, number> = { code: 0, preview: 0 };
     let enabled = false;
     const ignoreTimers: Record<SyncSide, number | null> = { code: null, preview: null };
+    const pending: Partial<Record<SyncSide, (target: Scroller) => void>> = {};
 
     const captureSide = (side: SyncSide) => {
         topDirty[side] = false;
@@ -75,11 +86,16 @@ export function createScrollSync(): ScrollSync {
         if (line != null) lastTop[side] = line;
     };
 
+    const clearIgnore = (side: SyncSide) => {
+        const timer = ignoreTimers[side];
+        if (timer !== null) window.clearTimeout(timer);
+        ignoreTimers[side] = null;
+        ignore[side] = false;
+    };
+
     const setIgnore = (side: SyncSide) => {
+        clearIgnore(side);
         ignore[side] = true;
-        if (ignoreTimers[side] !== null) {
-            window.clearTimeout(ignoreTimers[side] as number);
-        }
         ignoreTimers[side] = window.setTimeout(() => {
             ignore[side] = false;
             ignoreTimers[side] = null;
@@ -89,7 +105,7 @@ export function createScrollSync(): ScrollSync {
     /** Move `target` to match `fraction` / `line` of the other side. */
     const apply = (target: Scroller, fraction: number, line: number | null, opts?: HandoffOptions) => {
         const f = Math.max(0, Math.min(1, fraction));
-        if (line == null || !target.scrollToLine || (!opts?.handoff && (f <= END_EPSILON || f >= 1 - END_EPSILON))) {
+        if (line == null || !target.scrollToLine || (!opts?.handoff && (f <= END_EPSILON || isBottomFraction(f)))) {
             target.setFraction(f);
             return;
         }
@@ -100,6 +116,11 @@ export function createScrollSync(): ScrollSync {
         register: (side, scroller) => {
             if (scroller === null && topDirty[side]) captureSide(side);
             scrollers[side] = scroller;
+            if (scroller && pending[side]) {
+                const deliver = pending[side];
+                delete pending[side];
+                deliver(scroller);
+            }
         },
         notify: (side, fraction) => {
             lastFraction[side] = fraction;
@@ -118,8 +139,27 @@ export function createScrollSync(): ScrollSync {
             const otherSide: SyncSide = side === "code" ? "preview" : "code";
             const other = scrollers[otherSide];
             if (!other) return;
-            setIgnore(otherSide); // we're about to scroll the other side; suppress its echo
+            // SYNC-03. A progressive preview's scrollbar currently ends
+            // partway through the note. Its bottom is never the file's end,
+            // and its fraction can't stand in for a missing source line.
+            if (fraction > END_EPSILON && source?.isPartial?.()) {
+                if (line != null && other.scrollToLine) {
+                    setIgnore(otherSide);
+                    other.scrollToLine(line);
+                }
+                return;
+            }
+            setIgnore(otherSide);
             apply(other, fraction, line);
+        },
+        userInput: (side) => {
+            delete pending[side];
+            scrollers[side]?.cancelPendingScroll?.();
+            if (!ignore[side]) return;
+            // A scroll from the old side may still be waiting for its
+            // animation frame. Don't let it cancel the new gesture.
+            clearIgnore(side);
+            if (enabled) setIgnore(side === "code" ? "preview" : "code");
         },
         setEnabled: (e) => {
             enabled = e;
@@ -129,21 +169,32 @@ export function createScrollSync(): ScrollSync {
             return lastTop[side];
         },
         handoff: (from, to, opts) => {
-            const target = scrollers[to];
-            if (!target) return;
             if (topDirty[from]) captureSide(from);
             const line = lastTop[from];
             // Nothing recorded yet (the source pane was never scrolled or
             // shown): leave the target where it is.
             if (line == null) return;
-            setIgnore(to);
-            apply(target, lastFraction[from], line, { handoff: true, ...opts });
-            // The target now shows this line; don't wait for its scroll
-            // event (a programmatic scroll may never produce one before the
-            // next switch). MODE-02.
-            lastTop[to] = line;
-            topDirty[to] = false;
-            lastFraction[to] = lastFraction[from];
+            const fraction = lastFraction[from];
+            const deliver = (target: Scroller) => {
+                setIgnore(to);
+                apply(target, fraction, line, { handoff: true, ...opts });
+                lastTop[to] = line;
+                topDirty[to] = false;
+                lastFraction[to] = fraction;
+            };
+            const target = scrollers[to];
+            if (target) deliver(target);
+            else pending[to] = deliver;
+        },
+        beginLayout: (documentChanged) => {
+            for (const side of ["preview", "code"] as const) {
+                delete pending[side];
+                clearIgnore(side);
+                if (!documentChanged) continue;
+                topDirty[side] = false;
+                lastTop[side] = null;
+                lastFraction[side] = 0;
+            }
         },
         capture: captureSide,
     };
@@ -179,7 +230,10 @@ function lastIndexWhere(count: number, pred: (i: number) => boolean): number {
 
 /** Fractional source line shown at scroll offset `y`. */
 export function offsetToLine(a: AnchorList, y: number): number {
-    if (a.count === 0) return 1;
+    // A metadata-only document has a card but no Markdown block anchors.
+    if (a.count === 0) return a.endTop > 0
+        ? 1 + Math.max(0, Math.min(1, y / a.endTop)) * (a.endLine - 1)
+        : 1;
     const i = lastIndexWhere(a.count, (k) => a.topAt(k) <= y);
     if (i < 0) {
         // Above the first block (frontmatter card, top padding).
@@ -198,7 +252,9 @@ export function offsetToLine(a: AnchorList, y: number): number {
 
 /** Scroll offset at which (fractional) source line `line` reaches the top. */
 export function lineToOffset(a: AnchorList, line: number): number {
-    if (a.count === 0) return 0;
+    if (a.count === 0) return a.endLine > 1
+        ? Math.max(0, Math.min(1, (line - 1) / (a.endLine - 1))) * a.endTop
+        : 0;
     const i = lastIndexWhere(a.count, (k) => a.lineAt(k) <= line);
     if (i < 0) {
         const line0 = a.lineAt(0);

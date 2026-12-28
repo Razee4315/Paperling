@@ -13,7 +13,10 @@
  * one, and -1, -2… on repeats (dedupeHeadingIds).
  */
 
-import { extractHeadings, slugify } from "./outline";
+import { extractHeadings, headingIdAllocator, slugify } from "./outline";
+import { createFenceTracker } from "./codeFence";
+import { parseFrontmatter } from "./frontmatter";
+import { stripNoteComments } from "./remarkNoteSyntax";
 
 export const TOC_START = "<!-- toc -->";
 export const TOC_END = "<!-- tocstop -->";
@@ -29,17 +32,15 @@ const escapeLabel = (text: string) => text.replace(/([[\]\\])/g, "\\$1");
  *  document's title, not a section of it, so it stays out of the list. */
 export function tocMarkdown(content: string): string {
     const headings = extractHeadings(content);
-    const seen = new Map<string, number>();
+    const allocate = headingIdAllocator();
     const entries = headings.map((heading) => {
         const base = heading.customId ?? (slugify(heading.text) || "section");
-        const count = seen.get(base) ?? 0;
-        seen.set(base, count + 1);
-        return { ...heading, id: count === 0 ? base : `${base}-${count}` };
+        return { ...heading, id: allocate(base) };
     });
     const isLoneTitle = entries.length > 1 && entries[0].level === 1 && entries.filter((e) => e.level === 1).length === 1;
     const listed = isLoneTitle ? entries.slice(1) : entries;
     if (listed.length === 0) return "";
-    const top = Math.min(...listed.map((e) => e.level));
+    const top = listed.reduce((level, e) => Math.min(level, e.level), 6);
     return listed.map((e) => `${"  ".repeat(e.level - top)}- [${escapeLabel(e.text)}](#${e.id})`).join("\n");
 }
 
@@ -49,15 +50,45 @@ export interface TocEdit {
     insert: string;
 }
 
-/** The edit that refreshes the marked table of contents, or inserts one at
- *  `caret`. Null when the document has no headings to list. */
+// Only these lines can have come from tocMarkdown. A hand-written paragraph
+// between marker examples must never be replaced, even if both markers are
+// on their own lines. TOC-06.
+const GENERATED_LINK = /^(?:  ){0,5}- \[(?:\\[\\[\]]|[^\[\]\\])+\]\(#[\p{L}\p{N}_-]+\)$/u;
+
+/** Refresh one unambiguous managed list, or insert safely at the caret. */
 export function upsertToc(content: string, caret: number): TocEdit | null {
-    const start = content.indexOf(TOC_START);
-    const end = start === -1 ? -1 : content.indexOf(TOC_END, start);
-    // Refreshing must not count the old list, but it has no headings anyway.
+    const { body } = parseFrontmatter(content);
+    const fenced = createFenceTracker();
+    const lines = body.split("\n");
+    const visible = body.includes("%%") ? stripNoteComments(body).split("\n") : lines;
+    let offset = content.length - body.length;
+    let safeCaret = false;
+    let start = -1;
+    let end = -1;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].replace(/\r$/, "");
+        const protectedLine = fenced(visible[i]) || visible[i] !== lines[i] || /^(?: {4}| {0,3}\t)/.test(line);
+        if (caret >= offset && caret <= offset + line.length) safeCaret = !protectedLine;
+        if (!protectedLine && line === TOC_START) {
+            if (start !== -1) return null;
+            start = offset;
+        } else if (!protectedLine && line === TOC_END) {
+            if (start === -1 || end !== -1) return null;
+            end = offset + line.length;
+        } else if (start !== -1 && end === -1 && line.trim() && !GENERATED_LINK.test(line)) {
+            return null;
+        }
+        offset += lines[i].length + 1;
+    }
+    if (start !== -1 ? end === -1 : !safeCaret) return null;
     const list = tocMarkdown(content);
     if (!list) return null;
-    const insert = `${TOC_START}\n\n${list}\n\n${TOC_END}`;
-    if (start !== -1 && end !== -1) return { from: start, to: end + TOC_END.length, insert };
-    return { from: caret, to: caret, insert };
+    const eol = content.match(/\r?\n/)?.[0] ?? "\n";
+    const block = [TOC_START, "", ...list.split("\n"), "", TOC_END].join(eol);
+    if (start !== -1) return { from: start, to: end, insert: block };
+    // If the cursor is in prose, keep the markers on standalone lines so the
+    // next refresh finds this very table, without deleting adjacent text.
+    const before = caret > 0 && content[caret - 1] !== "\n" ? eol + eol : "";
+    const after = caret < content.length && !/^[\r\n]/.test(content[caret]) ? eol + eol : "";
+    return { from: caret, to: caret, insert: before + block + after };
 }

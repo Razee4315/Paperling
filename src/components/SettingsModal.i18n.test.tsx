@@ -48,6 +48,21 @@ describe("Settings → Appearance → Language", () => {
         expect(row.querySelector('[aria-checked="true"]')!.textContent).toBe(buttons[0]);
     });
 
+    it("uses a single tab stop and arrow selection for the language group", async () => {
+        openSettings();
+        const system = screen.getByRole("radio", { name: /^Follow system/ });
+        const english = screen.getByRole("radio", { name: "English" });
+        expect(system).toHaveAttribute("tabindex", "0");
+        expect(english).toHaveAttribute("tabindex", "-1");
+        expect(english).toHaveAttribute("lang", "en");
+        system.focus();
+        fireEvent.keyDown(system, { key: "ArrowRight" });
+        expect(english).toHaveFocus();
+        await waitFor(() => expect(english).toHaveAttribute("tabindex", "0"));
+        fireEvent.keyDown(english, { key: "Home" });
+        expect(system).toHaveFocus();
+    });
+
     it("updates active state when toggling between Follow system and English", async () => {
         openSettings();
         const row = languageRow();
@@ -121,6 +136,21 @@ describe("Settings → Appearance → Language", () => {
         expect(getLocalePreference()).toBe("en");
     });
 
+    it("keeps focus on the language radio when a localized search brought us from another section", async () => {
+        changeLocale("zh-CN");
+        openSettings();
+        fireEvent.click(screen.getByRole("button", { name: /编辑器/ }));
+        const search = screen.getByPlaceholderText("搜索…");
+        fireEvent.change(search, { target: { value: "语言" } });
+        const current = screen.getByRole("radio", { name: "简体中文" });
+        current.focus();
+        fireEvent.keyDown(current, { key: "ArrowLeft" });
+        await waitFor(() => expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument());
+        expect(search).toHaveValue("");
+        expect(screen.getByRole("radio", { name: "English" })).toHaveFocus();
+        expect(screen.getByText("Theme")).toBeInTheDocument();
+    });
+
     it("finds settings by their Chinese label, not just the English keywords", async () => {
         changeLocale("zh-CN");
         openSettings();
@@ -139,9 +169,11 @@ describe("Settings → Appearance → Language", () => {
         changeLocale("zh-CN");
         openSettings();
         fireEvent.click(screen.getByRole("button", { name: /编辑器/ }));
-
-        fireEvent.change(screen.getByPlaceholderText("搜索…"), { target: { value: "vim" } });
+        const input = screen.getByPlaceholderText("搜索…");
+        fireEvent.change(input, { target: { value: "vim" } });
         await waitFor(() => expect(screen.getByText("Vim 模式")).toBeInTheDocument());
+        fireEvent.change(input, { target: { value: "Autosave" } });
+        expect(screen.getByText("自动保存")).toBeInTheDocument();
     });
 });
 

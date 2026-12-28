@@ -48,8 +48,8 @@ const shot = shots[feature.slug];
         class="heading-art"
         src={featureIcons[feature.slug]}
         alt=""
-        widths={[200, 400]}
-        sizes="200px"
+        widths={[106, 212, 380]}
+        sizes="(max-width: 760px) 106px, 190px"
         loading="eager"
       />
       <h1>{feature.title}</h1>
@@ -66,9 +66,10 @@ const shot = shots[feature.slug];
         {feature.slug === "math-and-diagrams" && (
           <>
             <h2>Try it in a note</h2>
-            <pre><code>{'Inline math: $E = mc^2$\n\nChemistry: $\\ce{2 H2 + O2 -> 2 H2O}$\n\n```mermaid\nflowchart LR\n  Thought --> Draft --> Share\n```'}</code></pre>
+            <pre tabindex="0" role="region" aria-label="Math, chemistry and Mermaid examples"><code>{'Inline math: $E = mc^2$\n\nChemistry: $\\ce{2 H2 + O2 -> 2 H2O}$\n\n```mermaid\nflowchart LR\n  Thought --> Draft --> Share\n```'}</code></pre>
             <p>
-              Paste this into Edit view, then open Split view to see the result.
+              Paste this into a new note in Edit. Choose Split on desktop or
+              tap Read on Android to see the result.
             </p>
           </>
         )}
@@ -80,6 +81,24 @@ const shot = shots[feature.slug];
             sizes="(max-width:760px) 90vw,730px"
             style="max-height:480px;width:auto;margin-block:26px;border-radius:10px"
           />
+        )}
+        {feature.slug === "ai-assistant" && (
+          <p>
+            Read <a href={url("privacy/#ai")}>what the AI panel sends and keeps</a>,
+            including how to remove a saved key and local chats.
+          </p>
+        )}
+        {feature.slug === "local-files" && (
+          <p>
+            Check the <a href={url("privacy/#storage")}>recovery and storage limits</a>{" "}
+            or see how to <a href={url("markdown-viewer-android/")}>back up Android notes</a>.
+          </p>
+        )}
+        {feature.slug === "export" && (
+          <p>
+            Let the page finish loading before export. Check{" "}
+            <a href={url("privacy/#connections")}>how images and links travel with a copy</a>.
+          </p>
         )}
         <h2>A good next step</h2>
         <p>

@@ -3,10 +3,10 @@
 // Windows-style set at the right instead, which left Mac users without a green
 // button and so without fullscreen (#262). CHROME-05.
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 
 vi.mock("@tauri-apps/api/window", () => ({
-    Window: { getCurrent: () => ({ minimize: async () => {}, maximize: async () => {}, close: async () => {} }) },
+    Window: { getCurrent: () => ({ minimize: async () => {}, toggleMaximize: async () => {}, isMaximized: async () => false, close: async () => {} }) },
 }));
 
 afterEach(() => {
@@ -39,6 +39,36 @@ describe("TitleBar on a native macOS window", () => {
         expect(screen.queryByLabelText("Close")).toBeNull();
         // The rest of the bar is untouched.
         expect(screen.getByLabelText("Open file")).toBeInTheDocument();
+    });
+
+    it("honors Command zoom and All settings while Quick appearance owns focus", async () => {
+        const previous = Object.getOwnPropertyDescriptor(navigator, "platform");
+        Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
+        const opened = vi.fn();
+        window.addEventListener("paperling:open-settings", opened);
+        try {
+            await renderTitleBar(true);
+            const gear = screen.getByRole("button", { name: "Settings" });
+            fireEvent.click(gear);
+            const all = screen.getByRole("button", { name: "All settings" });
+            expect(all.querySelector("kbd")).toHaveAttribute("data-shortcut", "⌘,");
+            fireEvent.keyDown(all, { key: "0", metaKey: true });
+            fireEvent.keyDown(all, { key: "=", metaKey: true });
+            expect(screen.getByText("110%")).toBeInTheDocument();
+            fireEvent.keyDown(all, { key: "0", metaKey: true });
+            expect(screen.getByText("100%")).toBeInTheDocument();
+            fireEvent.keyDown(all, { key: ",", ctrlKey: true });
+            fireEvent.keyDown(all, { key: ",", metaKey: true, keyCode: 229 });
+            expect(opened).not.toHaveBeenCalled();
+            expect(fireEvent.keyDown(all, { key: ",", metaKey: true })).toBe(false);
+            expect(opened).toHaveBeenCalledOnce();
+            expect(screen.queryByRole("dialog")).toBeNull();
+            expect(gear).toHaveFocus();
+        } finally {
+            window.removeEventListener("paperling:open-settings", opened);
+            if (previous) Object.defineProperty(navigator, "platform", previous);
+            else Reflect.deleteProperty(navigator, "platform");
+        }
     });
 
     it("leaves room at the left for the system's buttons, except in fullscreen", async () => {

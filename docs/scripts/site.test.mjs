@@ -10,6 +10,8 @@ import {
 import { comparisons } from "../src/lib/comparisons.ts";
 import { parseHTML } from "linkedom";
 import { renderNote, sample } from "../src/lib/note.ts";
+import { releaseFiles } from "../../scripts/release-files.mjs";
+import { assetPath, checkDownloads, checkProseSpacing, checkSitemap, requestUrl } from "./verify-site.mjs";
 
 function preview(source) {
   const { document } = parseHTML("<html><body></body></html>");
@@ -23,8 +25,15 @@ test("WEB-23: Markdown renders inside the page's heading hierarchy", () => {
   assert.equal(note.querySelector("strong").textContent, "paper planes");
   assert.equal(note.querySelector("li").textContent, "Fold the wings");
   assert.deepEqual(
-    [...note.querySelectorAll("input")].map((box) => box.checked),
-    [true, false],
+    [...note.querySelectorAll("input")].map((box) => [
+      box.checked,
+      box.disabled,
+      box.getAttribute("aria-label"),
+    ]),
+    [
+      [true, true, "Done"],
+      [false, true, "To do"],
+    ],
   );
   assert.ok(note.querySelector("blockquote"));
   assert.equal(preview("").textContent, "");
@@ -50,7 +59,12 @@ test("WEB-23: raw tags, URLs and embedded media stay inert", () => {
     null,
   );
   assert.ok(note.textContent.includes("<script>"));
-  assert.ok(note.querySelector("table"));
+  assert.ok(note.textContent.includes("remote"), "Keep image descriptions");
+  assert.equal(note.querySelector("u")?.textContent, "click");
+  assert.deepEqual(
+    [...note.querySelectorAll("table th[scope=col]")].map((th) => th.textContent),
+    ["A", "B"],
+  );
 });
 test("WEB-01: preserve the homepage and resolve deep links under the GitHub project", () => {
   assert.equal(absolute(), "https://razee4315.github.io/Paperling/");
@@ -60,6 +74,78 @@ test("WEB-01: preserve the homepage and resolve deep links under the GitHub proj
     url("https://github.com/Razee4315/Paperling"),
     "https://github.com/Razee4315/Paperling",
   );
+});
+test("WEB-01: canonical routes and the sitemap stay under the published project", () => {
+  // The generator and verifier share absolute(). Check its output against
+  // the deployed base independently, including case and trailing slashes.
+  const base = "https://razee4315.github.io/Paperling/";
+  assert.equal(absolute("sitemap.xml"), base + "sitemap.xml");
+  assert.equal(absolute("robots.txt"), base + "robots.txt");
+  for (const path of paths) {
+    assert.match(path, /^(?:[a-z0-9-]+\/)*$/);
+    assert.equal(absolute(path), base + path);
+  }
+});
+test("WEB-03: resolve 404 links at the requested depth and keep screenshots in this project", () => {
+  const missing = requestUrl("404.html");
+  assert.equal(new URL("#content", missing).href, missing.href + "#content");
+  assert.equal(new URL("../../guide/", missing).href, absolute("guide/"));
+  assert.notEqual(new URL("guide/", missing).href, absolute("guide/"));
+  const shot = "_astro/reader.webp";
+  assert.equal(assetPath(new URL(absolute(shot))), shot);
+  assert.notEqual(assetPath(new URL(shot, missing)), shot);
+  assert.throws(() => assetPath(new URL("/" + shot, missing)), /Asset base/);
+  assert.throws(() => assetPath(new URL("https://example.org/Paperling/" + shot)), /Self-hosted/);
+});
+test("WEB-50: keep spaces around prose links and multi-word controls", () => {
+  function check(html) {
+    const { document } = parseHTML(
+      `<html><body><article class="prose"><p>${html}</p></article></body></html>`,
+    );
+    checkProseSpacing(document, "guide/");
+  }
+  assert.throws(() => check("in<strong>Settings → AI</strong>"), /Missing space before/);
+  assert.throws(() => check("<strong>Save a copy…</strong>to keep both"), /Missing space after/);
+  assert.throws(() => check('<a href="#android">backup steps</a>before uninstalling'), /Missing space after/);
+  check('Choose <strong>Save a copy…</strong> to keep both. See <a href="#android">backup steps</a>.');
+  check("Paper<strong>ling</strong> accepts <strong>Markdown editor</strong>-specific shortcuts.");
+});
+test("WEB-48: download cards match release links and both Windows installer architectures", () => {
+  const link = "https://github.com/Razee4315/Paperling/releases/latest";
+  const card = (name, labels) => `<details class="platform" id="${name.toLowerCase()}">
+    <summary><strong>${name}</strong><span>${labels}</span><span aria-hidden="true">+</span></summary>
+    <a class="text-link" href="${link}">Download</a></details>`;
+  const { document } = parseHTML(`<html><body><div class="packages">
+    <div class="release"><a class="button" href="${link}">Releases</a></div>
+    ${card("Windows", "x64-setup.exe · arm64-setup.exe · .msi · x64-portable.zip")}
+    ${card("macOS", "universal.dmg")}
+    ${card("Linux", "amd64.AppImage · amd64.deb · x86_64.rpm")}
+    ${card("Android", "aarch64.apk")}
+  </div></body></html>`);
+  const files = releaseFiles("1.6.0").EXPECTED;
+  checkDownloads(document, files);
+  const noArmMsi = files.filter((file) => !file.endsWith("arm64_en-US.msi"));
+  assert.throws(() => checkDownloads(document, noArmMsi), /arm64_en-US\.msi/);
+  const android = document.querySelector("#android a");
+  android.setAttribute("href", link + "/download/latest.json");
+  assert.throws(() => checkDownloads(document, files), /Android release link/);
+  android.setAttribute("href", link);
+  document.querySelector("#windows summary span").textContent = "x64-setup.exe · .msi · x64-portable.zip";
+  assert.throws(() => checkDownloads(document, files), /Windows formats/);
+});
+test("WEB-18: every sitemap row owns one location and a genuine UTC calendar date", () => {
+  const locations = paths.map((path) => `<loc>${absolute(path)}</loc>`);
+  const sitemap = (rows) => "<urlset>" + rows.map((loc) =>
+    `<url>\n${loc}<lastmod>2024-02-29</lastmod>\n</url>`,
+  ).join("") + "</urlset>";
+  const valid = sitemap(locations);
+  checkSitemap(valid);
+  // Preserve both totals while moving the second location to the first URL.
+  const moved = [locations[0] + locations[1], "", ...locations.slice(2)];
+  assert.throws(() => checkSitemap(sitemap(moved)), /one loc/);
+  assert.throws(() => checkSitemap(valid.replace("<urlset>", "<urlset>" + locations[0])), /loc outside/);
+  for (const day of ["0000-01-01", "2023-02-29", "2024-04-31", "2024-13-01", "9999-12-31"])
+    assert.throws(() => checkSitemap(valid.replace("2024-02-29", day)), /Invalid sitemap lastmod/);
 });
 test("WEB-03: every comparison and feature is discoverable without indexing the 404", () => {
   assert.equal(new Set(paths).size, paths.length);
@@ -85,10 +171,10 @@ test("WEB-17: cross-links use each repo's exact casing and skip Paperling", asyn
       "https://razee4315.github.io/coldframe/",
     ],
   );
-  assert.ok(!moreProjects.some(([href]) => /paperling/i.test(href)));
 });
 test("WEB-18: lastmod follows each page's own content, never site chrome", async () => {
-  const { contentSources, lastmod } = await import("../src/lib/lastmod.ts");
+  const { contentSources, createLastmod } = await import("../src/lib/lastmod.ts");
+  const lastmod = createLastmod();
   const today = new Date().toISOString().slice(0, 10);
   const chrome =
     /layouts\/|Nav\.astro|Footer\.astro|Aside\.astro|global\.css|motion\.ts|projects\.ts/;
@@ -104,6 +190,58 @@ test("WEB-18: lastmod follows each page's own content, never site chrome", async
   );
   assert.throws(() => contentSources("nope/deeper/still/"));
 });
+test("WEB-40: only identical git logs share a result within one sitemap", async () => {
+  const { createLastmod } = await import("../src/lib/lastmod.ts");
+  const calls = [];
+  let updated = "2025-04-01";
+  const run = (...args) => {
+    calls.push(args);
+    return args.includes("docs/src/pages/compare/[slug].astro")
+      ? updated
+      : "2025-03-01";
+  };
+  const lastmod = createLastmod(run);
+  const pages = ["compare/obsidian/", "compare/", "compare/typora/"];
+  assert.deepEqual(await Promise.all(pages.map(lastmod)), [
+    updated, "2025-03-01", updated,
+  ]);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], [
+    "log", "-1", "--date=format-local:%Y-%m-%d", "--format=%cd", "--",
+    "docs/src/pages/compare/[slug].astro", "docs/src/lib/comparisons.ts",
+  ]);
+
+  updated = "2025-05-01";
+  const next = createLastmod(run);
+  assert.equal(await next(pages[0]), updated);
+  assert.equal(calls.length, 3);
+  const empty = createLastmod(() => "");
+  await assert.rejects(empty(pages[0]), /no committed history/);
+  const noSiteLog = createLastmod((...args) => args.includes("--format=%H %cd") ? "" : updated);
+  await assert.rejects(noSiteLog("faq/"), /no committed history for docs\/src\/lib\/site\.ts/);
+});
+
+test("WEB-45: only pages showing the app version follow version changes", async () => {
+  const { createLastmod } = await import("../src/lib/lastmod.ts");
+  const { execFileSync } = await import("node:child_process");
+  const versionLogs = [];
+  const lastmod = createLastmod((...args) => {
+    if (args.at(-1) === "package.json") {
+      versionLogs.push(args);
+      return "2099-01-01";
+    }
+    return execFileSync("git", args, {
+      cwd: new URL("../../", import.meta.url), encoding: "utf8",
+    }).trim();
+  });
+  assert.equal(await lastmod(""), "2099-01-01");
+  assert.equal(await lastmod("download/"), "2099-01-01");
+  assert.notEqual(await lastmod("guide/"), "2099-01-01");
+  assert.equal(versionLogs.length, 1);
+  assert.ok(versionLogs[0].includes("-G"));
+  assert.ok(versionLogs[0].some((arg) => arg.includes('"version"')));
+});
+
 test("WEB-18: editing one feature's copy moves only that feature's slice", async () => {
   const { siteSlice } = await import("../src/lib/lastmod.ts");
   const before = structuredClone({ features, faqs: [] });

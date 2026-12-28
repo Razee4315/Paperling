@@ -45,6 +45,27 @@ const HTML_CONTAINERS = "details|div|section|article|aside|figure|center|table|b
 const HTML_OPEN = new RegExp(`<(${HTML_CONTAINERS})(?=[\\s>])[^>]*?(/?)>`, "gi");
 const HTML_CLOSE = new RegExp(`</(${HTML_CONTAINERS})\\s*>`, "gi");
 
+// PERF-D5. CommonMark HTML blocks end either at a specific delimiter or
+// at the next blank line. Only block tags can interrupt a paragraph.
+const BLOCK_TAG = /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t>]|\/>|$)/i;
+// Require a tag-name boundary so <https://…> and <name@example.com>
+// stay ordinary Markdown. Quoted attributes can contain angle brackets.
+const OPEN_TAG_LINE = /^<[a-z][a-z0-9-]*(?:[ \t](?:[^<>"']|"[^"]*"|'[^']*')*)?\/?>$/i;
+// PERF-D6. A complete closing tag allows only whitespace after its name.
+const CLOSE_TAG_LINE = /^<\/[a-z][a-z0-9-]*[ \t]*>$/i;
+const CODE_INDENT = /^(?: {4}| {0,3}\t)/;
+const PARAGRAPH_END = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|(?:=+|-+)[ \t]*$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|(?:-[ \t]*){3,}$)/;
+
+function htmlBlockEnd(trimmed: string, blockStart: boolean): RegExp | "blank" | null {
+    if (/^<(?:pre|script|style|textarea)(?=[ \t>]|$)/i.test(trimmed)) return /<\/(?:pre|script|style|textarea)>/i;
+    if (trimmed.startsWith("<!--")) return /-->/;
+    if (trimmed.startsWith("<?")) return /\?>/;
+    if (trimmed.startsWith("<![CDATA[")) return /\]\]>/;
+    if (/^<![a-z]/i.test(trimmed)) return />/;
+    if (BLOCK_TAG.test(trimmed)) return "blank";
+    return blockStart && (OPEN_TAG_LINE.test(trimmed) || CLOSE_TAG_LINE.test(trimmed)) ? "blank" : null;
+}
+
 /** 32-bit FNV-1a; only used for React keys, so collisions merely cost a re-render. */
 function hash(text: string): string {
     let h = 0x811c9dc5;
@@ -102,25 +123,37 @@ function groupRanges(ranges: { start: number; end: number }[], lines: string[], 
 
 /** `chunkChars` 0 returns every top-level block on its own (tests). */
 export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHARS): MarkdownBlock[] | null {
-    if (FOOTNOTE_DEF.test(body)) return null;
+    const mayHaveFootnotes = body.includes("[^");
     const lines = body.split("\n");
 
     const ranges: { start: number; end: number }[] = [];
     const refDefs: string[] = [];
-    let fence: { char: string; len: number } | null = null;
+    let fence: { char: string; len: number; standalone: boolean } | null = null;
     let inMath = false;
-    let inComment = false;
+    let htmlEnd: RegExp | "blank" | null = null;
     let htmlDepth = 0;
+    let lastTextLine = -2;
+    let hasListItem = false;
+    // A render chunk can group distinct Markdown blocks, even without a gap.
+    const atBlockStart = (i: number) => lastTextLine !== i - 1 || PARAGRAPH_END.test(lines[i - 1]);
     let start = -1; // first line of the current block, -1 = between blocks
 
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        const blank = line.trim() === "";
+        const trimmed = line.trim();
+        const blank = trimmed === "";
 
         if (start === -1) {
             if (blank) continue;
             start = i;
+            hasListItem = false;
         }
+
+        // PERF-D4. A literal footnote in a code example must not force
+        // the whole note through one renderer. Stay conservative inside
+        // raw HTML or an indented list continuation where code can end
+        // with its container before a document-wide definition.
+        if (mayHaveFootnotes && !fence?.standalone && FOOTNOTE_DEF.test(line)) return null;
 
         // --- constructs that can span blank lines ---
         if (fence) {
@@ -132,26 +165,42 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
             if (line.includes("$$")) inMath = false;
             continue;
         }
-        if (inComment) {
-            if (line.includes("-->")) inComment = false;
+        // A fence or a reference definition inside raw HTML is literal.
+        // Still track outer containers such as <details> across blank lines.
+        if (htmlEnd === "blank" && blank) htmlEnd = null;
+        if (!htmlEnd && /^ {0,3}</.test(line)) {
+            htmlEnd = htmlBlockEnd(trimmed, atBlockStart(i));
+            // Four columns in a loose list can still be paragraph text.
+            // A complete tag following that text cannot interrupt it. Let
+            // the full parser decide this rare case without guessing where
+            // nested items end or splitting a following fence in two.
+            if (hasListItem && htmlEnd === "blank" && !BLOCK_TAG.test(trimmed) &&
+                i > start && CODE_INDENT.test(lines[i - 1])) return null;
+        }
+        if (htmlEnd) {
+            if (htmlEnd === "blank") htmlDepth = Math.max(0, htmlDepth + htmlDepthDelta(line));
+            else if (htmlEnd.test(line)) htmlEnd = null;
             continue;
         }
+        // PERF-D6. Indented code leaves the next unindented tag free to
+        // start HTML. Four columns within a paragraph still continue it.
+        if (!blank && CODE_INDENT.test(line) && atBlockStart(i)) continue;
+        if (!hasListItem && LIST_ITEM.test(trimmed)) hasListItem = true;
         const open = line.match(FENCE_OPEN);
         if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
-            fence = { char: open[1][0], len: open[1].length };
+            fence = {
+                char: open[1][0], len: open[1].length,
+                standalone: htmlDepth === 0 && (start === i || line[0] !== " "),
+            };
             continue;
         }
-        const trimmed = line.trim();
         if (trimmed.startsWith("$$") && !(trimmed.length > 2 && trimmed.endsWith("$$") && trimmed.length >= 4)) {
             inMath = true;
             continue;
         }
-        if (/^ {0,3}<!--/.test(line) && !line.includes("-->")) {
-            inComment = true;
-            continue;
-        }
         htmlDepth = Math.max(0, htmlDepth + htmlDepthDelta(line));
         if (REFERENCE_DEF.test(line)) refDefs.push(line);
+        else if (!blank) lastTextLine = i;
 
         // --- block boundary ---
         if (!blank || htmlDepth > 0) continue;

@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { useTheme } from '../context/ThemeContext';
 import { useDropdownKeyboard } from '../hooks/useDropdownKeyboard';
 import iconExportPdf from '../assets/mascot/icon-export-pdf.png';
@@ -13,7 +13,10 @@ type ExportModule = typeof import('../utils/exportUtils');
 let exportModulePromise: Promise<ExportModule> | null = null;
 const loadExportModule = (): Promise<ExportModule> => {
     if (!exportModulePromise) {
-        exportModulePromise = import('../utils/exportUtils');
+        exportModulePromise = import('../utils/exportUtils').catch((error) => {
+            exportModulePromise = null;
+            throw error;
+        });
     }
     return exportModulePromise;
 };
@@ -37,7 +40,45 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
     const { theme, font, customFont, fontSize } = useTheme();
     const menuRef = useRef<HTMLDivElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
-    const onMenuKeyDown = useDropdownKeyboard(isOpen, panelRef, () => setIsOpen(false));
+    const disabled = !getExportHtml || isExporting;
+    const open = isOpen && !disabled;
+    const onMenuKeyDown = useDropdownKeyboard(open, panelRef, () => setIsOpen(false));
+
+    // The Mac traffic lights shift the trigger toward the right edge.
+    // Fit translated labels within the visible viewport, including at zoom.
+    useLayoutEffect(() => {
+        const trigger = menuRef.current;
+        const panel = panelRef.current;
+        if (!open || !trigger || !panel) return;
+        const visual = window.visualViewport;
+        const fit = () => {
+            const rect = trigger.getBoundingClientRect();
+            const left = (visual?.offsetLeft ?? 0) + 8;
+            const top = (visual?.offsetTop ?? 0) + 8;
+            const width = Math.max(0, (visual?.width ?? window.innerWidth) - 16);
+            const bottom = top + Math.max(0, (visual?.height ?? window.innerHeight) - 16);
+            panel.style.minWidth = `min(12rem, ${width}px)`;
+            panel.style.maxWidth = `min(24rem, ${width}px)`;
+            const x = Math.max(left, Math.min(rect.left, left + width - panel.offsetWidth));
+            const y = Math.max(top, Math.min(rect.bottom + 4, bottom - 80));
+            panel.style.left = x + 'px';
+            panel.style.top = y + 'px';
+            panel.style.maxHeight = Math.max(0, bottom - y) + 'px';
+        };
+        fit();
+        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
+        observer?.observe(panel);
+        observer?.observe(trigger);
+        window.addEventListener('resize', fit);
+        visual?.addEventListener('resize', fit);
+        visual?.addEventListener('scroll', fit);
+        return () => {
+            observer?.disconnect();
+            window.removeEventListener('resize', fit);
+            visual?.removeEventListener('resize', fit);
+            visual?.removeEventListener('scroll', fit);
+        };
+    }, [open]);
 
     // Close menu when clicking outside or pressing Escape
     useEffect(() => {
@@ -47,10 +88,11 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
             }
         };
         const handleKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') setIsOpen(false);
+            if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) setIsOpen(false);
         };
 
-        if (isOpen) {
+        if (isOpen && disabled) setIsOpen(false);
+        if (open) {
             document.addEventListener('mousedown', handleClickOutside);
             document.addEventListener('keydown', handleKey);
         }
@@ -59,9 +101,8 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
             document.removeEventListener('mousedown', handleClickOutside);
             document.removeEventListener('keydown', handleKey);
         };
-    }, [isOpen]);
+    }, [disabled, isOpen, open]);
 
-    const disabled = !getExportHtml;
     const exportingRef = useRef(false);
 
     const handleExport = async (format: ExportFormat) => {
@@ -101,7 +142,6 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
                 if (result === 'saved') onSuccess?.('PDF');
             }
         } catch (error) {
-            console.error(`Failed to export ${format}:`, error);
             onError?.(describeExportError(error, format.toUpperCase()));
         } finally {
             exportingRef.current = false;
@@ -113,32 +153,50 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
         <div ref={menuRef} className="relative no-drag">
             {/* Export Button */}
             <button
-                onClick={() => !disabled && setIsOpen(!isOpen)}
-                disabled={disabled || isExporting}
-                aria-label={t("exportMenu.ariaLabel")}
-                aria-expanded={isOpen}
-                aria-haspopup="true"
+                type="button"
+                onClick={(event) => {
+                    if (disabled || exportingRef.current) return;
+                    if (!open) event.currentTarget.focus({ preventScroll: true });
+                    setIsOpen(!open);
+                }}
+                onKeyDown={(event) => {
+                    if (disabled || exportingRef.current || event.defaultPrevented || event.nativeEvent.isComposing
+                        || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+                    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                        event.preventDefault();
+                        setIsOpen(true);
+                    }
+                }}
+                // The focus trap needs a focusable trigger while export is
+                // busy. Guard pointer and key paths above.
+                aria-disabled={disabled}
+                aria-label={isExporting ? t("exportMenu.exporting") : t("exportMenu.ariaLabel")}
+                aria-busy={isExporting}
+                aria-expanded={open}
+                aria-haspopup="menu"
                 // Muted color at full opacity when disabled rather than a
                 // faded button — keeps the label readable (a11y).
-                className={`chrome-btn flex items-center gap-1 px-2 h-8 text-xs ${disabled ? 'cursor-not-allowed !text-[var(--text-muted)]' : ''}`}
+                className={`chrome-btn title-action ${disabled ? 'cursor-not-allowed !text-[var(--text-muted)] !bg-transparent !transform-none' : ''}`}
                 title={t("exportMenu.ariaLabel")}
             >
                 {isExporting ? (
                     <>
                         <span className="material-symbols-outlined text-[18px] animate-spin" aria-hidden="true">progress_activity</span>
-                        <span className="hidden min-[860px]:inline">{t("exportMenu.exporting")}</span>
+                        <span className="title-action-name">{t("exportMenu.exporting")}</span>
                     </>
                 ) : (
                     <>
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">ios_share</span>
-                        <span className="hidden min-[860px]:inline">{t("exportMenu.label")}</span>
+                        <span className="title-action-name">{t("exportMenu.label")}</span>
                     </>
                 )}
+                <span className="material-symbols-outlined title-chevron" aria-hidden="true">expand_more</span>
             </button>
 
             {/* Simple Dropdown Menu */}
-            {isOpen && !disabled && (
-                <div ref={panelRef} onKeyDown={onMenuKeyDown} role="menu" aria-label={t("exportMenu.formats")} className="absolute left-0 top-full mt-1 min-w-48 w-max whitespace-nowrap py-1 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-lg shadow-xl overflow-hidden z-[70] animate-fade-in-down">
+            {open && (
+                <div ref={panelRef} onKeyDown={onMenuKeyDown} role="menu" aria-label={t("exportMenu.formats")}
+                    className="fixed w-max whitespace-normal [overflow-wrap:anywhere] py-1 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-lg shadow-xl overflow-y-auto overscroll-contain z-[70] animate-fade-in-down [&>button:focus-visible]:-outline-offset-3">
                     <button
                         role="menuitem"
                         onClick={() => handleExport('html')}

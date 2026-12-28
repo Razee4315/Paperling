@@ -58,3 +58,25 @@ describe("preview copy. COPY-01", () => {
         expect(writeCleanSelection(sel, root, transfer)).toBe(false);
     });
 });
+
+it("unwraps internal anchors while retaining rich labels and ordinary links", () => {
+    const root = mount('<a href="wikilink:Hidden" title="Open Hidden"><em>Note</em></a> ' +
+        '<a href="https://example.com" title="Site">Website</a>');
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    const copy = selectionFragment(range, root);
+    expect(copy.innerHTML).not.toContain("Hidden");
+    expect(copy.querySelector("em")).toHaveTextContent("Note");
+    expect(copy.querySelectorAll("a")).toHaveLength(1);
+    expect(copy.querySelector("a")).toHaveAttribute("title", "Site");
+    expect(root.querySelectorAll("a")).toHaveLength(2);
+});
+
+it("does not carry hidden sources or editing controls in a partial selection", () => {
+    const root = mount('<p contenteditable="true" data-placeholder="Type"><a href="#" title="Open Private" data-md-src="[[Private|Label]]" data-wikilink="Private">Label</a></p>');
+    const range = document.createRange();
+    range.selectNodeContents(root.querySelector("a")!);
+    const html = selectionFragment(range, root).innerHTML;
+    expect(html).toContain("Label");
+    expect(html).not.toMatch(/Private|<a\b|href=|title=|contenteditable|data-placeholder|data-md-src/);
+});

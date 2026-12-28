@@ -6,10 +6,7 @@ export interface AIConfig {
     apiKey: string;
 }
 
-export function isValidEndpoint(raw: string): boolean {
-    try { return ["http:", "https:"].includes(new URL(raw).protocol); }
-    catch { return false; }
-}
+export { isValidEndpoint, normalizeAIEndpoint } from "./aiEndpoint";
 
 export function isLoopbackHost(hostname: string): boolean {
     const host = hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
@@ -30,6 +27,13 @@ export function endpointLeaksKey(endpoint: string, apiKey: string | undefined | 
 export function aiDestination(endpoint: string): string {
     try {
         const url = new URL(endpoint);
-        return isLoopbackHost(url.hostname) ? t("aiPanel.staysLocal") : t("aiPanel.sentTo", { host: url.host });
+        if (isLoopbackHost(url.hostname)) return t("aiPanel.staysLocal");
+        // AI-46. A keyless LAN model can still receive private text in
+        // cleartext. Warn before sending and keep route details private.
+        if (url.protocol === "http:") {
+            const warning = t("settings.aiPrivacyLead") + t("settings.aiPrivacyUnencrypted");
+            return `${warning} · ${t("aiPanel.sentTo", { host: url.origin })}`;
+        }
+        return t("aiPanel.sentTo", { host: url.host });
     } catch { return ""; }
 }

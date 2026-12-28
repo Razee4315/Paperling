@@ -33,6 +33,18 @@ describe("insertLink", () => {
         expect(r.text).toBe("[click](url)");
         expect(r.text.slice(r.selStart, r.selEnd)).toBe("url");
     });
+    it("escapes label delimiters and still selects just the URL placeholder", () => {
+        const label = "a]b\\";
+        const r = insertLink(st(label, 0, label.length));
+        expect(r.text).toBe(String.raw`[a\]b\\](url)`);
+        expect(r.text.slice(r.selStart, r.selEnd)).toBe("url");
+    });
+    it("delimits a selected URL containing parentheses", () => {
+        const url = "https://example.org/one_(two)/three)";
+        expect(insertLink(st(url, 0, url.length))).toEqual({
+            text: "[](<" + url + ">)", selStart: 1, selEnd: 1,
+        });
+    });
 });
 
 describe("handleEnter", () => {
@@ -95,12 +107,12 @@ describe("audit regression fixes", () => {
     });
 
     it("Enter on a numbered list renumbers the items below (SHC-06)", () => {
-        const r = handleEnter(st("1. one\n2. two\n3. three", 6), false);
+        const r = handleEnter(st("1. one\n2. two\n3. three", 6));
         expect(r?.text).toBe("1. one\n2. \n3. two\n4. three");
     });
 
     it("Enter renumbering stops at a broken chain (SHC-06)", () => {
-        const r = handleEnter(st("1. one\n2. two\n\n9. nine", 6), false);
+        const r = handleEnter(st("1. one\n2. two\n\n9. nine", 6));
         expect(r?.text).toBe("1. one\n2. \n3. two\n\n9. nine");
     });
 
@@ -176,8 +188,8 @@ describe("list editing (EDIT-03/04/05)", () => {
         expect(handleTab(st("- a", 3), true)).toEqual({ text: "- a", selStart: 3, selEnd: 3 });
     });
 
-    it("Tab outside a list still indents at the caret", () => {
-        expect(handleTab(st("abc", 0), false)).toEqual({ text: "  abc", selStart: 2, selEnd: 2 });
+    it("Tab outside a list inserts spaces at a mid-line caret", () => {
+        expect(handleTab(st("abc", 1), false)).toEqual({ text: "a  bc", selStart: 3, selEnd: 3 });
     });
 });
 
@@ -224,6 +236,25 @@ describe("toggleTask (TASK-01)", () => {
     });
 });
 
+describe("line prefix selection mapping (LIST-09)", () => {
+    const text = "- [ ] 甲\n- [ ] 乙\n保留";
+    it.each([
+        [0, 15, 0, 3],
+        [0, 16, 0, 4],
+        [1, 11, 0, 2],
+        [6, 14, 0, 2],
+    ])("remaps [%i, %i) without selecting later prose", (start, end, selStart, selEnd) => {
+        expect(toggleLinePrefix(st(text, start, end), "- [ ] ")).toEqual({ text: "甲\n乙\n保留", selStart, selEnd });
+    });
+
+    it("preserves the surrounding text and skipped blank lines", () => {
+        const source = "head\n> a\n\n> b\ntail";
+        const r = toggleLinePrefix(st(source, 5, source.indexOf("\ntail")), "> ");
+        expect(r.text).toBe("head\na\n\nb\ntail");
+        expect(r.text.slice(r.selStart, r.selEnd)).toBe("a\n\nb");
+    });
+});
+
 describe("list slips (LIST-08)", () => {
     it("Tab on whole lines leaves the line after the selection alone", () => {
         const text = "a\nb\nc";
@@ -234,5 +265,102 @@ describe("list slips (LIST-08)", () => {
             expect(handleEnter({ text: rule, selStart: rule.length, selEnd: rule.length })?.text ?? "").not.toContain("\n*");
             expect(handleEnter({ text: rule, selStart: rule.length, selEnd: rule.length })?.text ?? "").not.toContain("\n-");
         }
+    });
+});
+
+describe("table navigation (TABLE-08)", () => {
+    it("adds a first body row after the separator, preserving indentation and following text", () => {
+        const header = "  | a | b |\n  | - | - |";
+        const doc = header + "\n\nnext";
+        const result = handleTableTab(st(doc, doc.indexOf("b")), false)!;
+        expect(result.text).toBe(header + "\n  |  |  |\n\nnext");
+        expect(result.selStart).toBe(header.length + 5);
+    });
+
+    it("supports optional outer pipes in both directions without treating prose as a table", () => {
+        const doc = "Left | Right\n:- | -:\nx \\| y | z";
+        expect(handleTableTab(st(doc, 1), false)?.selStart).toBe(doc.indexOf("Right"));
+        expect(handleTableTab(st(doc, doc.indexOf("x")), true)?.selStart).toBe(doc.indexOf("Right"));
+        expect(handleTableTab(st(doc, doc.indexOf("x")), false)?.selStart).toBe(doc.indexOf("z"));
+        expect(handleTableTab(st("one | two", 2), false)).toBeNull();
+    });
+
+    it("does not append rows to a header with a mismatched delimiter", () => {
+        for (const separator of ["| - |", "| - | - | - |", "|"]) {
+            const text = "| a | b |\n" + separator;
+            expect(handleTableTab(st(text, text.indexOf("b")), false)).toBeNull();
+        }
+    });
+
+    it("appends before a hidden comment instead of tabbing into its text", () => {
+        const table = "| a | b |\n| - | - |\n| 1 | 2 |";
+        const tail = "\n%% draft | keep %%\nSummary | important";
+        const text = table + tail;
+        expect(handleTableTab(st(text, text.indexOf("2")), false)?.text).toBe(table + "\n|  |  |" + tail);
+        expect(handleTableTab(st(text, text.indexOf("draft")), false)).toBeNull();
+        expect(handleTableTab(st(text, text.indexOf("Summary")), false)).toBeNull();
+    });
+
+    it("adds a row before a heading instead of moving into its pipe text", () => {
+        const table = "| a | b |\n| - | - |\n| 1 | 2 |";
+        const heading = "# 次章 | 消さない";
+        const text = table + "\n" + heading;
+        expect(handleTableTab(st(text, text.indexOf("2")), false)?.text).toBe(table + "\n|  |  |\n" + heading);
+        expect(handleTableTab(st(text, text.indexOf("次章")), false)).toBeNull();
+    });
+});
+
+describe("ordered marker boundaries (LIST-10)", () => {
+    it("preserves a ten-digit invoice reference on Enter, Tab and task conversion", () => {
+        const invoice = "0000000002. Invoice reference";
+        const text = "1. first\n" + invoice;
+        expect(handleEnter(st(text, 8))?.text).toBe("1. first\n2. \n" + invoice);
+        expect(handleEnter(st(text, text.length))).toBeNull();
+        expect(handleTab(st(text, text.length), false)?.text).toBe(text + "  ");
+        expect(toggleTask(st(text, text.length)).text).toBe("1. first\n- [ ] " + invoice);
+    });
+
+    it("respects the largest legal counter and preserves valid zero padding", () => {
+        const max = "999999999. final";
+        expect(handleEnter(st(max, max.length))?.text).toBe(max + "\n");
+        const above = "999999998. before";
+        expect(handleEnter(st(above + "\n" + max, above.length))?.text).toBe(above + "\n999999999. \n" + max);
+        expect(handleEnter(st("001. a\n002. b", 6))?.text).toBe("001. a\n002. \n003. b");
+        const child = max + "\n           3. child";
+        expect(handleTab(st(child, child.length), true)?.text).toBe(max + "\n3. child");
+        const nested = "1. main\n   " + max + "\n2. next";
+        expect(handleTab(st(nested, nested.length), false)?.text).toBe("1. main\n   " + max + "\n   2. next");
+    });
+});
+
+describe("literal punctuation and code spans (EDIT-07/08)", () => {
+    it("preserves arithmetic, escaped markers and punctuation around the selected words", () => {
+        expect(wrapSelection(st("2 * 3 * 4", 3, 6), "*").text).toBe("2 * *3* * 4");
+        expect(wrapSelection(st("\\*item*", 2, 6), "*").text).toBe("\\**item**");
+        expect(wrapSelection(st("x**(y)**z", 3, 6), "**").text).toBe("x****(y)****z");
+        const disjoint = "**one** and **two**";
+        expect(wrapSelection(st(disjoint, 2, disjoint.length - 2), "**").text).toBe("**" + disjoint + "**");
+    });
+
+    it("keeps nested emphasis toggles working", () => {
+        const selection = st("***both***", 3, 7);
+        expect(wrapSelection(selection, "*").text).toBe("**both**");
+        expect(wrapSelection(selection, "**").text).toBe("*both*");
+        expect(wrapSelection(st("~~done~~", 2, 6), "~~").text).toBe("done");
+    });
+
+    it.each([
+        ["a`b", "``a`b``"],
+        ["left``middle`right", "```left``middle`right```"],
+        ["`a", "`` `a ``"],
+        ["a`", "`` a` ``"],
+        ["`", "`` ` ``"],
+        [" value ", "`  value  `"],
+    ])("wraps %s as one code span and removes exactly its own delimiter", (value, expected) => {
+        const result = wrapSelection(st(value, 0, value.length), "`");
+        expect(result.text).toBe(expected);
+        expect(result.text.slice(result.selStart, result.selEnd)).toBe(value);
+        expect(wrapSelection(result, "`")).toEqual(st(value, 0, value.length));
+        expect(wrapSelection(st(expected, 0, expected.length), "`").text).toBe(value);
     });
 });

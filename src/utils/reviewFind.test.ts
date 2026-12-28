@@ -211,3 +211,14 @@ describe("replaceableOffsets", () => {
         expect(replaceableOffsets(matches)).toEqual([]);
     });
 });
+
+it("applies one cap after skipping empty matches and merging the two surfaces", () => {
+    const opts = { caseSensitive: true, regex: true };
+    const hits = collectUnifiedMatches("x".repeat(12_000) + "123", "", [], "\\d*", opts);
+    expect(hits).toHaveLength(1);
+    expect(hits[0].from).toBe(12_000);
+    const capped = collectUnifiedMatches("a a a", "a a", [
+        { fromA: 0, toA: 3, anchor: 2 },
+    ], "a", opts, 3);
+    expect(capped.map((m) => m.side)).toEqual(["doc", "deleted", "deleted"]);
+});

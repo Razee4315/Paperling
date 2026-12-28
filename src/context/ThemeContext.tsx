@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, ReactNode } from 'react';
 import { ensureFontLoaded } from '../fonts';
 import { getFontStack, sanitizeCustomFontFamily } from '../utils/fontFamily';
+import { readRawPreference, writeRawPreference } from '../utils/persistence';
 import { parseZoom, stepZoom, ZOOM_DEFAULT } from '../utils/zoom';
 
 export type Theme = 'dark' | 'light' | 'paper' | 'dracula' | 'graphite' | 'nord' | 'midnight';
@@ -81,7 +82,7 @@ const VALID_FONTS: FontFamily[] = ['inter', 'merriweather', 'lora', 'source-seri
 const VALID_FONT_SIZES: FontSize[] = ['small', 'medium', 'large', 'xlarge'];
 
 function getValidated<T extends string>(key: string, validValues: T[], fallback: T): T {
-    const stored = localStorage.getItem(key);
+    const stored = readRawPreference(key);
     if (stored && validValues.includes(stored as T)) {
         return stored as T;
     }
@@ -94,12 +95,12 @@ function getValidated<T extends string>(key: string, validValues: T[], fallback:
  *  persistence.ts so an update never changes their look. THEME-01. (Must
  *  mirror the inline pre-paint script in index.html.) */
 function getInitialFollowSystem(): boolean {
-    const stored = localStorage.getItem(THEME_STORAGE_KEY);
-    return stored === null || stored === SYSTEM_THEME;
+    const stored = readRawPreference(THEME_STORAGE_KEY);
+    return !stored || !VALID_THEMES.includes(stored as Theme);
 }
 
 function getInitialTheme(): Theme {
-    const stored = localStorage.getItem(THEME_STORAGE_KEY);
+    const stored = readRawPreference(THEME_STORAGE_KEY);
     if (stored && VALID_THEMES.includes(stored as Theme)) {
         return stored as Theme;
     }
@@ -107,8 +108,8 @@ function getInitialTheme(): Theme {
 }
 
 function getInitialAccent(): AccentId {
-    const stored = localStorage.getItem(ACCENT_STORAGE_KEY);
-    if (stored && ACCENT_COLORS[stored as Exclude<AccentId, 'default'>]) {
+    const stored = readRawPreference(ACCENT_STORAGE_KEY);
+    if (stored && Object.prototype.hasOwnProperty.call(ACCENT_COLORS, stored)) {
         return stored as Exclude<AccentId, 'default'>;
     }
     return 'default';
@@ -129,7 +130,7 @@ function accentLuminance(hex: string): number {
  *  'default' so the caller removes the overrides and the theme's own values
  *  show through again. */
 export function applyAccentVars(accent: AccentId, el: HTMLElement): boolean {
-    const color = accent === 'default' ? null : ACCENT_COLORS[accent];
+    const color = accent === 'default' || !Object.prototype.hasOwnProperty.call(ACCENT_COLORS, accent) ? null : ACCENT_COLORS[accent];
     if (!color) {
         el.style.removeProperty('--accent');
         el.style.removeProperty('--accent-hover');
@@ -155,7 +156,7 @@ export function applyAccentVars(accent: AccentId, el: HTMLElement): boolean {
 export function ThemeProvider({ children }: { children: ReactNode }) {
     const [theme, setThemeState] = useState<Theme>(getInitialTheme);
     const [followSystem, setFollowSystemState] = useState<boolean>(getInitialFollowSystem);
-    const [zoom, setZoomState] = useState<number>(() => parseZoom(localStorage.getItem(ZOOM_STORAGE_KEY)));
+    const [zoom, setZoomState] = useState<number>(() => parseZoom(readRawPreference(ZOOM_STORAGE_KEY)));
 
     const [accent, setAccentState] = useState<AccentId>(getInitialAccent);
 
@@ -164,7 +165,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     );
 
     const [customFont, setCustomFontState] = useState(() =>
-        sanitizeCustomFontFamily(localStorage.getItem(CUSTOM_FONT_STORAGE_KEY) ?? '')
+        sanitizeCustomFontFamily(readRawPreference(CUSTOM_FONT_STORAGE_KEY) ?? '')
     );
 
     const [fontSize, setFontSizeState] = useState<FontSize>(() =>
@@ -177,14 +178,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     const setTheme = useCallback((newTheme: Theme) => {
         setFollowSystemState(false);
         setThemeState(newTheme);
-        localStorage.setItem(THEME_STORAGE_KEY, newTheme);
+        writeRawPreference(THEME_STORAGE_KEY, newTheme);
     }, []);
 
     const setFollowSystem = useCallback((follow: boolean) => {
         setFollowSystemState(follow);
         if (follow) setThemeState(systemTheme(systemPrefersDark()));
         // Turning it off keeps what is on screen as the explicit choice.
-        localStorage.setItem(THEME_STORAGE_KEY, follow ? SYSTEM_THEME : themeRef.current);
+        writeRawPreference(THEME_STORAGE_KEY, follow ? SYSTEM_THEME : themeRef.current);
     }, []);
 
     // Track the OS setting live while following it (sunset auto-switch, or the
@@ -194,28 +195,33 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         const query = window.matchMedia(DARK_QUERY);
         const sync = () => setThemeState(systemTheme(query.matches));
         sync();
-        query.addEventListener('change', sync);
-        return () => query.removeEventListener('change', sync);
+        if (typeof query.addEventListener === 'function') {
+            query.addEventListener('change', sync);
+            return () => query.removeEventListener('change', sync);
+        }
+        query.addListener?.(sync);
+        return () => query.removeListener?.(sync);
     }, [followSystem]);
 
+    // Keep writes (and their possible error notifications) out of render
+    // and functional state updaters, which React is allowed to replay.
+    const zoomRef = useRef(zoom);
+    const applyZoom = useCallback((next: number) => {
+        zoomRef.current = next;
+        setZoomState(next);
+        writeRawPreference(ZOOM_STORAGE_KEY, String(next));
+    }, []);
     const zoomBy = useCallback((direction: 1 | -1) => {
-        setZoomState((current) => {
-            const next = stepZoom(current, direction);
-            localStorage.setItem(ZOOM_STORAGE_KEY, String(next));
-            return next;
-        });
-    }, []);
-    const resetZoom = useCallback(() => {
-        setZoomState(ZOOM_DEFAULT);
-        localStorage.setItem(ZOOM_STORAGE_KEY, String(ZOOM_DEFAULT));
-    }, []);
+        applyZoom(stepZoom(zoomRef.current, direction));
+    }, [applyZoom]);
+    const resetZoom = useCallback(() => applyZoom(ZOOM_DEFAULT), [applyZoom]);
 
     // Ctrl/Cmd + wheel zooms, like every browser and reader. A trackpad pinch
     // arrives as a burst of small ctrl+wheel events, so steps are rate-limited
     // instead of one per event. Not passive: the webview's own page zoom must
     // not run underneath.
     useEffect(() => {
-        let last = 0;
+        let last = -Infinity;
         const onWheel = (event: WheelEvent) => {
             // defaultPrevented: the diagram viewer owns ctrl+wheel inside itself.
             if (!(event.ctrlKey || event.metaKey) || event.defaultPrevented || event.deltaY === 0) return;
@@ -237,23 +243,23 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
     const setAccent = useCallback((newAccent: AccentId) => {
         setAccentState(newAccent);
-        localStorage.setItem(ACCENT_STORAGE_KEY, newAccent);
+        writeRawPreference(ACCENT_STORAGE_KEY, newAccent);
     }, []);
 
     const setFont = useCallback((newFont: FontFamily) => {
         setFontState(newFont);
-        localStorage.setItem(FONT_STORAGE_KEY, newFont);
+        writeRawPreference(FONT_STORAGE_KEY, newFont);
     }, []);
 
     const setCustomFont = useCallback((newFont: string) => {
         const safeFont = sanitizeCustomFontFamily(newFont);
         setCustomFontState(safeFont);
-        localStorage.setItem(CUSTOM_FONT_STORAGE_KEY, safeFont);
+        writeRawPreference(CUSTOM_FONT_STORAGE_KEY, safeFont);
     }, []);
 
     const setFontSize = useCallback((newSize: FontSize) => {
         setFontSizeState(newSize);
-        localStorage.setItem(FONT_SIZE_STORAGE_KEY, newSize);
+        writeRawPreference(FONT_SIZE_STORAGE_KEY, newSize);
     }, []);
 
     // Apply theme, font, font size, and accent to document in a single effect.

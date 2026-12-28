@@ -1,0 +1,103 @@
+name: Verify draft
+
+# REL-03. Run on main after Release. A retry here never rebuilds packages,
+# deletes an existing draft or publishes anything.
+on:
+  workflow_dispatch:
+    inputs:
+      draft_id:
+        description: "Numeric draft ID printed by the Release workflow"
+        required: true
+        type: string
+
+# GitHub exposes unpublished assets only to callers with push access. Limit
+# the token to metadata and download steps. Never pass it to an installer.
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    outputs:
+      digests: ${{ steps.files.outputs.digests }}
+    steps:
+      - name: Require the release branch in the official repository
+        run: test "$GITHUB_REF" = refs/heads/main && test "$GITHUB_REPOSITORY" = Razee4315/Paperling
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install the signature verifier
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+      - name: Verify the pinned draft, installers, signatures and manifest
+        id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+        run: node scripts/check-release.mjs "$(jq -er .version package.json)" --verify-draft
+
+  test:
+    needs: verify
+    name: Test the ${{ matrix.target }} download
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x64
+            os: windows-latest
+          - target: arm64
+            os: windows-11-arm
+          - target: linux
+            os: ubuntu-24.04
+          - target: macos
+            os: macos-latest
+          - target: android
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Recheck downloaded bytes against the verified SHA-256 digests
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_DIGESTS: ${{ needs.verify.outputs.digests }}
+        run: node scripts/download-draft.mjs ${{ matrix.target }}
+      - name: Check MSI, install, update and verify the executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PREVIOUS_SETUP: ${{ steps.download.outputs.previous }}
+        run: ./scripts/test-windows-draft.ps1 -Dir "$env:RUNNER_TEMP/paperling-download" -Arch ${{ matrix.target }} -PreviousSetup $env:PREVIOUS_SETUP
+      - name: Verify the universal macOS disk image
+        if: matrix.target == 'macos'
+        run: bash scripts/test-macos-dmg.sh "$RUNNER_TEMP/paperling-download"
+      - name: Inspect the Linux bundles and open a document
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm libarchive-tools desktop-file-utils file jq \
+            libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-common xvfb xauth dbus-daemon xdotool
+          bash scripts/test-linux-packages.sh "$RUNNER_TEMP/paperling-download" --smoke
+      - name: Upgrade the signed Android app in place
+        if: matrix.target == 'android'
+        timeout-minutes: 18
+        env:
+          PREVIOUS_APK: ${{ steps.download.outputs.previous }}
+        run: bash scripts/android/emulator.sh "$RUNNER_TEMP/paperling-download" "$PREVIOUS_APK"
+      - name: Preserve Android upgrade evidence
+        if: ${{ !cancelled() && matrix.target == 'android' && hashFiles('android-results/build.txt') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-upgrade-results
+          path: android-results/
+          if-no-files-found: error
+          retention-days: 14

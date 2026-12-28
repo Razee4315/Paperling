@@ -23,6 +23,7 @@
 <p align="center">
   <a href="https://github.com/Razee4315/Paperling/releases/latest"><b>⬇ Download</b></a> ·
   <a href="https://razee4315.github.io/Paperling/"><b>Website</b></a> ·
+  <a href="#first-steps"><b>First steps</b></a> ·
   <a href="#features"><b>Features</b></a> ·
   <a href="CONTRIBUTING.md"><b>Contribute</b></a>
 </p>
@@ -36,6 +37,12 @@
   <br>
   <sub><strong>📱 Now on Android</strong> — get the APK from the <a href="https://github.com/Razee4315/Paperling/releases/latest">releases page</a>.</sub>
 </p>
+
+## First steps
+
+1. If the file is unfamiliar, turn off **Load remote images** in **Settings → Editor** first. On desktop, choose **Open file** on the welcome screen. On Android, use **Menu → Open from device** for a file outside Paperling or tap **Open** on the welcome screen to browse private notes.
+2. Switch between **Reader** and **Edit** to view the formatted page or change the source. On desktop, **Split** shows both. Use **Save As** first if you want to keep the original untouched. New profiles have autosave enabled.
+3. On desktop, open the command palette with **Ctrl+P** (**⌘P** on Mac) to find an action. On Android, choose **Menu → All commands**.
 
 ## Why Paperling?
 
@@ -59,7 +66,7 @@ I wanted something you just open and write in: it renders Markdown beautifully w
 
 ### Seven themes
 
-Dark, Graphite, Nord, Midnight, Light, Paper, and Dracula — all tuned for WCAG AA contrast.
+Dark, Graphite, Nord, Midnight, Light, Paper, and Dracula. You can adjust the accent color in Settings.
 
 |                                   Dark                                   |                                   Light                                    |                                   Paper                                    |
 | :----------------------------------------------------------------------: | :------------------------------------------------------------------------: | :------------------------------------------------------------------------: |
@@ -73,6 +80,8 @@ Dark, Graphite, Nord, Midnight, Light, Paper, and Dracula — all tuned for WCAG
 
 ## Features
 
+The features below describe the current source. Older releases can differ. Shortcuts are desktop defaults. On macOS use ⌘ in place of Ctrl unless a separate shortcut is shown.
+
 ### <img src="images/art/icon-pencil.png" width="26" alt=""> Writing
 
 - **Clean Interface** — minimal UI that stays out of your way
@@ -83,14 +92,14 @@ Dark, Graphite, Nord, Midnight, Light, Paper, and Dracula — all tuned for WCAG
 - **Auto-pair** brackets, quotes, and code marks (toggleable in Settings); **list/quote continuation** on Enter
 - **Tab in tables** moves between cells; auto-creates new rows
 - **Visual table editing**: a toolbar appears when the caret is in a table, with buttons to add or delete rows and columns, set column alignment, and tidy the layout
-- **Find & Replace** (Ctrl+F / Ctrl+H) with regex and match counter; **replace across a whole folder** from folder search (Ctrl+Shift+F)
-- **Multiple cursors** — Ctrl+D selects the next occurrence; Ctrl/Cmd+click adds a cursor
+- **Find & Replace** (Ctrl+F / Ctrl+H, ⌘F / ⌥⌘F on Mac) with regex and a match counter. Use Ctrl+Shift+F for literal folder search and replacement
+- **Multiple cursors** — Ctrl+D selects the next occurrence. Ctrl/Cmd+click in ordinary text adds a cursor. On a recognized Markdown link, it follows the link
 - **Lists and tasks from the keyboard** — Tab / Shift+Tab nest items, numbered lists renumber, Ctrl+Enter ticks a task
-- **Right-to-left languages** — Arabic, Hebrew, Persian and Urdu lines read right-to-left automatically; text-direction hotkey (Ctrl+Right Shift / Ctrl+Left Shift) can be rebound or disabled in Settings
+- **Right-to-left languages** — Arabic, Hebrew, Persian and Urdu lines read right-to-left automatically. On Windows and Linux, Ctrl+Right Shift sets RTL and Ctrl+Left Shift returns to Auto. Change the keyboard settings if these clash with your input method
 - **Smart paste** — URL → link, rich HTML → markdown, TSV → GFM table
 - **Folding** — collapse headings, lists and code blocks from the gutter or Ctrl+Shift+[ / ]
-- **Text commands** — sort lines, change case, and insert the date, from the palette or the slash menu
-- **Table of contents** — insert one that stays linked and refreshes, or write `[TOC]`
+- **Text commands** — sort lines or change case from the command palette. Insert the date from the palette or the slash menu
+- **Table of contents** — run **Insert or update table of contents** to create or refresh a linked list. Put `[TOC]` on its own line for a live list in the preview
 - **Emoji** — `:rocket:` renders, and typing `:roc` offers matches
 
 ### <img src="images/art/icon-flask.png" width="26" alt=""> Preview
@@ -100,11 +109,11 @@ Dark, Graphite, Nord, Midnight, Light, Paper, and Dracula — all tuned for WCAG
 - **Math** via KaTeX (`$inline$`, `$$block$$`) — loaded only when needed
 - **Chemistry** via mhchem — `$\ce{2 H2 + O2 -> 2 H2O}$`, ions, isotopes, Kröger-Vink defects
 - **Mermaid diagrams** (` ```mermaid `) — flowcharts, sequence, class, state, gantt, ER, mindmaps; zoom, pan, fullscreen, copy as PNG, save as SVG
-- **Callouts, #tags and %%comments%%** — Obsidian-style `> [!NOTE]` boxes (foldable), tag pills that search your folder, hidden comments
-- **Image lightbox & drag-drop** — click to zoom, lazy loading, drop images to copy into `./images/`, and resize embeds with `![[image|WxH]]`
+- **Callouts, #tags and %%comments%%** — use `> [!NOTE]` for an Obsidian-style callout, `> [!NOTE]-` to start collapsed or `> [!NOTE]+` to start expanded. Tag pills search your folder. Comments stay hidden in Reader
+- **Image lightbox & drag-drop** — images load as needed. Click to zoom. On desktop, save your Markdown file first, then drop images to copy them into `./images/`. Resize embeds with `![[image|WxH]]`
 - **Interactive task checkboxes** — toggling writes back to source
 - **Heading anchors** with click-to-jump
-- **Wikilinks** `[[other-file]]`, `[[folder/note]]`, and `[[other-file#Heading]]` resolve across workspace subfolders and open tabs; Ctrl/Cmd+click follows links in the editor too, and Ctrl+Alt+← / → go back and forward
+- **Wikilinks** `[[other-file]]`, `[[folder/note]]`, and `[[other-file#Heading]]` resolve across workspace subfolders and open tabs. Use Ctrl+Alt+← / → to go back and forward
 - **Frontmatter** rendered as an editable Properties card
 
 ### <img src="images/art/icon-sparkles.png" width="26" alt=""> AI assistant
@@ -113,45 +122,62 @@ Dark, Graphite, Nord, Midnight, Light, Paper, and Dracula — all tuned for WCAG
   <img src="images/art/scene-ai-magic.png" width="720" alt="The Paperling mascot in a wizard hat waving a wand over a page, turning messy scribbles into clean text">
 </p>
 
-- **AI side panel** — open it from the **AI** button next to Export (or `Alt+J` / `⌘J`). A VS Code-style chat docked on the right; content reflows beside it.
-- **Ask mode** — chat about the current document: summarize it, find something, ask questions. Answers stream in live.
-- **Agent mode** — describe a change in plain language and the AI proposes edits. They appear as an **inline diff in the editor** (green added / red removed) which you **review and accept or reject** — per change, or all at once. Nothing is written until you approve.
-- **Selection assist** — select text and press `Alt+J` / `⌘J` to rewrite, explain, shorten, expand, continue, or translate it into any of 9 languages in place.
-- **Bring your own model** — works with any OpenAI-compatible endpoint: OpenAI, Google Gemini (OpenAI-compat), Ollama, llama.cpp, and more. Configure it in **Settings → AI** on Windows, macOS or Linux; your API key is stored in the OS keychain.
+AI is off by default and available on Windows, macOS and Linux. In **Settings → AI**, choose an OpenAI-compatible chat endpoint and model, then enable AI. Use a trusted HTTPS address for remote services. Put a key only in the API key field. Paperling allows a key over HTTP only for loopback addresses such as `localhost`. Without a key, HTTP can send your text unencrypted across a network. URLs can include a single public version parameter such as `?api-version=2025-01-01-preview`. Other query parameters, URL credentials and fragments are rejected.
+
+- **Ask** — use the AI button with a note open to chat about it. Replies stream into the side panel. Check incomplete answers before using them.
+- **Agent** — describe a change, then review the proposed edits in the editor. Accept or reject each change or the whole proposal. Autosave can write accepted changes.
+- **Selection assist** — select text in Edit and press `Alt+J` on Windows, `⌘J` on macOS or `Ctrl+J` on Linux to rewrite, explain, shorten, expand or translate it. Leave embedded images out of the selection. Paperling stops the request if it detects a base64 image URL there.
+
+**Before sending**, check the destination. The panel includes the open note (up to 100,000 characters), even with a selection. It can also send the selection separately and recent completed chat turns. For just a passage, use selection assist. **Test connection** sends a short test prompt without your note.
+
+Paperling keeps one API key in the desktop credential store when available. It matches the full endpoint URL, including the path and API version. After upgrading, check the full address in **Settings → AI** before choosing **Use previous key here**. If Paperling cannot match an older key, enter it again.
+
+New chats are associated with the full endpoint and the note path or temporary tab. Switching models or accounts at the same address can reuse context. Start a new chat when switching accounts or projects. Disabling AI keeps your configuration and local chats. Use the separate controls in **Settings → AI** to remove the saved key and delete chats.
 
 ### <img src="images/art/icon-folder.png" width="26" alt=""> Files & workflow
 
 - **Command palette & Quick Switcher** (Ctrl+P) — search commands, workspace notes across subfolders, headings, toggles
-- **Cheatsheet** (`?`) — every shortcut categorized and searchable
-- **Settings modal** (Ctrl+,) — sidebar nav with Appearance / Editor / AI / About
+- **Cheatsheet** (`?` outside the editor and text fields) — search keyboard shortcuts by command
+- **Settings** (Ctrl+,) — search appearance, editor, shortcut, AI and app settings
 - **New File** (Ctrl+N) and **Save As** (Ctrl+Shift+S)
-- **Auto-save** (optional, debounced) with status indicator
-- **External-change detection** — reload or keep your version when the file changes outside the app; Paperling never silently overwrites newer work
-- **Crash-safe** — unsaved changes, even in never-saved notes, come back after a crash or force-quit
-- **File history** — earlier versions of each file, kept locally for 30 days, with a diff and one-click restore
-- **HTML files** — open `.html` pages rendered with their own styles in a sandbox where scripts can't run (including Android "Open with" for local HTML files)
-- **File encodings** — UTF-16 and Windows-1252 notes open normally and save back unchanged
-- **Copy as rich text or HTML** — paste a whole document into Word, Gmail or Google Docs with its formatting
+- **Autosave** — enabled for new profiles. Once a file has a destination, changes can be written shortly after typing. Turn it off in **Settings → Editor** before editing if you want to save manually
+- **External changes** — checks for conflicting versions and asks how to proceed. Keep a separate copy when comparing work from two devices
+- **Crash recovery** — periodically copies unsaved text, including untitled notes, to local storage. Recent edits, very large drafts and tabs beyond the storage limit may be missing after a crash
+- **File history** — compare and restore up to 40 versions per file from the past 30 days. Large notes can be skipped and older copies can remain until cleanup succeeds. Keep separate backups of important notes
+- **HTML files** — open `.html` and `.htm` pages in a sandboxed reader with scripts disabled. Interactive pages and linked resources may look different
+- **File encodings** — supports UTF-8, UTF-16 and Windows-1252. Saving a character outside the current encoding can require a switch to UTF-8
+- **Copy as rich text** preserves formatting when pasting into Word, Gmail or Google Docs. **Copy as HTML** copies the markup as plain text
 - **Recent files** on the welcome screen — missing files marked
-- **Restore last opened file** on launch
-- **File Explorer** with inline expandable folder trees, a filter, recent folders, new note / new folder, rename (F2), duplicate, copy path, reveal in system file manager, and move to trash
-- **Custom keyboard shortcuts** — rebind any command in Settings → Shortcuts
+- **Reopen last session** — restore saved tabs and cursor lines on launch. Turning this off leaves draft recovery active
+- **File Explorer** with inline expandable folder trees, a filter, recent folders, new note / new folder, rename (F2), duplicate, copy path, reveal in the system file manager (desktop), and move to trash
+- **Custom keyboard shortcuts** — rebind or disable listed commands in Settings → Shortcuts
 - **Outline pane** that follows the cursor
 - **Backlinks panel** showing which notes in the current folder link to the open file
 
+**Large folders.** The native folder search checks up to 5,000 candidate files, skips documents over 5 MiB and returns up to 300 matching files. Dot-prefixed entries, symlinks and folders named `node_modules` or `target` are skipped. Narrow the folder and review the matches before replacing text across many files.
+
 ### <img src="images/art/icon-theme-swatches.png" width="26" alt=""> Customization
 
-- **Seven themes** — Dark, Graphite, Nord, Midnight, Light, Paper, Dracula — with an adjustable accent color and WCAG AA contrast
+- **Seven themes** — Dark, Graphite, Nord, Midnight, Light, Paper, Dracula — with an adjustable accent color
 - **Nine languages** — English, 简体中文, 繁體中文, Español, Français, Deutsch, 日本語, 한국어, and Português — following your OS language automatically or switchable live in Settings
 - **Five bundled fonts plus custom system fonts** — Inter, Merriweather, Lora, Source Serif, Fira Sans, or a locally installed family
 - **Four font sizes** and **adjustable reading width** — Default (800 px), Full width, or a custom width (480–1600 px)
-- **Custom CSS** — add your own styles in Settings
-- **WCAG-friendly** — visible focus rings, `prefers-reduced-motion` respected
+- **Custom CSS** — add trusted styles in Settings. They apply across the app and can load external images
+- **Accessibility** — keyboard navigation, visible focus indicators and support for reduced motion
 
 ### <img src="images/art/icon-bolt.png" width="26" alt=""> Platform
 
 - **Native performance** — built with Tauri
-- **Cross-platform** — Windows, macOS, Linux, and Android (arm64)
+- **Cross-platform** — Windows, macOS, Linux, and Android (arm64). The phone layout has Reader and Edit views, private Notes and a device picker. Saving to Downloads and exporting HTML require Android 10 or later. Split view, AI, PDF and Word export are desktop features
+
+## Privacy and backups
+
+- HTTPS images in Markdown and HTML can tell a host when you open a document. **Settings → Editor → Load remote images** is on by default. Turn it off before opening untrusted notes. Allowed images can also load during export or when a recipient opens an exported page.
+- **File history** can store a full local copy just by opening a note. To prevent this, turn off **Settings → Editor → Keep file history** before opening it. Reusing a path can show the previous file's history. Reopening a saved version can refresh its date. To delete earlier versions, choose **Clear file history** and wait for **Cleared**. If deletion fails, copies may remain.
+- **Draft recovery** separately copies unsaved text even with history and session reopening off. Save changes or explicitly discard them when closing each tab. On the welcome screen, **Clear recent files** removes file entries including pins. Recent folders, history and drafts are separate. Moving a file to trash keeps it in a nearby `.trash` folder.
+- **Android** uses a working copy for device files. If saving back fails, use **Save As** with a new name and check the copy before closing. Before clearing app data or uninstalling, save each important note to **Downloads** when available (Android 10+) or copy its source text into a trusted app and save it there. Back up linked images separately. Verify the backups outside Paperling.
+
+Read the [privacy policy](https://razee4315.github.io/Paperling/privacy/) for retention limits, key migration, network requests and removal. The [Android guide](https://razee4315.github.io/Paperling/markdown-viewer-android/) explains device files and recovery.
 
 ## <img src="images/art/icon-rocket.png" width="30" alt=""> Installation
 
@@ -163,10 +189,10 @@ Download the latest release from the [Releases](https://github.com/Razee4315/Pap
 | **Windows on ARM** only, such as Snapdragon laptops | `arm64-setup.exe` |
 | **Windows**, no installer | `x64-portable.zip` |
 | **macOS**, Apple Silicon or Intel | `universal.dmg` |
-| **Linux**, Debian or Ubuntu | `amd64.deb` |
-| **Linux**, Fedora or openSUSE | `x86_64.rpm` |
-| **Linux**, anything else | `amd64.AppImage` |
-| **Android** 10 or newer, arm64 | `aarch64.apk` (allow "install unknown apps" once) |
+| **Linux**, x86_64 Debian or Ubuntu | `amd64.deb` |
+| **Linux**, x86_64 Fedora or openSUSE | `x86_64.rpm` |
+| **Linux**, x86_64 with AppImage support | `amd64.AppImage` |
+| **Android 7.0+**, arm64 | `aarch64.apk` (Android 10+ for Downloads and HTML export) |
 
 Not sure about your Windows PC? Open _Settings → System → About_. "x64-based
 processor" means x64, and "ARM-based processor" means arm64.
@@ -181,42 +207,34 @@ scoop bucket add paperling https://github.com/Razee4315/scoop-bucket
 scoop install paperling
 ```
 
-Update with `scoop update paperling`, not with the update prompt inside the app.
+Use `scoop update paperling` to update this installation.
 
 ### Nix (x86_64 Linux)
+
+This command runs development code from the default branch. For the current stable build, choose the [published Linux packages](https://github.com/Razee4315/Paperling/releases/latest).
 
 ```sh
 nix run github:Razee4315/Paperling
 ```
 
+The flake build skips in-app update checks. If you installed Paperling in a Nix
+profile, upgrade it through that profile. If you pinned the flake, update the
+pin and rebuild your configuration.
+
 ### If your system shows a warning
 
-> **Note:** builds aren't code-signed yet, so Windows SmartScreen or macOS
-> Gatekeeper may warn on first launch. On Windows choose _More info → Run anyway_.
->
-> **Windows says "This app can't run on your PC":** the arm64 version was
-> installed on an Intel or AMD PC. Uninstall every Paperling entry in _Settings →
-> Apps_, then install the `x64-setup.exe` file. From version 1.5.0 the arm64
-> installer stops with a message on the wrong kind of PC.
->
-> **macOS:** recent macOS versions report an unsigned app as _"damaged and
-> can't be opened"_ — right-click → _Open_ does **not** clear that message.
-> After copying the app to `/Applications`, run this once in Terminal and it
-> opens normally:
->
-> ```sh
-> xattr -cr /Applications/Paperling.app
-> ```
->
-> (Alternatively: System Settings → Privacy & Security → _Open Anyway_.) This
-> is a consequence of shipping without Apple's paid notarization, not a broken
-> download. Auto-update packages are signed and verified before installing.
+Check that the file came from this project's [official releases](https://github.com/Razee4315/Paperling/releases) and matches your device. Stop if you cannot verify the source or your system reports a malicious or modified file.
+
+- **Windows** — the downloadable desktop installer is unsigned, so SmartScreen may show a warning. If Windows says the app cannot run on your PC, check the architecture first. Use the x64 installer on x64-based PCs.
+- **macOS** — the app is not Apple-notarized. If Gatekeeper blocks it, review the notice in System Settings → Privacy & Security. Follow your device's security policy.
+
+The built-in updater verifies signatures on update packages separately.
 
 ## Development
 
 ### Prerequisites
 
-- [Bun](https://bun.sh/) (1.4 or newer)
+- [Bun](https://bun.sh/) and Node.js (CI uses Bun 1.4.0 and Node.js 24)
 - [Rust](https://www.rust-lang.org/tools/install) and the
   [Tauri system packages](https://v2.tauri.app/start/prerequisites/) for your OS
 
@@ -227,22 +245,22 @@ nix run github:Razee4315/Paperling
 git clone https://github.com/Razee4315/Paperling.git
 cd Paperling
 
-# Install dependencies
-bun install
+# Install the locked frontend dependencies
+bun install --frozen-lockfile
 
-# Run in development mode
-bun run tauri dev
-
-# Run the tests
+# Check the frontend
+node node_modules/typescript/bin/tsc --noEmit
 bun run test
 
-# Build for production
-bun run tauri build
+# Start the native development app
+bun run tauri dev
 ```
+
+For the interface alone, use `bun run dev` and visit `http://localhost:1420/?fakefs=1`. Add `&mobile=1` for the phone layout. See [Contributing](CONTRIBUTING.md) for browser checks, Rust tests, website setup and GitHub build workflows.
 
 ## <img src="images/art/icon-keyboard.png" width="30" alt=""> Keyboard Shortcuts
 
-A few essentials — press `?` inside the app for the full searchable list.
+These are desktop defaults. Use ⌘ for Ctrl on macOS, with the exceptions shown below. Press `?` outside a text field or the editor to search the list.
 
 | Action                  | Shortcut                           |
 | ----------------------- | ---------------------------------- |
@@ -256,10 +274,10 @@ A few essentials — press `?` inside the app for the full searchable list.
 | Toggle Reader / Edit    | Ctrl+E                             |
 | Toggle Split view       | Ctrl+\\                            |
 | File explorer / Outline | Ctrl+Shift+E / Ctrl+Shift+O        |
-| Find / Replace          | Ctrl+F / Ctrl+H                    |
+| Find / Replace          | Ctrl+F / Ctrl+H · ⌘F / ⌥⌘F on macOS |
 | Bold / Italic / Link    | Ctrl+B / Ctrl+I / Ctrl+K           |
 | Toggle blockquote       | Ctrl+/                             |
-| AI panel / assist       | Alt+J (Windows) · ⌘J (macOS/Linux) |
+| AI panel / assist       | Alt+J on Windows · ⌘J on macOS · Ctrl+J on Linux |
 
 ## Tech Stack
 

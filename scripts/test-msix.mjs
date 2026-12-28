@@ -8,7 +8,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 if (process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted") throw new Error("This installs and removes Paperling for real and changes system settings. It is meant for GitHub's throwaway runners only.");
@@ -107,6 +107,37 @@ class Page {
     close() { this.socket.close(); }
 }
 
+// STORE-13. The inactive editor can stay mounted. Wait for the visible tab
+// and the session to agree on the selected fixture before a reload or keypress.
+async function activeNote(page, file, text) {
+    const name = basename(file);
+    await until(`the active note ${name}`, async () => {
+        const path = await page.eval(`(() => {
+            const session = JSON.parse(localStorage.getItem("paperling:session"));
+            return document.querySelector('[data-tab-select][aria-current=page]')?.title === ${JSON.stringify(name)} &&
+                document.body.innerText.includes(${JSON.stringify(text)}) &&
+                session?.tabs?.[session.activeIndex]?.path;
+        })()`);
+        return path && basename(path) === name;
+    });
+}
+
+// Wait for two consecutive ready samples. Ignore repeating animations
+// such as the caret but let finite transitions and font swaps finish.
+async function readyForPicture(page, name, ...selectors) {
+    let previous = false;
+    await until(name, async () => {
+        const ready = await page.eval(`
+            ${JSON.stringify(selectors)}.every(s => document.querySelector(s)?.getClientRects().length) &&
+            document.fonts.status === "loaded" &&
+            !document.getAnimations().some(a => (a.pending || a.playState === "running") &&
+                Number.isFinite(a.effect?.getComputedTiming().endTime))`);
+        const stable = previous && ready;
+        previous = ready;
+        return stable;
+    });
+}
+
 /** The whole desktop: shows what is really on screen, title bar and dialogs too. */
 async function screen(name) {
     ps(`Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); $i.Save(${quote(join(results, `${name}.png`))})`);
@@ -134,7 +165,7 @@ const startStoreApp = () => ps(`Start-Process ('shell:AppsFolder\\' + ${quote(pa
  *  default app: it starts the package's own entry for .md files. */
 const openWithStoreApp = (file) => ps(`
 $id = (Get-Item 'HKCU:\\Software\\Classes\\.md\\OpenWithProgids').Property | Where-Object {
-  (Get-ItemProperty "HKCU:\\Software\\Classes\\$_\\Application" -ErrorAction SilentlyContinue).AppUserModelID -eq ${quote(`${packageInfo().PackageFamilyName}!Paperling`)} } | Select-Object -First 1
+  (Get-ItemProperty "HKCU:\\Software\\Classes\\$_\\Application" -ErrorAction SilentlyContinue).AppUserModelID -eq ${quote(`${family}!Paperling`)} } | Select-Object -First 1
 if (-not $id) { throw 'Windows does not list the app for .md files' }
 Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
@@ -161,6 +192,49 @@ function fingerprint(folder) {
     return hash.digest("hex");
 }
 
+// Run in the two actual WebViews. Read mode must never create a new
+// database to stand in for one missing from the migration.
+function migrationRecord(seed, packaged) {
+    return new Promise((resolve, reject) => {
+        const value = packaged ? "Store copy — 日本" : "Paperling migration — 日本";
+        const payload = (packaged ? "fedcba9876543210" : "0123456789abcdef").repeat(8192);
+        const open = indexedDB.open("paperling-ci-migration", 1);
+        open.onupgradeneeded = () => {
+            if (seed) open.result.createObjectStore("history");
+            else open.transaction.abort();
+        };
+        open.onerror = () => reject(open.error);
+        open.onblocked = () => reject(new Error("Migration fixture blocked"));
+        open.onsuccess = () => {
+            const db = open.result;
+            try {
+                if (!db.objectStoreNames.contains("history")) throw new Error("Missing IndexedDB store");
+                const tx = db.transaction("history", seed ? "readwrite" : "readonly");
+                const store = tx.objectStore("history");
+                if (seed) store.put({ value, blob: new Blob([payload]) }, "note");
+                const read = store.get("note");
+                tx.onabort = () => { db.close(); reject(tx.error); };
+                tx.oncomplete = () => {
+                    db.close();
+                    const row = read.result;
+                    if (row?.value !== value || !(row.blob instanceof Blob)) {
+                        reject(new Error("Missing IndexedDB record"));
+                        return;
+                    }
+                    row.blob.text().then((text) => resolve(text === payload), reject);
+                };
+            } catch (error) {
+                db.close();
+                reject(error);
+            }
+        };
+    });
+}
+
+async function checkMigration(page, seed = false, packaged = false) {
+    expect(await page.eval(`(${migrationRecord})(${seed},${packaged})`), "IndexedDB blob changed");
+}
+
 // ---- the test ----
 
 // For the whole machine: a program with administrator rights, as on a runner,
@@ -169,27 +243,42 @@ ps(`New-Item 'HKLM:\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBr
 rmSync(NOTES, { recursive: true, force: true });
 mkdirSync(NOTES, { recursive: true });
 const note = join(NOTES, "Note – mit Ümlaut.md");
-writeFileSync(note, "# First line\n\nMath $\\mathbb{R}$ and a [link](https://example.com).\n");
+const original = "# First line\n\nMath $\\mathbb{R}$ and a [link](https://example.com).\n";
+const typed = "Typed in the store version: äöü 日本語 🎉";
+const websiteNote = join(NOTES, "Website session.md");
+writeFileSync(websiteNote, "# Restored website session\n");
 let page;
 let websiteData;
 let family;
 
+async function withWebsite(files, run) {
+    spawn(WEBSITE_EXE, files, { detached: true, stdio: "ignore" }).unref();
+    let website;
+    try {
+        website = await Page.open();
+        return await run(website);
+    } finally {
+        website?.close();
+        if (processes()) await closeApp();
+    }
+}
+
 await step("website version: install, first start, change a setting", async () => {
     execFileSync(setup, ["/S"]);
     expect(existsSync(WEBSITE_EXE), "not installed");
-    spawn(WEBSITE_EXE, [note], { detached: true, stdio: "ignore" }).unref();
-    page = await Page.open();
-    const note1 = await measure(page, "website 1.5.0, first start");
-    await page.eval("localStorage.setItem('paperling-theme','nord'); localStorage.setItem('paperling:tourDone','true')");
-    await page.invoke("set_ai_key", { key: "ci-website-value" });
-    page.close();
-    await closeApp();
-    spawn(WEBSITE_EXE, [], { detached: true, stdio: "ignore" }).unref();
-    page = await Page.open();
-    const again = await measure(page, "website 1.5.0, second start");
-    await page.screenshot("before-website");
-    page.close();
-    await closeApp();
+    const note1 = await withWebsite([websiteNote], async (first) => {
+        const speed = await measure(first, "website 1.5.0, first start");
+        await first.eval("localStorage.setItem('paperling-theme','nord'); localStorage.setItem('paperling:tourDone','true')");
+        await first.invoke("set_ai_key", { key: "ci-website-value" });
+        await checkMigration(first, true);
+        return speed;
+    });
+    const again = await withWebsite([], async (second) => {
+        const speed = await measure(second, "website 1.5.0, second start");
+        await checkMigration(second);
+        await second.screenshot("before-website");
+        return speed;
+    });
     await sleep(2000);
     websiteData = fingerprint(WEBSITE_DATA);
     return `${note1}; ${again}`;
@@ -197,17 +286,23 @@ await step("website version: install, first start, change a setting", async () =
 
 await step("store package: installs", () => {
     ps(`Add-AppxPackage ${quote(older)}`);
-    family = packageInfo().PackageFamilyName;
-    return `${packageInfo().PackageFullName}, ${Math.round(Number(ps(`(Get-ChildItem ${quote(packageInfo().InstallLocation)} -Recurse -File | Measure-Object Length -Sum).Sum`)) / 1048576)} MB on disk`;
+    const installed = packageInfo();
+    expect(installed.Version === "1.0.0.0", "unexpected starting Store version");
+    family = installed.PackageFamilyName;
+    return `${installed.PackageFullName}, ${Math.round(Number(ps(`(Get-ChildItem ${quote(installed.InstallLocation)} -Recurse -File | Measure-Object Length -Sum).Sum`)) / 1048576)} MB on disk`;
 });
 
 await step("first start: window on screen, settings brought over", async () => {
     startStoreApp();
     page = await Page.open();
     const speed = await measure(page, "store package, first start");
+    expect(await page.invoke("is_store_install") === true, "connected to the wrong window");
     expect(await until("a visible window", () => ps("@(Get-Process paperling | Where-Object MainWindowHandle -ne 0).Count") === "1"), "no window");
     expect(await page.eval("localStorage.getItem('paperling-theme')") === "nord", "the theme of the website version did not come over");
     expect(await page.invoke("get_ai_key") === "ci-website-value", "the AI key of the website version did not come over");
+    await checkMigration(page);
+    // Distinguish persistence from reimport at the next launch and upgrade.
+    await checkMigration(page, true, true);
     await screen("store-first-start");
     await page.screenshot("store-first-start-page");
     return speed;
@@ -217,7 +312,8 @@ await step("it knows it is a store copy, and has no updater", async () => {
     expect(await page.invoke("is_store_install") === true, "is_store_install is false");
     const answer = await page.invoke("plugin:updater|check").then(() => "answered", (error) => error.message);
     expect(/not found/i.test(answer), `the updater is there: ${answer}`);
-    await sleep(6000); // longer than the startup check waits
+    // First-start measurement already waited six seconds after first paint.
+    // That covers the four-second startup check without a second fixed delay.
     expect(!(await page.eval("!!document.querySelector('[role=dialog][aria-label*=pdate]')")), "an update dialog appeared");
 });
 
@@ -233,33 +329,71 @@ await step("a link can't replace the app", async () => {
 });
 
 await step("opens a Markdown file from Windows", async () => {
+    // A restored website tab cannot prove that activation reached us.
+    expect(!(await page.eval("document.body.innerText.includes('First line')")), "test note was already open");
+    writeFileSync(note, original);
     openWithStoreApp(note);
-    await until("the note", () => page.eval("document.body.innerText.includes('First line')"));
+    await activeNote(page, note, "First line");
     expect(ps("@(Get-Process paperling).Count") === "1", "a second copy is running");
 });
 
 await step("typing and Ctrl+S reach the file", async () => {
-    await page.key("e", "KeyE", 2, 69); // Ctrl+E: to the editor
-    await until("the editor", () => page.eval("!!document.querySelector('.cm-content')"));
-    await page.eval("document.querySelector('.cm-content').focus()");
-    await page.key("End", "End", 2, 35);
-    await page.send("Input.insertText", { text: "Typed in the store version: äöü 日本語 🎉" });
-    await page.key("s", "KeyS", 2, 83);
-    await until("the text on disk", () => readFileSync(note, "utf8").includes("Typed in the store version: äöü 日本語 🎉"));
-    expect(readFileSync(note, "utf8").startsWith("# First line"), "the rest of the note changed");
-    await page.screenshot("store-editor");
+    await activeNote(page, note, "First line");
+    expect(readFileSync(note, "utf8") === original, "unexpected initial note contents");
+    // Use the settings event for this session only. Keep the migrated preference
+    // intact, including the difference between a missing key and an explicit false.
+    const stored = await page.eval("localStorage.getItem('paperling:autoSave')");
+    const enabled = JSON.parse(stored ?? "true");
+    expect(typeof enabled === "boolean", "unexpected autosave preference");
+    const autosave = (value) => page.eval(`window.dispatchEvent(new CustomEvent(
+        "paperling:autosave-toggle", { detail: { enabled: ${value} } }))`);
+    try {
+        await autosave(false);
+        // Start in Reader even if the imported profile opened this note in Edit.
+        await page.eval(`document.querySelector('[data-tour=mode] button[aria-label="Reader mode"]').click()`);
+        await until("Reader mode", () => page.eval(`!!document.querySelector('[aria-label="Reader mode"][aria-pressed=true]')`));
+        await page.key("e", "KeyE", 2, 69);
+        await until("the active editor", () => page.eval(`
+            !!document.querySelector('[aria-label="Edit mode"][aria-pressed=true]') &&
+            !!document.querySelector('.cm-content[contenteditable=true]')?.getClientRects().length &&
+            document.querySelector('.cm-content').innerText.includes("First line")`));
+        await page.eval("document.querySelector('.cm-content').focus()");
+        expect(await page.eval("document.activeElement.matches('.cm-content')"), "editor did not take focus");
+        // Only a manual save increments savePulse. Autosave alone could otherwise
+        // pass the disk check with a broken Ctrl+S.
+        expect(await page.eval("!!document.querySelector('[data-tour=save] [data-dot]:not(.save-pulse)')"), "unexpected prior manual save");
+        await page.key("End", "End", 2, 35);
+        await page.send("Input.insertText", { text: typed });
+        await until("the unsaved edit", () => page.eval(`
+            document.activeElement.matches('.cm-content') &&
+            document.activeElement.textContent.includes(${JSON.stringify(typed)}) &&
+            !!document.querySelector('[data-tour=save][aria-disabled=false]')`));
+        expect(readFileSync(note, "utf8") === original, "note changed before Ctrl+S");
+        await page.key("s", "KeyS", 2, 83);
+        await until("the manual save receipt", () => page.eval(
+            "!!document.querySelector('[data-tour=save][aria-disabled=true] [data-dot].save-pulse')"));
+        expect(readFileSync(note, "utf8") === original + typed, "saved text differs from the full edit");
+        await page.screenshot("store-editor");
+    } finally {
+        await autosave(enabled);
+        expect(await page.eval("localStorage.getItem('paperling:autoSave')") === stored, "autosave preference changed");
+    }
 });
 
 await step("a Windows contrast theme shows what is on and selected", async () => {
     await page.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: "dark" }] });
-    await page.eval("window.dispatchEvent(new CustomEvent('paperling:open-settings', { detail: { section: 'ai' } }))");
-    await until("the settings", () => page.eval("!!document.querySelector('.settings-shell [role=switch]')"));
-    await sleep(800);
-    await page.screenshot("contrast-theme-settings");
-    const border = await page.eval("getComputedStyle(document.querySelector('.settings-shell [role=switch] > span:last-child')).borderTopStyle");
-    await page.eval("document.querySelector('.settings-shell').closest('[role=dialog]').querySelector('[aria-hidden=true]').click()");
-    await page.send("Emulation.setEmulatedMedia", { features: [] });
-    expect(border === "solid", "switches have no outline");
+    try {
+        await page.eval("window.dispatchEvent(new CustomEvent('paperling:open-settings', { detail: { section: 'ai' } }))");
+        await readyForPicture(page, "contrast settings", ".settings-shell [role=switch]");
+        expect(await page.eval("matchMedia('(forced-colors: active)').matches"), "forced colors did not activate");
+        await page.screenshot("contrast-theme-settings");
+        const border = await page.eval("getComputedStyle(document.querySelector('.settings-shell [role=switch] > span:last-child')).borderTopStyle");
+        expect(border === "solid", "switches have no outline");
+    } finally {
+        await page.send("Emulation.setEmulatedMedia", { features: [] });
+        await page.eval(`document.querySelector('.settings-shell button[aria-label="Close settings"]')?.click()`);
+        await until("settings to close", () => page.eval("!document.querySelector('.settings-shell')"));
+    }
 });
 
 await step("PDF export writes a file", async () => {
@@ -277,13 +411,15 @@ await step("the AI key goes to the Credential Manager and can be removed", async
 });
 
 await step("closes, reopens where it was", async () => {
+    await activeNote(page, note, "First line");
     page.close();
-    await sleep(1500);
     await closeApp();
     startStoreApp();
     page = await Page.open();
     const speed = await measure(page, "store package, second start");
-    await until("the last note", () => page.eval("document.body.innerText.includes('First line')"));
+    expect(await page.invoke("get_ai_key") === "", "deleted Store key reappeared");
+    await checkMigration(page, false, true);
+    await activeNote(page, note, typed);
     return speed;
 });
 
@@ -344,45 +480,62 @@ ${fence}
 `);
     mkdirSync(join(results, "listing"), { recursive: true });
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 900, deviceScaleFactor: 1.2, mobile: false });
-    const shot = async (name) => {
+    const shot = async (name, ...selectors) => {
         // Nothing under the mouse, or a button looks chosen.
         await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 500 });
-        await sleep(1500);
+        await readyForPicture(page, name, ...selectors);
         await page.screenshot(join("listing", name));
     };
     const theme = async (name) => {
-        await page.eval(`localStorage.setItem('paperling-theme','${name}'); void setTimeout(() => location.reload(), 50)`);
-        await sleep(3000);
-        await until("the interface", () => page.eval("document.querySelector('#root')?.childElementCount > 0 && document.body.innerText.length > 200"));
+        const previous = await page.eval("performance.timeOrigin");
+        await page.eval(`localStorage.setItem("paperling-theme", ${JSON.stringify(name)})`);
+        await page.send("Page.reload");
+        await until(`the new ${name} document`, () => page.eval(`
+            performance.timeOrigin !== ${previous} &&
+            document.documentElement.dataset.theme === ${JSON.stringify(name)} &&
+            !!document.querySelector('[data-tab-select][aria-current=page]')`));
     };
-    const show = async (file, text) => { openWithStoreApp(file); await until(text, () => page.eval(`document.body.innerText.includes(${JSON.stringify(text)})`)); };
-    const view = (name) => page.eval(`[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('${name}'))?.click()`);
-    await page.key("w", "KeyW", 2, 87); // Ctrl+W: the test's own note goes away
-    await sleep(800);
-    openWithStoreApp(trip);
-    await until("the first picture's note", () => page.eval("document.body.innerText.includes('Before we go')"));
-    await theme("paper");
-    await show(trip, "Before we go");
-    await view("Reader");
-    await shot("1-reader");
-    await view("Split");
-    await shot("2-split");
-    await show(physics, "From light to charge");
-    await view("Reader");
-    await theme("graphite");
-    await until("the diagram", () => page.eval("!!document.querySelector('.mermaid-rendered svg')"));
-    await shot("3-math-and-diagrams");
-    await page.key("e", "KeyE", 10, 69); // Ctrl+Shift+E: files
-    await show(trip, "Before we go");
-    await shot("4-files");
-    await page.key("e", "KeyE", 10, 69);
-    await show(physics, "From light to charge");
-    await theme("light");
-    await page.eval("window.dispatchEvent(new CustomEvent('paperling:open-settings'))");
-    await shot("5-themes");
-    await page.key("Escape", "Escape", 0, 27);
-    await page.send("Emulation.clearDeviceMetricsOverride");
-    await show(note, "First line");
+    const show = async (file, text) => {
+        openWithStoreApp(file);
+        await activeNote(page, file, text);
+    };
+    const view = async (name) => {
+        const selector = name === "Reader" ? 'button[aria-label="Reader mode"]' : 'button[aria-label="Split view"]';
+        await page.eval(`document.querySelector('${selector}').click()`);
+        await until(name, () => page.eval(`document.querySelector('${selector}').getAttribute('aria-pressed') === 'true'`));
+    };
+    try {
+        await page.key("w", "KeyW", 2, 87);
+        await until("the test tab to close", () => page.eval(`
+            ![...document.querySelectorAll('[data-tab-select]')].some(b => b.title === ${JSON.stringify(basename(note))})`));
+        await show(trip, "Before we go");
+        await theme("paper");
+        await activeNote(page, trip, "Before we go");
+        await view("Reader");
+        const table = ".markdown-body[aria-busy=false] table";
+        await shot("1-reader", table);
+        await view("Split");
+        await shot("2-split", table, ".cm-content");
+        await show(physics, "From light to charge");
+        await view("Reader");
+        await theme("graphite");
+        await activeNote(page, physics, "From light to charge");
+        await shot("3-math-and-diagrams", ".mermaid-rendered svg", ".markdown-body .katex");
+        await page.key("e", "KeyE", 10, 69); // Ctrl+Shift+E
+        await show(trip, "Before we go");
+        await shot("4-files", '[data-panel="left"] [data-file-entry][aria-current=page]');
+        await page.key("e", "KeyE", 10, 69);
+        await show(physics, "From light to charge");
+        await theme("light");
+        await activeNote(page, physics, "From light to charge");
+        await page.eval("window.dispatchEvent(new CustomEvent('paperling:open-settings'))");
+        await shot("5-themes", ".settings-shell");
+        await page.key("Escape", "Escape", 0, 27);
+        await until("settings to close", () => page.eval("!document.querySelector('.settings-shell')"));
+    } finally {
+        await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+    await show(note, typed);
 });
 
 await step("updates over itself and keeps everything", async () => {
@@ -390,11 +543,21 @@ await step("updates over itself and keeps everything", async () => {
     await sleep(1500);
     page.close();
     await closeApp();
+    const before = packageInfo();
     ps(`Add-AppxPackage ${quote(newer)}`);
+    const after = packageInfo();
+    const version = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8")).version + ".0";
+    expect(after.Name === before.Name && after.PackageFamilyName === family &&
+        after.PackageFullName !== before.PackageFullName && after.Version === version,
+        "upgrade changed identity or did not install the built version");
+    expect(ps(`[version]${quote(after.Version)} -gt [version]${quote(before.Version)}`) === "True",
+        "installed version did not increase");
     startStoreApp();
     page = await Page.open();
     expect(await page.eval("localStorage.getItem('paperling-theme')") === "midnight", "settings lost");
-    await until("the last note", () => page.eval("document.body.innerText.includes('First line')"));
+    expect(await page.invoke("get_ai_key") === "", "upgrade restored a deleted Store key");
+    await checkMigration(page, false, true);
+    await activeNote(page, note, typed);
     return packageInfo().PackageFullName;
 });
 
@@ -408,17 +571,17 @@ await step("uninstalls cleanly while running", async () => {
     await until("its folder to go", () => !existsSync(join(LOCAL, "Packages", family, "LocalState")), 20);
     expect(!existsSync(join(place, "paperling.exe")), "the program is still there");
     expect(existsSync(note), "the user's note is gone");
+    expect(readFileSync(note, "utf8") === original + typed, "the user's saved edit changed");
 });
 
 await step("the website version still has its own settings", async () => {
     expect(fingerprint(WEBSITE_DATA) === websiteData, "its database was changed");
-    spawn(WEBSITE_EXE, [], { detached: true, stdio: "ignore" }).unref();
-    page = await Page.open();
-    expect(await page.eval("localStorage.getItem('paperling-theme')") === "nord", "settings lost");
-    // The store copy saved and deleted a key of its own in between.
-    expect(await page.invoke("get_ai_key") === "ci-website-value", "its AI key was changed by the store copy");
-    page.close();
-    await closeApp();
+    await withWebsite([], async (website) => {
+        expect(await website.eval("localStorage.getItem('paperling-theme')") === "nord", "settings lost");
+        await checkMigration(website);
+        // The store copy saved and deleted a key of its own in between.
+        expect(await website.invoke("get_ai_key") === "ci-website-value", "its AI key was changed by the store copy");
+    });
 });
 
 const failed = report.filter((r) => !r.ok);

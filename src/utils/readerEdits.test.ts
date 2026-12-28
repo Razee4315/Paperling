@@ -1,7 +1,22 @@
-import { describe, expect, it } from "vitest";
-import { applyReaderChange, applyReaderEdit, computeLineStarts, preloadReaderConverter, readerChange, readerEditRange, readerHtmlToMarkdown, readerIslands } from "./readerEdits";
+import { describe, expect, it, vi } from "vitest";
+import { applyReaderChange, applyReaderEdit, computeLineStarts, preloadReaderConverter, readerChange, readerEditRange, readerHtmlToMarkdown, readerIslands, rememberReaderHistory, trimReaderUndo, READER_HISTORY_UNITS } from "./readerEdits";
+import { stripNoteComments } from "./remarkNoteSyntax";
+
+const splitPercent = "<p>50% <span>%</span><span>%</span> visible <code>%%</code></p>";
+const visiblePercent = "50% &#37;&#37; visible `%%`";
+
+// Never let a previous test's asynchronous preload turn a fallback test
+// into a second assertion against the warm converter.
+async function coldReader() {
+    vi.resetModules();
+    return import("./readerEdits");
+}
 
 describe("Reader block edits (READ-02)", () => {
+    it("keeps split percentages literal before loading the converter (READ-10)", async () => {
+        const { readerHtmlToMarkdown } = await coldReader();
+        expect(readerHtmlToMarkdown(splitPercent, false)).toBe(visiblePercent);
+    });
     it("changes only the selected duplicate paragraph, preserving CRLF, frontmatter and diagrams", () => {
         const original = "---\r\ntitle: Keep\r\n---\r\n\r\nsame **text**\r\n\r\nsame **text**\r\n\r\n```mermaid\r\ngraph TD; A-->B\r\n```\r\n";
         const range = readerEditRange(original, 7, 7, "P")!;
@@ -60,6 +75,51 @@ describe("Reader block edits (READ-02)", () => {
             expect(readerEditRange(source, 1, 1, "P")).toBeNull();
         }
     });
+    it("retains the newest large Reader change for guarded Undo and Redo (READ-15)", () => {
+        // Exercise the real threshold without parsing a megabyte of Markdown.
+        const before = "a".repeat(500_001), after = "b".repeat(500_001);
+        const latest = { change: readerChange(before, after)! };
+        const stack = [{ change: readerChange("a", "b")! }, latest];
+        expect(trimReaderUndo(stack)).toBe(1_000_002);
+        expect(stack).toHaveLength(1);
+        expect(stack[0]).toBe(latest);
+        expect(applyReaderChange(after, stack[0].change, true)).toBe(before);
+        expect(applyReaderChange(before, stack[0].change)).toBe(after);
+        expect(applyReaderChange("stale", stack[0].change, true)).toBeNull();
+    });
+
+    it("still limits ordinary undo to 200 steps and one million units", () => {
+        const small = { change: readerChange("", "x")! };
+        const big = { change: readerChange("", "y".repeat(999_999))! };
+        const stack = [small, small, big];
+        expect(trimReaderUndo(stack)).toBe(1_000_000);
+        expect(stack).toEqual([small, big]);
+        const many = Array.from({ length: 201 }, () => ({ ...small }));
+        const second = many[1];
+        expect(trimReaderUndo(many)).toBe(200);
+        expect(many[0]).toBe(second);
+    });
+
+    it("evicts the least recently edited tab while accounting for borrowed space", () => {
+        const tabs = new Map<number, { units: number }>();
+        for (let i = 0; i < 20; i++) rememberReaderHistory(tabs, i, { units: 1 });
+        const recent = tabs.get(0)!;
+        rememberReaderHistory(tabs, 0, recent);
+        rememberReaderHistory(tabs, 20, { units: 1 });
+        expect(tabs.size).toBe(20);
+        expect(tabs.has(1)).toBe(false);
+        expect(tabs.get(0)).toBe(recent);
+        rememberReaderHistory(tabs, 20, { units: READER_HISTORY_UNITS - 19 });
+        expect(tabs.size).toBe(20);
+        // One unit past the aggregate ceiling requires one more eviction,
+        // even when there are only twenty tabs.
+        rememberReaderHistory(tabs, 20, { units: READER_HISTORY_UNITS - 18 });
+        expect(tabs.size).toBe(19);
+        expect(tabs.has(2)).toBe(false);
+        expect(tabs.get(0)).toBe(recent);
+        expect(READER_HISTORY_UNITS).toBe(20_000_000);
+    });
+
     it("stores a small guarded undo diff and restores CRLF without touching neighboring blocks", () => {
         const before = "---\r\ntitle: Keep\r\n---\r\n\r\n# Heading\r\n\r\nSame text\r\n\r\n```mermaid\r\ngraph TD; A-->B\r\n```";
         const after = before.replace("Same text", "Same changed text");
@@ -90,6 +150,7 @@ describe("Reader block edits (READ-02)", () => {
     });
 
     it("produces matching Markdown before and after lazy-loading Turndown (PERF-A3)", async () => {
+        const { readerHtmlToMarkdown, preloadReaderConverter } = await coldReader();
         const samples = [
             "<p>Hello <strong>world</strong> and <em>italic</em> <code>code</code> <del>old</del></p>",
             '<h3>Heading <a href="https://example.com">link</a></h3>',
@@ -100,6 +161,15 @@ describe("Reader block edits (READ-02)", () => {
         await preloadReaderConverter();
         const after = samples.map((html) => readerHtmlToMarkdown(html, false));
         expect(before).toEqual(after);
+    });
+
+    it("keeps loose paragraphs distinct and indented before and after loading Turndown (READ-12)", async () => {
+        const reader = await coldReader();
+        const html = '<ol start="10"><li>\n<p>First</p>\n<p>Second <em>paragraph</em></p>\n</li><li><p>Next</p></li></ol>';
+        const expected = "10. First\r\n\r\n    Second *paragraph*\r\n\r\n11. Next";
+        expect(reader.readerHtmlToMarkdown(html, true)).toBe(expected);
+        await reader.preloadReaderConverter();
+        expect(reader.readerHtmlToMarkdown(html, true)).toBe(expected);
     });
 });
 
@@ -112,6 +182,7 @@ describe("nothing gets lost in a Reader edit", () => {
     });
 
     it("keeps text that looks like HTML or math as text, with both converters (READ-07)", async () => {
+        const { readerHtmlToMarkdown, preloadReaderConverter } = await coldReader();
         const page = "<p>Vec&lt;String&gt; &amp;lt; costs $5 to $10, a &lt; b</p><ol start=\"0\"><li>zero</li></ol>";
         const expected = "Vec\\<String> \\&lt; costs \\$5 to \\$10, a < b\n\n0. zero";
         const before = readerHtmlToMarkdown(page, false);
@@ -121,5 +192,30 @@ describe("nothing gets lost in a Reader edit", () => {
         // Counted over the whole block: the second sign is in bold (READ-08).
         expect(readerHtmlToMarkdown("<p>$5 and <strong>$10</strong></p>", false)).toBe("\\$5 and **\\$10**");
         expect(readerHtmlToMarkdown("<p>only $5</p>", false)).toBe("only $5");
+    });
+});
+
+describe("guarded Reader updates (READ-09)", () => {
+    it("rejects empty stale insertion offsets instead of appending or slicing from the end", () => {
+        for (const start of [-1, 9, 1.5, NaN]) {
+            expect(applyReaderEdit("note", { start, end: start, source: "" }, "!")).toBeNull();
+        }
+    });
+
+    it("does not rewrite substituted emoji names or hide subsequent prose", async () => {
+        expect(readerEditRange("Ship :rocket: now", 1, 1, "P")).toBeNull();
+        expect(readerEditRange("Use `:rocket:` here", 1, 1, "P")).not.toBeNull();
+        const { readerHtmlToMarkdown, preloadReaderConverter } = await coldReader();
+        const literal = "<p>Keep %% visible</p>";
+        expect(readerHtmlToMarkdown(literal, false)).toBe("Keep &#37;&#37; visible");
+        await preloadReaderConverter();
+        expect(readerHtmlToMarkdown(literal, true)).toBe("Keep &#37;&#37; visible");
+    });
+
+    it("protects percentages split across transparent spans after loading the converter (READ-10)", async () => {
+        await preloadReaderConverter();
+        const output = readerHtmlToMarkdown(splitPercent, true);
+        expect(output).toBe(visiblePercent);
+        expect(stripNoteComments(output + "\r\n\r\nNext page")).toBe(output + "\r\n\r\nNext page");
     });
 });

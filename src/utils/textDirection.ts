@@ -51,8 +51,11 @@ export function firstStrongDirection(text: string): "ltr" | "rtl" | null {
         const ch = (code >= 0xD800 && code <= 0xDBFF && i + 1 < len)
             ? text.slice(i, ++i + 1)
             : text[i];
-        if (RTL_CHAR.test(ch)) return "rtl";
-        if (LETTER.test(ch)) return "ltr";
+        // Punctuation, combining marks and Arabic-Indic digits share the
+        // RTL scripts' code ranges. They cannot decide a paragraph alone.
+        if (ch === "\u200f" || ch === "\u061c") return "rtl";
+        if (ch === "\u200e") return "ltr";
+        if (LETTER.test(ch)) return RTL_CHAR.test(ch) ? "rtl" : "ltr";
     }
     return null;
 }
@@ -64,6 +67,7 @@ export function firstStrongDirection(text: string): "ltr" | "rtl" | null {
  */
 export function lineDirection(line: string): "ltr" | "rtl" | null {
     const prose = line
+        .replace(/^\s*(?:>\s*)*(?:[-+*]|\d{1,9}[.)])\s+\[[ xX]\](?=\s|$)/, " ")
         .replace(/`[^`]*`/g, " ")
         .replace(/\]\([^)]*\)/g, "] ")
         .replace(/<[^>]*>/g, " ");

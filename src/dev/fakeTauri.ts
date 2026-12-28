@@ -10,8 +10,9 @@
  *
  * Loaded from main.tsx behind `import.meta.env.DEV`, so production bundles
  * never contain it. Test hooks live on `window.__fakefs`:
- *   __fakefs.write(path, text, enc?) simulate an external edit (bumps mtime);
- *                                    enc is a FileEncoding, kept when omitted
+ *   __fakefs.write(path, text, enc?, options?)
+ *       External edits advance mtime by default and keep the current encoding
+ *       when omitted. Set options.preserveMtime to simulate a coarse clock.
  *   __fakefs.read(path)              what's on "disk"
  *   __fakefs.encodingOf(path)        the encoding it is stored in
  *   __fakefs.nextOpen = [paths]      answer for the next Open dialog
@@ -28,8 +29,10 @@
  * which never looks for one, `?cli=path` launches with a file (repeatable).
  */
 
+import { searchBuffer } from "../utils/folderSearch";
 import { loadBufferBackups, saveBufferBackups } from "../utils/bufferBackup";
 import { setReopenSession, setSession } from "../utils/persistence";
+import { isDocumentPath as isNote } from "../utils/documentPaths";
 
 type Disk = Record<string, { content: string; modified: number; encoding?: string }>;
 const KEY = "paperling.fakefs.v1";
@@ -104,7 +107,24 @@ function persist() {
 const norm = (p: string) => p.replace(/\//g, "\\");
 const baseName = (p: string) => norm(p).split("\\").pop() ?? p;
 const dirName = (p: string) => { const n = norm(p); return n.slice(0, n.lastIndexOf("\\")); };
-const isNote = (p: string) => /\.(md|markdown|txt|text|html|htm)$/i.test(p);
+function byteLength({ content, encoding }: Disk[string]) {
+    switch (encoding) {
+        case "utf-16le":
+        case "utf-16be": return content.length * 2 + 2;
+        case "windows-1252": return content.length;
+        default: return new TextEncoder().encode(content).byteLength + (encoding === "utf-8-bom" ? 3 : 0);
+    }
+}
+// Disk revisions track content even when the timestamp and size stay
+// unchanged. This synchronous fingerprint keeps the fake check and write
+// together. Only the native backend computes a digest of the encoded bytes.
+function revision({ content, encoding = "utf-8" }: Disk[string]): string {
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < content.length; i++) {
+        hash = Math.imul(hash ^ content.charCodeAt(i), 0x01000193);
+    }
+    return `fake-${encoding}-${content.length}-${(hash >>> 0).toString(16)}`;
+}
 const find = (p: string) => {
     const k = Object.keys(disk).find((x) => x.toLowerCase() === norm(p).toLowerCase());
     return k;
@@ -133,11 +153,16 @@ const listeners = new Map<string, Set<number>>();
 
 interface Hooks {
     nextOpen: string[] | string | null;
-    nextSave: string | null;
+    nextSave: string | null | Promise<string | null>;
+    holdStat?: Promise<void>;
+    holdSaveReceipt?: Promise<void>;
+    observeSaveRevision?: (path: string, expected: string | undefined) => void;
+    holdDestroy?: Promise<void>;
+    captureExport?: (path: string, bytes: Uint8Array) => void;
     nextAsk: boolean | null;
     latencyMs: number;
     log: { cmd: string; args: unknown }[];
-    write(path: string, text: string, encoding?: string): void;
+    write(path: string, text: string, encoding?: string, options?: { preserveMtime?: boolean }): void;
     read(path: string): string | undefined;
     encodingOf(path: string): string | undefined;
     emit(event: string, payload: unknown): void;
@@ -148,20 +173,21 @@ interface Hooks {
 }
 
 function searchIn(query: string, caseSensitive: boolean, wholeWord: boolean, directory: string) {
-    const out: { path: string; name: string; matches: { line: number; text: string }[] }[] = [];
-    const q = caseSensitive ? query : query.toLowerCase();
-    const esc = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const re = wholeWord ? new RegExp(`(^|[^\\p{L}\\p{N}_])${esc}($|[^\\p{L}\\p{N}_])`, "u") : null;
+    const out: { path: string; name: string; matches: { line: number; text: string }[];
+        match_count: number; revision: string; truncated: boolean }[] = [];
+    if (!query.trim()) return [];
+    const prefix = norm(directory).replace(/\\+$/, "").toLowerCase() + "\\";
+    let scanned = 0;
     for (const [p, f] of Object.entries(disk)) {
-        if (!norm(p).toLowerCase().startsWith(norm(directory).toLowerCase()) || !isNote(p)) continue;
-        const matches: { line: number; text: string }[] = [];
-        f.content.split("\n").forEach((line, i) => {
-            const hay = caseSensitive ? line : line.toLowerCase();
-            if (re ? re.test(hay) : hay.includes(q)) matches.push({ line: i + 1, text: line.trim() });
-        });
-        if (matches.length) out.push({ path: p, name: baseName(p), matches });
+        if (!norm(p).toLowerCase().startsWith(prefix) || !isNote(p)) continue;
+        const name = norm(p).slice(prefix.length).replace(/\\/g, "/");
+        if (name.split("/").some((s) => s.startsWith(".") || s === "node_modules" || s === "target")) continue;
+        if (++scanned > 5000 || out.length >= 300) break;
+        if (byteLength(f) > 5 * 1024 * 1024) continue;
+        const { matches, match_count, truncated } = searchBuffer(f.content.replace(/\r\n?/g, "\n"), query, caseSensitive, wholeWord);
+        if (matches.length) out.push({ path: p, name, matches, match_count, revision: revision(f), truncated });
     }
-    return out;
+    return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 let aiFixture = "prose";
@@ -203,6 +229,7 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
                     if (fixture === "partial-error") throw "Fixture connection failed after a token.";
                 }
                 if (ctrl.signal.aborted) throw "cancelled";
+                a.channel.onmessage({ type: "chunk", data: "data: [DONE]\n\n" });
                 a.channel.onmessage({ type: "done" });
                 return null;
             } finally { aiRequests.delete(a.id); }
@@ -220,11 +247,20 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
             }
             const k = find(a.path) ?? err(`File not found: ${a.path}`);
             const f = disk[k];
-            return { path: k, name: baseName(k), content: f.content, size: f.content.length, line_count: f.content.split("\n").length, modified: f.modified, encoding: f.encoding ?? "utf-8" };
+            if (a.stylesheetRoot && (!k.toLowerCase().startsWith(norm(a.stylesheetRoot).replace(/\\+$/, "").toLowerCase() + "\\")
+                || !/\.css$/i.test(k) || k.split("\\").includes("..") || byteLength(f) > 1024 * 1024)) {
+                err("Stylesheet outside the document folder or too large");
+            }
+            return { path: k, name: baseName(k), content: f.content, size: byteLength(f), line_count: f.content.split("\n").length,
+                modified: f.modified, revision: revision(f), encoding: f.encoding ?? "utf-8" };
         }
         case "save_file": {
             if (hooks.failSave) err(hooks.failSave);
             const k = find(a.path) ?? norm(a.path);
+            hooks.observeSaveRevision?.(k, a.expectedRevision);
+            if (a.createOnly && disk[k]) err(`File already exists: ${k}`);
+            if (!a.createOnly && !a.expectedRevision) err(`File changed: ${k}`);
+            if (a.expectedRevision && (!disk[k] || revision(disk[k]) !== a.expectedRevision)) err(`File changed: ${k}`);
             // Same refusal as save_file: unknown encoding keeps the file's own.
             const encoding = a.encoding ?? disk[k]?.encoding ?? "utf-8";
             const unmappable = encoding === "windows-1252" ? [...a.content].find((c) => !isWindows1252(c)) : undefined;
@@ -232,22 +268,27 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
             const modified = Math.max(Date.now(), (disk[k]?.modified ?? 0) + 1);
             disk[k] = { content: a.content, modified, encoding };
             persist();
-            return modified;
+            const receipt = { modified, revision: revision(disk[k]), encoding };
+            const wait = hooks.holdSaveReceipt;
+            hooks.holdSaveReceipt = undefined;
+            if (wait) await wait;
+            return receipt;
         }
         case "get_file_info": {
+            if (hooks.holdStat) await hooks.holdStat;
             const k = find(a.path);
             if (!k) {
                 if (dirs().has(norm(a.path))) return { path: norm(a.path), name: baseName(a.path), size: 0, modified: 0, is_dir: true };
                 err(`File not found: ${a.path}`);
             }
-            return { path: k, name: baseName(k), size: disk[k].content.length, modified: disk[k].modified, is_dir: false };
+            return { path: k, name: baseName(k), size: byteLength(disk[k]), modified: disk[k].modified, is_dir: false, revision: a.withRevision ? revision(disk[k]) : undefined };
         }
         case "list_directory_files": {
             const d = norm(a.directory);
             if (!dirs().has(d)) err(`File not found: ${d}`);
             const entries: { name: string; path: string; is_dir: boolean }[] = [];
-            for (const sub of dirs()) if (dirName(sub) === d && sub !== d) entries.push({ name: baseName(sub), path: sub, is_dir: true });
-            for (const p of Object.keys(disk)) if (dirName(p) === d && isNote(p)) entries.push({ name: baseName(p), path: p, is_dir: false });
+            for (const sub of dirs()) if (dirName(sub) === d && sub !== d && !baseName(sub).startsWith(".")) entries.push({ name: baseName(sub), path: sub, is_dir: true });
+            for (const p of Object.keys(disk)) if (dirName(p) === d && isNote(p) && !baseName(p).startsWith(".")) entries.push({ name: baseName(p), path: p, is_dir: false });
             return entries.sort((x, y) => Number(y.is_dir) - Number(x.is_dir) || x.name.toLowerCase().localeCompare(y.name.toLowerCase()));
         }
         case "list_workspace_notes": {
@@ -263,7 +304,8 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
                 if (rel.split("/").some((seg) => seg.startsWith(".") || seg === "node_modules" || seg === "target")) continue;
                 entries.push({ name: rel, path: p, is_dir: false });
             }
-            return entries.sort((x, y) => x.name.toLowerCase().localeCompare(y.name.toLowerCase()));
+            entries.sort((x, y) => x.name.toLowerCase().localeCompare(y.name.toLowerCase()));
+            return a.includeCoverage ? { files: entries, partial: false } : entries;
         }
         case "create_folder": {
             const p = `${norm(a.parent)}\\${a.name}`;
@@ -281,7 +323,9 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
         }
         case "trash_path": {
             const k = find(a.path) ?? err("Not found");
-            const np = `${dirName(k)}\\.trash\\${baseName(k)}`;
+            const base = `${dirName(k)}\\.trash\\${baseName(k)}`;
+            let np = base;
+            for (let n = 1; find(np); n++) np = `${base} (${n})`;
             disk[np] = disk[k];
             delete disk[k];
             persist();
@@ -295,8 +339,20 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
             persist();
             return null;
         }
-        case "search_files":
-            return searchIn(a.query, !!a.caseSensitive, !!a.wholeWord, a.directory);
+        case "validate_search_paths": {
+            const prefix = norm(a.directory).replace(/\\+$/, "").toLowerCase() + "\\";
+            return a.paths.slice(0, 5000).filter((path: string) => {
+                const p = find(path);
+                if (!p || !isNote(p) || !norm(p).toLowerCase().startsWith(prefix)) return false;
+                const relative = norm(p).slice(prefix.length).split("\\");
+                return !relative.some((segment) => segment.startsWith(".") || segment === "node_modules" || segment === "target")
+                    && byteLength(disk[p]) <= (a.forUndo ? 50 : 5) * 1024 * 1024;
+            });
+        }
+        case "search_files": {
+            const files = searchIn(a.query, !!a.caseSensitive, !!a.wholeWord, a.directory);
+            return a.includeCoverage ? { files, partial: false } : files;
+        }
         case "find_backlinks": {
             const stem = baseName(a.targetFile).replace(/\.(md|markdown)$/i, "");
             return searchIn(`[[${stem}`, false, false, a.directory).filter((r) => norm(r.path) !== norm(a.targetFile));
@@ -313,8 +369,20 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
             err("Images are not available in the fake backend");
             break;
         case "write_export_file":
+            hooks.captureExport?.(a.path, Uint8Array.from(a.data));
             return null;
         // ---- plugins ----
+        case "plugin:window|close":
+            hooks.emit("tauri://close-requested", null);
+            return null;
+        case "plugin:window|destroy": {
+            // The browser remains open. Simulate a native refusal so the
+            // app resumes recovery and editing instead of claiming success.
+            const wait = hooks.holdDestroy;
+            hooks.holdDestroy = undefined;
+            if (wait) await wait;
+            return err("Browser fixture cannot destroy a native window");
+        }
         case "plugin:event|listen": {
             const set = listeners.get(a.event) ?? new Set<number>();
             set.add(a.handler);
@@ -393,9 +461,13 @@ const hooks: Hooks = {
     nextAsk: null,
     latencyMs: 5,
     log: [],
-    write(path, text, encoding) {
+    write(path, text, encoding, options) {
         const k = find(path) ?? norm(path);
-        disk[k] = { content: text, modified: Math.max(Date.now(), (disk[k]?.modified ?? 0) + 1), encoding: encoding ?? disk[k]?.encoding };
+        const previous = disk[k];
+        const modified = options?.preserveMtime && previous
+            ? previous.modified
+            : Math.max(Date.now(), (previous?.modified ?? 0) + 1);
+        disk[k] = { content: text, modified, encoding: encoding ?? previous?.encoding };
         persist();
     },
     read(path) {
@@ -492,25 +564,23 @@ export function installFakeTauri(): void {
         unregisterCallback(id: number) { callbacks.delete(id); },
         convertFileSrc(p: string) { return p; },
         async invoke(cmd: string, args: Record<string, unknown> = {}) {
-            hooks.log.push({ cmd, args: cmd === "ai_request" ? { ...args, apiKey: "[redacted]" } : args });
+            // Keep only operational metadata. AI messages, keys, note bodies,
+            // search terms and exports must never enter the debug log.
+            const metadata = Object.fromEntries(Object.entries(args).filter(([key]) =>
+                ["path", "directory", "root", "id", "encoding", "createOnly", "event"].includes(key)));
+            hooks.log.push({ cmd, args: metadata });
             if (hooks.log.length > 200) hooks.log.shift();
             await new Promise((r) => setTimeout(r, hooks.latencyMs));
             return handle(cmd, args as Record<string, any>);
         },
     };
-    // Small driver for agent/browser sessions: `__t.open(path)`, `__t.view()`
-    // (the live CodeMirror view), `__t.pos()`, `__t.tabs()`, `__t.mode("code")`.
+    // Development probes only. For an external open, use __fakefs.openFromOs
+    // and wait for the active tab. Never queue a dialog behind a synthetic key.
     w.__t = {
-        sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)),
         view: () => (document.querySelector(".cm-content") as unknown as { cmTile?: { view: unknown } } | null)?.cmTile?.view,
-        async open(path: string) {
-            hooks.nextOpen = path;
-            window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", ctrlKey: true, bubbles: true, cancelable: true }));
-            await new Promise((r) => setTimeout(r, 400));
-        },
         tabs: () =>
-            [...document.querySelectorAll("[role=tab]")].map(
-                (t) => (t.getAttribute("aria-selected") === "true" ? "*" : "") + t.getAttribute("aria-label"),
+            [...document.querySelectorAll("[data-tab-select]")].map(
+                (t) => (t.getAttribute("aria-current") === "page" ? "*" : "") + t.getAttribute("aria-label"),
             ),
         status: () => (document.querySelector("footer") as HTMLElement | null)?.innerText.replace(/\n/g, " | "),
         pos() {
@@ -522,7 +592,7 @@ export function installFakeTauri(): void {
             return { line: l.number, col: h - l.from + 1, scroll: Math.round(v.scrollDOM.scrollTop) };
         },
         mode(m: "code" | "preview" | "split") {
-            const label = { code: "Code editor", preview: "Reader mode", split: "Split view" }[m];
+            const label = { code: "Edit mode", preview: "Reader mode", split: "Split view" }[m];
             (document.querySelector(`[aria-label="${label}"]`) as HTMLElement | null)?.click();
         },
     };

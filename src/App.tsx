@@ -1,4 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, lazy, Suspense } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { useI18n, useSystemLocaleSync, type TKey } from "./i18n";
 import { saveTextFile } from "./utils/fileIO";
 import { invoke } from "@tauri-apps/api/core";
@@ -7,12 +8,14 @@ import { listen, TauriEvent } from "@tauri-apps/api/event";
 
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { EditorLink } from "./utils/editorLinks";
+import type { ShownReaderSelection } from "./utils/revealText";
 
 import { ThemeProvider, useTheme, type Theme } from "./context/ThemeContext";
 import { TitleBar } from "./components/TitleBar";
-import { MobileTopBar, MobileMenu } from "./components/MobileTopBar";
+import { MobileTopBar, MobileMenu, WorkspaceContent } from "./components/MobileTopBar";
 import { MobileBottomNav } from "./components/MobileBottomNav";
-import { SaveAsNameModal, type SaveAsChoice } from "./components/SaveAsNameModal";
+import { SaveAsNameModal } from "./components/SaveAsNameModal";
+import { Modal } from "./components/Modal";
 import { ZenTopBar } from "./components/ZenTopBar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { StatusBar } from "./components/StatusBar";
@@ -21,25 +24,29 @@ import { ToastStack } from "./components/Toast";
 import { SplitDivider } from "./components/SplitDivider";
 import { type PaletteCommand } from "./components/CommandPalette";
 import { useToast } from "./hooks/useToast";
-import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
+import { overlayOwnsKeys, useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { formatShortcut } from "./config/keybindings";
 import { useDebouncedValue } from "./hooks/useDebouncedValue";
 import { usePersistedState } from "./hooks/usePersistedState";
 import { useFullscreen } from "./hooks/useFullscreen";
 import { useScrollSync } from "./hooks/useScrollSync";
+import { usePaneCommands } from "./hooks/usePaneCommands";
+import { requiresManualUpdate, useUpdateGuard } from "./hooks/useUpdateGuard";
 import { useFileSession } from "./hooks/useFileSession";
 import { useEncodingLabel } from "./hooks/useEncodingLabel";
 import { useKeyboardInset } from "./hooks/useKeyboardInset";
 import { IS_MOBILE, isTauri } from "./utils/platform";
-import { isDocumentPath, isHtmlPath, isUnsafeRelativePath } from "./utils/documentPaths";
+import { isDocumentPath, isHtmlPath, isPathWithin, parentDirectory } from "./utils/documentPaths";
 import { EDITOR_COMMAND_EVENT, type FoldCommandId, type TextCommandId } from "./utils/textCommands";
-import { writeRichClipboard } from "./utils/richClipboard";
-import { fileHistory, MAX_SNAPSHOT_CHARS } from "./utils/fileHistory";
+import { renderedPlainText, writeRichClipboard } from "./utils/richClipboard";
+import { fileHistory } from "./utils/fileHistory";
 import { useCustomCss } from "./hooks/useCustomCss";
+import { exportPreview } from "./utils/exportPreview";
 import { getWorkspaceDirectory, setWorkspaceDirectory } from "./utils/persistence";
 import { isTextDirection, type TextDirection } from "./utils/textDirection";
-import { joinNotesPath } from "./utils/mobileFiles";
-import { openSystemFilePicker, saveToDownloads, makeDownloadsSentinel, parseDownloadsSentinel } from "./utils/nativePicker";
+import { useMobileNotes } from "./hooks/useMobileNotes";
+import { useDeviceFiles } from "./hooks/useDeviceFiles";
+import { canFinishApp, finishApp, downloadsSaveAvailable, openSystemFilePicker, saveToDownloads, parseDownloadsSentinel } from "./utils/nativePicker";
 import { normalizeMarkdownFileName } from "./utils/mobileFiles";
 
 // === Lazy-loaded screens / dialogs ===
@@ -128,7 +135,7 @@ import {
   getWordWrap,
   getCodeFolding,
   getAutoCloseBrackets,
-  setAIEnabled,
+  getReaderEditing,
   setSavedViewMode,
   setSpellCheck,
   setSplitRatio,
@@ -152,22 +159,25 @@ import {
   setDirectionChordEnabled,
 } from "./utils/persistence";
 import type { Update } from "@tauri-apps/plugin-updater";
-import { getAutoSave, getOpenInReader } from "./utils/persistence";
+import { getAutoSave, getOpenInReader, syncRemoteImageStorage } from "./utils/persistence";
 import { formatZoom } from "./utils/zoom";
-import { findAnchorLine, matchOpenTabForWikilink, splitWikilinkTarget } from "./utils/wikilinkAnchor";
-import { resolveRelativePath } from "./utils/resolveRelativePath";
-import { dirOf, joinPath, lastUsedDirectory, suggestFileName } from "./utils/saveName";
+import {
+  findAnchorLine, matchOpenTabForWikilink, splitWikilinkTarget, matchWorkspaceNote, wikilinkCandidates, type WorkspaceListing,
+} from "./utils/wikilinkAnchor";
+import { isRelativeNoteHref, resolveRelativePath } from "./utils/resolveRelativePath";
+import { dirOf, joinPath } from "./utils/saveName";
 import { extractHeadings } from "./utils/outline";
 import { errMessage } from "./utils/errors";
-import { describeFileError } from "./utils/fileErrors";
+import { describeFileError, fileErrorKind } from "./utils/fileErrors";
 import { revealMainWindow, desktopWindow } from "./utils/appWindow";
 import { TabBar, type TabBarItem } from "./components/TabBar";
 import { TabContextMenu } from "./components/TabContextMenu";
 import {
   computeTabLabels,
+  isTabDirty,
   samePath,
 } from "./utils/tabsModel";
-import { emptyNavHistory, navigateBack, navigateForward, recordNavigation, type NavEntry } from "./utils/navHistory";
+import { createNavController, emptyNavHistory, navTargetLabel, type NavHistory } from "./utils/navHistory";
 import { countSourceWords, countWords } from "./utils/documentStats";
 import { FindBar, findSeedFromSelection } from "./components/FindBar";
 import { createPreviewFindController } from "./utils/previewFind";
@@ -212,8 +222,9 @@ const THEME_CHOICES: { id: Theme; label: string }[] = [
 function AppContent() {
   // Subscribes this component (and everything under it) to the UI language, and
   // re-resolves a "follow system" preference once the browser locale is readable.
-  const { t } = useI18n();
+  const { t, locale: uiLocale, revision: dictRevision } = useI18n();
   useSystemLocaleSync();
+  useEffect(syncRemoteImageStorage, []);
   const { theme, setTheme, followSystem, setFollowSystem, zoom, zoomBy, resetZoom, font, fontSize, customFont } = useTheme();
   useCustomCss();
 
@@ -223,7 +234,10 @@ function AppContent() {
   useKeyboardInset();
 
   // UI state
-  const [mode, setMode] = usePersistedState<ViewMode>(getSavedViewMode, setSavedViewMode);
+  const [mode, setMode] = usePersistedState<ViewMode>(() => {
+    const saved = getSavedViewMode();
+    return IS_MOBILE && saved === "split" ? "code" : saved;
+  }, setSavedViewMode);
   const [showCheatsheet, setShowCheatsheet] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   // Palette opened in a mode (":" = go to line, via Ctrl+G). NAV-10.
@@ -231,6 +245,10 @@ function AppContent() {
   // Markdown files next to the open one, for the palette's quick switcher.
   const [folderFiles, setFolderFiles] = useState<{ name: string; path: string }[]>([]);
   const [showSettings, setShowSettings] = useState(false);
+  // DLG-08. The lazy dialog must remember the opener before inert can
+  // blur it. Release the workspace in the same render that closes Settings.
+  const [settingsReady, setSettingsReady] = useState(false);
+  const handleSettingsReady = useCallback(() => setSettingsReady(true), []);
   const [settingsSection, setSettingsSection] = useState<"ai" | undefined>(undefined);
   const [showTour, setShowTour] = useState(false);
   const [showStats, setShowStats] = useState(false);
@@ -239,7 +257,8 @@ function AppContent() {
   const [searchSeed, setSearchSeed] = useState<string | undefined>(undefined);
   const [splitRatio, setSplitRatioState] = usePersistedState<number>(getSplitRatio, setSplitRatio);
   const [aiConfig, setAiConfigState] = useState(() => getAIConfig());
-  const [aiEnabled, setAiEnabledState] = usePersistedState<boolean>(getAIEnabled, setAIEnabled);
+  // Settings owns the storage write, including its failure and rollback.
+  const [aiEnabled, setAiEnabledState] = useState(getAIEnabled);
   const [typewriterModeEnabled, setTypewriterModeEnabled] = usePersistedState<boolean>(getTypewriterMode, setTypewriterMode);
   const [toolbarVisible, setToolbarVisible] = usePersistedState<boolean>(getToolbarEnabled, setToolbarEnabled);
   const [wordWrapEnabled, setWordWrapEnabled] = usePersistedState<boolean>(getWordWrap, setWordWrap);
@@ -294,7 +313,7 @@ function AppContent() {
           // Scoop copies have none. Their "update" was the normal installer,
           // which left the old copy as it was and added a second one. UPD-04.
           const { getBundleType } = await import("@tauri-apps/api/app");
-          const portable = (await getBundleType().catch(() => undefined)) === null;
+          const portable = await requiresManualUpdate(getBundleType);
           if (!cancelled) setPendingUpdate({ update: upd, portable });
         } catch {
           /* offline / dev build without updater config — stay silent */
@@ -319,9 +338,6 @@ function AppContent() {
   // when start < end we surface a "N words selected" chip in the status bar.
   const [selectionRange, setSelectionRange] = useState<{ start: number; end: number }>(EMPTY_SELECTION);
 
-  // Unsaved-changes dialog for window close (Alt+F4, taskbar close, the title
-  // bar X). The Tauri close-requested handler below intercepts ALL of them.
-  const [showUnsavedBeforeClose, setShowUnsavedBeforeClose] = useState(false);
   // Find bar over the reader-mode preview (Ctrl+F when mode === "preview").
   const [previewFindOpen, setPreviewFindOpen] = useState(false);
   // Reader-mode find open requests carry the selected text as the query,
@@ -337,14 +353,28 @@ function AppContent() {
 
   // Sidebar panel state
   const [showFileExplorer, setShowFileExplorer] = useState(false);
-  const [showTOC, setShowTOC] = useState(false);
   const [workspaceDirectory, setWorkspaceDirectoryLocal] = useState(getWorkspaceDirectory);
-  const [showBacklinks, setShowBacklinks] = useState(false);
-  const [showAIPanel, setShowAIPanel] = useState(false);
+  const [workspaceVisit, setWorkspaceVisit] = useState(0);
+  const [rightPanel, setRightPanel] = useState<"toc" | "backlinks" | "ai" | null>(null);
+  const showTOC = rightPanel === "toc";
+  const showBacklinks = rightPanel === "backlinks";
+  const showAIPanel = rightPanel === "ai" && aiEnabled;
+  // In a compact desktop window the two drawers would leave almost no
+  // room for the document. Keep the most recently requested side open.
+  const [compact, setCompact] = useState(() => window.innerWidth < 880);
+  useEffect(() => {
+    const resize = () => setCompact(window.innerWidth < 880);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  useEffect(() => {
+    if (compact && rightPanel) setShowFileExplorer(false);
+  }, [compact, rightPanel]);
   // Live during a drag; the panel writes the settled value to storage itself.
   const [aiPanelWidth, setAiPanelWidth] = useState(getAIPanelWidth);
+  const availableAIWidth = `calc(100vw - ${showFileExplorer ? SIDEBAR_WIDTH : "0px"} - ${mode === "split" ? 480 : 300}px)`;
   const rightPanelWidth = (showTOC || showBacklinks) ? SIDEBAR_WIDTH
-    : showAIPanel ? `min(${aiPanelWidth}px, max(160px, calc(100vw - ${showFileExplorer ? SIDEBAR_WIDTH : "0px"} - 240px)))` : "0px";
+    : showAIPanel ? `min(${aiPanelWidth}px, max(240px, ${availableAIWidth}))` : "0px";
   // Proposed document from Agent mode, shown as an inline diff for accept/reject.
   const [proposedDoc, setProposedDoc] = useState<string | null>(null);
 
@@ -352,28 +382,40 @@ function AppContent() {
   const [previewLine, setPreviewLine] = useState(1);
 
   // Toast notifications (state + show/hide helpers live in a hook).
-  const { toasts, showToast, dismissToast } = useToast();
+  const { toasts, showToast, dismissToast, dismissInfo } = useToast();
 
   // ===== Mobile shell state =====
   // The app-private notes root (Android scoped storage: OS-picked files are
   // SAF URIs the Rust file commands can't read, so the phone works inside this
-  // one folder). Resolved once at boot; the FileExplorer falls back to it and
-  // mobile Save-As writes into it.
-  const [notesDir, setNotesDir] = useState<string | null>(null);
+  // one folder). Share lookups between Files and the name dialog.
+  const {
+    notesDir, notesUnavailable, resolveNotes, saveAsRequest, saveAsReady, handleSaveAsReady,
+    mobilePromptSavePath, handleSaveAsConfirm, invalidateName, cancelMobileSave,
+  } = useMobileNotes(IS_MOBILE && isTauri(), showToast);
   const [menuOpen, setMenuOpen] = useState(false);
-  // Pending mobile save-as: the modal fills the name, then resolves the
-  // waiting promptForSavePath caller with a full notes-dir path (or null).
-  const [saveAsRequest, setSaveAsRequest] = useState<{
-    defaultName: string | null;
-    resolve: (path: string | null) => void;
-  } | null>(null);
+  const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
 
   // Close all panels. Defined early: the Android open-file bridge (below)
   // puts the sheets away when a note arrives from outside the app.
   const closeAllPanels = useCallback(() => {
     setShowFileExplorer(false);
-    setShowTOC(false);
-    setShowBacklinks(false);
+    setRightPanel(null);
+  }, []);
+  // PAL-09. A cancelled palette returns to its phone sheet. Committing
+  // a command must reveal the editor before a jump or edit can run.
+  // Sheet toggles need their original state to close an already open panel.
+  const preparePaletteCommand = useCallback((id: string) => {
+    if (id !== "view.explorer" && id !== "view.toc" && id !== "view.backlinks") closeAllPanels();
+  }, [closeAllPanels]);
+  const handleShowSearch = useCallback(() => {
+    if (IS_MOBILE) flushSync(closeAllPanels);
+    // Return to an existing set of results without unmounting its Undo.
+    window.dispatchEvent(new Event("paperling:show-search-results"));
+    setShowSearch(true);
+  }, [closeAllPanels]);
+  const closeSearch = useCallback(() => {
+    setShowSearch(false);
+    setSearchSeed(undefined);
   }, []);
 
   // Settings close shared by the modal's own onClose and the back handler —
@@ -381,28 +423,8 @@ function AppContent() {
   const closeSettings = useCallback(() => {
     setSettingsSection(undefined);
     setShowSettings(false);
+    setSettingsReady(false);
     setAiConfigState(getAIConfig());
-  }, []);
-
-  useEffect(() => {
-    // Only meaningful inside Tauri (the command doesn't exist in a plain
-    // browser, and its failure toast would just be noise on the ?mobile=1
-    // testing path).
-    if (!IS_MOBILE || !isTauri()) return;
-    let cancelled = false;
-    invoke<{ path: string }>("get_notes_dir")
-      .then((dir) => {
-        if (!cancelled) setNotesDir(dir.path);
-      })
-      .catch((err) => {
-        console.error("Could not resolve the notes folder:", err);
-        showToast(errMessage(err) || t("toast.couldNotOpenNotesFolder"), "error");
-      });
-    return () => {
-      cancelled = true;
-    };
-    // Mount-only: the notes root never changes for the life of the app.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Split view is a desktop luxury: two panes cannot share a 360px screen.
@@ -410,62 +432,6 @@ function AppContent() {
   useEffect(() => {
     if (IS_MOBILE && mode === "split") setMode("code");
   }, [mode, setMode]);
-
-  // Mobile Save-As: name → notes path (with an overwrite confirm). The modal
-  // below drives the resolver; see useFileSession's promptSavePath option.
-  const mobilePromptSavePath = useCallback(
-    (defaultName: string | null): Promise<string | null> =>
-      new Promise((resolve) => setSaveAsRequest((open) => {
-        open?.resolve(null); // never leave an earlier caller waiting
-        return { defaultName, resolve };
-      })),
-    [],
-  );
-
-  const handleSaveAsConfirm = useCallback(
-    async (choice: SaveAsChoice | null) => {
-      const req = saveAsRequest;
-      setSaveAsRequest(null);
-      if (!req || !choice) {
-        req?.resolve(null);
-        return;
-      }
-      if (choice.destination === "downloads") {
-        // useFileSession owns the note content and performs the native
-        // MediaStore write; encode the chosen filename in the sentinel.
-        req.resolve(makeDownloadsSentinel(choice.name));
-        return;
-      }
-      if (!notesDir) {
-        // null means "cancelled" to every caller, so say it here. MOB-04.
-        showToast(t("toast.couldNotOpenNotesFolder"), "error");
-        req.resolve(null);
-        return;
-      }
-      const path = joinNotesPath(notesDir, choice.name);
-      if (!path) {
-        req.resolve(null);
-        return;
-      }
-      // get_file_info throws when the target is free; only an existing note
-      // needs the replace confirmation.
-      try {
-        await invoke("get_file_info", { path });
-        const ok = await ask(t("dialog.replaceNoteBody", { name: choice.name }), {
-          title: t("dialog.replaceNoteTitle"),
-          kind: "warning",
-        });
-        if (!ok) {
-          req.resolve(null);
-          return;
-        }
-      } catch {
-        /* doesn't exist — nothing to confirm */
-      }
-      req.resolve(path);
-    },
-    [saveAsRequest, notesDir],
-  );
 
   // One save-location strategy for every path that needs one (manual Save As,
   // close-tab save, close-window save): OS panel on desktop, name prompt on
@@ -475,13 +441,18 @@ function AppContent() {
       if (IS_MOBILE) return mobilePromptSavePath(defaultName);
       const html = isHtmlPath(defaultName);
       return save({
-        filters: [html ? { name: "HTML", extensions: ["html", "htm"] } : { name: "Markdown", extensions: ["md"] }],
+        filters: [html ? { name: "HTML", extensions: ["html", "htm"] }
+          : /\.(txt|text)$/i.test(defaultName ?? "") ? { name: "Text", extensions: ["txt", "text"] }
+            : { name: "Markdown", extensions: ["md", "markdown", "mdown", "mkd", "mdx"] }],
         // Open the dialog in the relevant folder, not wherever the OS last
         // was. SAVE-05.
         defaultPath: defaultName && defaultDir ? joinPath(defaultDir, defaultName) : defaultName ?? undefined,
-      }).then((selected) => (typeof selected === "string" ? selected : null));
+      }).then((selected) => (typeof selected === "string" ? selected : null)).catch((error) => {
+        showToast(describeFileError(error, defaultName ?? "Untitled.md", "save"), "error");
+        return null;
+      });
     },
-    [mobilePromptSavePath],
+    [mobilePromptSavePath, showToast, t],
   );
 
   // On the phone there is no OS open panel (and its SAF result would be
@@ -494,9 +465,20 @@ function AppContent() {
   const [savePulse, setSavePulse] = useState(0);
   const zenActiveRef = useRef(false);
   const handleManualSaved = useCallback(() => {
-    if (zenActiveRef.current || IS_MOBILE) showToast(t("toast.saved"), "success");
+    // MOB-09. Match Save As so a quick follow-up save refreshes the same toast.
+    if (IS_MOBILE) showToast(t("toast.fileSaved"), "success");
+    else if (zenActiveRef.current) showToast(t("toast.saved"), "success");
     else setSavePulse((n) => n + 1);
-  }, [showToast]);
+  }, [showToast, t]);
+
+  // Restore a tab's mode in the SAME commit as the tab change. Otherwise
+  // scroll sync treats the second render as an explicit mode change and
+  // overwrites the per-tab caret with the hidden pane's top line. MODE-06.
+  const tabModesRef = useRef(new Map<string, ViewMode>());
+  const restoreTabMode = useCallback((id: string) => {
+    const remembered = tabModesRef.current.get(id);
+    if (remembered && getOpenInReader()) setMode(remembered);
+  }, [setMode]);
 
   // File state and the complete open/save/new/tab lifecycle live behind one
   // typed boundary. UI-only state remains in App; switching documents clears
@@ -504,7 +486,12 @@ function AppContent() {
   const clearReview = useCallback(() => setProposedDoc(null), []);
   const {
     retargetPaths,
+    getLiveNote,
+    getNavPosition,
+    beginLink,
+    revealNoteLine,
     getOpenBuffer,
+    getOpenBufferOwner,
     setOpenBuffer,
     filePath,
     fileName,
@@ -513,24 +500,36 @@ function AppContent() {
     tabs,
     activeTabId,
     docSwapId,
+    requestDocumentFocus,
     booting,
     isLoading,
     isDirty,
     hasFile,
     closeTabPrompt,
+    windowClose,
+    setWindowClose,
+    hasPendingClose,
+    isHandingOff,
+    isSaving,
     cancelCloseTab,
     conflictPrompt,
     handleConflictKeepMine,
     handleConflictLoadFromDisk,
+    getOpenPaths,
     collectDirtyTabs,
     backUpUnsaved,
     forgetBackups,
     checkTabDiskChanged,
-    markTabSaved,
+    saveSelection,
+    deferConflict,
+    getEditGeneration,
+    pauseAutosave,
+    isPathInUse,
     isAutosaveParked,
     activateTab,
     cycleTab,
     loadFile,
+    beginDocumentDrop,
     reopenClosedTab,
     gotoTabByIndex,
     closeTab,
@@ -544,88 +543,71 @@ function AppContent() {
     handleReorderTab,
     handleTabMenuAction,
   } = useFileSession({
+    mode,
     currentLine: mode === "preview" ? previewLine : cursorPosition.line,
     autoSaveEnabled,
     isReviewActive: proposedDoc != null,
     clearReview,
     setMode,
+    restoreTabMode,
     showToast,
     promptSavePath: promptForSavePath,
     onSaved: handleManualSaved,
   });
 
-  const encodingLabel = useEncodingLabel(filePath);
-  const liveContentRef = useRef(content);
-  liveContentRef.current = content;
+  const getDirtyPaths = useCallback(() =>
+    collectDirtyTabs().flatMap((tab) => tab.filePath ? [tab.filePath] : []), [collectDirtyTabs]);
 
-  // On the phone there is no OS open panel (and its SAF result would be
-  // unreadable anyway) — "open" means the in-app files browser, rooted at the
-  // notes folder or the current file's directory.
+  const encodingLabel = useEncodingLabel(filePath);
+  const liveDocRef = useRef({ filePath, activeTabId, docSwapId, reviewing: proposedDoc != null });
+  liveDocRef.current = { filePath, activeTabId, docSwapId, reviewing: proposedDoc != null };
+
+  // Only the private notes folder supports local file operations on mobile.
+  // A provider mirror never becomes an editable workspace.
   const handleOpenFileAction = useCallback(() => {
     if (IS_MOBILE) {
+      void resolveNotes();
       setShowFileExplorer(true);
-      setShowTOC(false);
-      setShowBacklinks(false);
+      setRightPanel(null);
       return;
     }
     handleOpenFile();
-  }, [handleOpenFile]);
+  }, [handleOpenFile, resolveNotes]);
 
   // An HTML page is shown rendered in a sandbox, not through the Markdown
   // pipeline, so Reader editing, export and preview find don't apply. #295.
   const isHtmlDoc = isHtmlPath(filePath ?? fileName);
 
-  // Android "Open with Paperling": the patched MainActivity copies the picked
-  // file into app-private storage and calls window.__paperlingOpenFile(path,
-  // name) (defined inline in index.html). This effect is the app half of that
-  // bridge: register the real opener and pick up anything that arrived before
-  // mount. Re-runs are harmless — the native side fires once per intent, and
-  // loadFile dedupes by tab path.
-  useEffect(() => {
-    if (!IS_MOBILE || !isTauri()) return;
-    const bridge = window as unknown as {
-      __paperlingPendingOpen?: { path: string; name?: string };
-      __paperlingOnOpenFile?: (p: { path: string; name?: string }) => void;
-    };
-    bridge.__paperlingOnOpenFile = (p) => {
-      if (!p?.path) return;
-      void loadFile(p.path);
-      // Both native open paths (Open-with intents and the system document
-      // picker) fire while the files sheet may be covering the screen; the
-      // freshly opened note must be visible, so put the sheets away.
-      closeAllPanels();
-    };
-    const pending = bridge.__paperlingPendingOpen;
-    if (pending?.path) {
-      bridge.__paperlingPendingOpen = undefined;
-      void loadFile(pending.path);
-    }
-  }, [loadFile, closeAllPanels]);
-
-  // Export HTML content ref - captures from visible preview
-  useEffect(() => {
-    const onDeviceError = (e: Event) => showToast((e as CustomEvent).detail?.message || t("toast.deviceFileOpenError"), "error");
-    window.addEventListener("paperling:device-file-error", onDeviceError);
-    return () => window.removeEventListener("paperling:device-file-error", onDeviceError);
-  }, [showToast]);
+  const reportDeviceError = useCallback((message?: string) => {
+    showToast(message || t("toast.deviceFileOpenError"), "error");
+  }, [showToast, t]);
+  const dismissForDeviceOpen = useCallback(() => {
+    setMenuOpen(false);
+    setTabMenu(null);
+    cancelMobileSave();
+    closeAllPanels();
+  }, [cancelMobileSave, closeAllPanels]);
+  useDeviceFiles(IS_MOBILE && isTauri(), booting, loadFile, dismissForDeviceOpen, reportDeviceError);
 
   const previewRef = useRef<HTMLDivElement>(null);
   // Reader-mode adapter for the shared FindBar. Stable identity (reads previewRef
   // at call time) so the bar's effects don't churn.
   const previewFindController = useMemo(() => createPreviewFindController(previewRef), []);
-  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const splitContainerRef = useRef<HTMLElement>(null);
+  const [reviewHost, setReviewHost] = useState<HTMLDivElement | null>(null);
 
   // Bidirectional scroll sync between editor and preview (split mode only).
   const { registerCodeScroller, registerPreviewScroller, onCodeScrollFraction, onPreviewScrollFraction } =
-    useScrollSync(mode);
+    useScrollSync(mode, docSwapId);
+  const { askEditor, startReaderEditing } = usePaneCommands(activeTabId, docSwapId, mode);
 
   // "Edit here" (MODE-03): the text last selected in the reader. Switching
   // Reader -> Edit/Split selects it in the source, right after the scroll
   // handoff above (layout effects run in declaration order), so a typo
   // spotted while reading is one double-click + Ctrl+E away from fixing.
-  const readerSelectionRef = useRef<{ line: number; text: string } | null>(null);
-  const handleReaderSelection = useCallback((sel: { line: number; text: string } | null) => {
-    readerSelectionRef.current = sel;
+  const readerSelectionRef = useRef<(ShownReaderSelection & { swap: number }) | null>(null);
+  const handleReaderSelection = useCallback((sel: ShownReaderSelection | null) => {
+    readerSelectionRef.current = sel && { ...sel, swap: liveDocRef.current.docSwapId };
   }, []);
   const modeForRevealRef = useRef(mode);
   useLayoutEffect(() => {
@@ -634,14 +616,18 @@ function AppContent() {
     const sel = readerSelectionRef.current;
     if (prev !== "preview" || mode === "preview" || !sel) return;
     readerSelectionRef.current = null;
-    window.dispatchEvent(new CustomEvent("paperling:reveal-text", { detail: sel }));
-  }, [mode]);
+    if (sel.swap === docSwapId && !isHtmlDoc && proposedDoc == null) {
+      // Check the rendered snapshot before queuing the selection. Keep
+      // the source document itself out of the editor's window event.
+      const cue = sel.source === getLiveNote() ? sel.cue : null;
+      askEditor("paperling:reveal-text", { line: sel.line, text: sel.text, cue, docKey: activeTabId, docSwapId });
+    }
+  }, [mode, askEditor, activeTabId, docSwapId, getLiveNote, isHtmlDoc, proposedDoc]);
 
-  // Reader-mode find only makes sense over the preview; close it (and drop
-  // its highlights) when the user switches to code or split.
+  // A hidden Find bar must not consume Back from the welcome screen.
   useEffect(() => {
-    if (mode !== "preview") setPreviewFindOpen(false);
-  }, [mode]);
+    if (!hasFile || mode !== "preview" || isHtmlDoc) setPreviewFindOpen(false);
+  }, [hasFile, mode, isHtmlDoc]);
 
   // A document swap that leaves focus nowhere (Ctrl+W closed the focused
   // tab's editor, a native Open dialog returned, a file was dropped) puts it
@@ -650,10 +636,8 @@ function AppContent() {
     // A reader selection belongs to the note it was made in. MODE-03.
     readerSelectionRef.current = null;
     const active = document.activeElement;
-    if (!active || active === document.body) {
-      window.dispatchEvent(new CustomEvent("paperling:focus-document"));
-    }
-  }, [docSwapId]);
+    if (!IS_MOBILE && activeTabId && (!active || active === document.body)) requestDocumentFocus();
+  }, [activeTabId, docSwapId, requestDocumentFocus]);
 
   // The full-screen "Loading..." overlay only appears for a SLOW read. A
   // normal open takes a few frames, and blurring the whole window for them
@@ -686,11 +670,8 @@ function AppContent() {
   // closed they'd sit over the welcome screen showing nothing. The file
   // panel stays (it's how you pick the next note). RLL-06.
   useEffect(() => {
-    if (!hasFile) {
-      setShowTOC(false);
-      setShowBacklinks(false);
-    }
-  }, [hasFile]);
+    if (!hasFile || (showBacklinks && !filePath) || (showTOC && isHtmlDoc)) setRightPanel(null);
+  }, [filePath, hasFile, isHtmlDoc, showBacklinks, showTOC]);
 
   // Reveal the window once the tree has mounted and painted the themed
   // background. The window is created hidden (visible:false) so the webview's
@@ -754,6 +735,19 @@ function AppContent() {
   const contentWithSwap = useMemo(() => ({ content, swap: docSwapId }), [content, docSwapId]);
   const [deferredWithSwap, flushDeferredPreview] = useDebouncedValue(contentWithSwap, previewDebounceMs);
   const deferredContent = deferredWithSwap.swap === docSwapId ? deferredWithSwap.content : content;
+  // Do not let a full typing burst bypass the debounce after a tab switch.
+  // Seed the new document once, before subsequent keystrokes can arrive.
+  useLayoutEffect(() => {
+    if (deferredWithSwap.swap !== docSwapId) flushDeferredPreview();
+  }, [deferredWithSwap.swap, docSwapId, flushDeferredPreview]);
+  // A formerly hidden preview needs the current text on its first
+  // visible render, before scroll sync measures the new split layout.
+  const previousMode = useRef(mode);
+  const enteringSplit = mode === "split" && previousMode.current !== "split";
+  useLayoutEffect(() => {
+    previousMode.current = mode;
+    if (enteringSplit) flushDeferredPreview();
+  }, [enteringSplit, flushDeferredPreview, mode]);
 
   const [previewExportSync, setPreviewExportSync] = useState(0);
   const frozenPreviewContentRef = useRef(content);
@@ -764,11 +758,12 @@ function AppContent() {
     lastExportSyncRef.current !== previewExportSync
   ) {
     const syncForced = lastExportSyncRef.current !== previewExportSync;
-    frozenPreviewContentRef.current = mode === "preview" || syncForced ? content : deferredContent;
+    frozenPreviewContentRef.current = mode === "preview" || syncForced || enteringSplit ? content : deferredContent;
     frozenPreviewSwapRef.current = docSwapId;
     lastExportSyncRef.current = previewExportSync;
   }
-  const previewDisplayContent = frozenPreviewContentRef.current;
+  // A hidden old note must never resolve its links against the next tab.
+  const previewDisplayContent = frozenPreviewSwapRef.current === docSwapId ? frozenPreviewContentRef.current : "";
 
   // Word/char counts feed the status bar — skipped when hidden (mobile/zen).
   const showStatusStats = !IS_MOBILE && !(zenMode && hasFile);
@@ -826,7 +821,8 @@ function AppContent() {
       // A #tag clicked in the preview searches the folder for it. SYNTAX-02.
       ["paperling:search", (e) => {
         const query = (e as CustomEvent).detail?.query;
-        setSearchSeed(typeof query === "string" ? query : undefined);
+        setSearchSeed(typeof query === "string" && query ? query : undefined);
+        window.dispatchEvent(new CustomEvent("paperling:show-search-results", { detail: { query } }));
         setShowSearch(true);
       }],
       // Opened from the title-bar settings dropdown's "More settings…" entry.
@@ -835,17 +831,12 @@ function AppContent() {
         setSettingsSection((e as CustomEvent).detail?.section === "ai" ? "ai" : undefined);
         setShowSettings(true);
       }],
-      // Alt+J with no selection opens the docked AI side panel. The editor's
-      // ai-assist handler decides bubble (selection) vs panel (no selection).
-      // Reads the persisted flag live (this effect mounts once) so the panel
-      // can't be opened while AI is switched off in Settings.
-      ["paperling:toggle-ai-panel", () => { if (getAIEnabled()) setShowAIPanel((v) => !v); }],
       // Settings master switch for all AI surfaces; closing the panel here
       // keeps it from lingering open after AI is turned off.
       ["paperling:ai-enabled-toggle", (e) => {
-        const enabled = !!(e as CustomEvent).detail?.enabled;
+        const enabled = getAIEnabled() && !!(e as CustomEvent).detail?.enabled;
         setAiEnabledState(enabled);
-        if (!enabled) setShowAIPanel(false);
+        if (!enabled) setRightPanel((panel) => panel === "ai" ? null : panel);
       }],
     ];
     handlers.forEach(([k, h]) => window.addEventListener(k, h));
@@ -904,6 +895,28 @@ function AppContent() {
     });
   }, [aiEnabled, showSettings]);
 
+  // CLOSE-06. A previous write can still change the clean/dirty baseline
+  // after an undo. Don't exit or install an update during that interval.
+  const closingSave = useRef(false);
+  const runCloseSave = useCallback(async (saveAndClose: () => Promise<void>) => {
+    if (closingSave.current) return;
+    closingSave.current = true;
+    try { await saveAndClose(); } finally { closingSave.current = false; }
+  }, []);
+  // A conflict copy never retargets a tab. It still owns its picker
+  // and any Downloads write until there is a final receipt. EXT-02.
+  const copyingConflict = useRef<symbol | undefined>(undefined);
+  const saveStillPending = useCallback(() => {
+    if (!copyingConflict.current && !isSaving()) return false;
+    showToast(t("toast.saveInProgress"), "info", copyingConflict.current);
+    return true;
+  }, [isSaving, showToast, t]);
+
+  const showUnsavedBeforeClose = windowClose?.phase === "prompt";
+  const cancelWindowClose = useCallback(() => {
+    if (windowClose?.phase === "prompt" && windowClose.current()) setWindowClose(null);
+  }, [setWindowClose, windowClose]);
+
   // Intercept EVERY window-close path (Alt+F4, taskbar close, the title bar X,
   // OS shutdown) and route dirty buffers through the unsaved-changes dialog.
   // Previously only the custom X button checked isDirty, so Alt+F4 silently
@@ -916,17 +929,22 @@ function AppContent() {
     if (win) {
       win
         .onCloseRequested((event) => {
+          if (!mounted) return;
+          if (updateInProgress.current || closingSave.current || hasPendingClose() || saveStillPending()) {
+            event.preventDefault();
+            return;
+          }
           // Guard ALL tabs, not just the active one — a dirty background tab used
           // to be discarded silently on Alt+F4 / taskbar close. TABS-04.
           if (collectDirtyTabs().length > 0) {
             event.preventDefault();
-            setShowUnsavedBeforeClose(true);
+            setWindowClose("prompt");
             return;
           }
-          // Everything is on disk, but the crash backup is only cleared 800 ms
-          // after the last change. Closing sooner brought the older draft back
-          // at the next start, as a conflict with the saved text. HOT-10.
-          forgetBackups();
+          // Also guard a clean close while native teardown is pending.
+          // Take over destruction so a refusal can resume backups. HOT-10.
+          event.preventDefault();
+          void forceCloseWindow();
         })
         .then((fn) => {
           if (mounted) unlisten = fn;
@@ -938,29 +956,42 @@ function AppContent() {
       mounted = false;
       unlisten?.();
     };
-    // Registered once; collectDirtyTabs is stable (reads refs).
+    // Registered once. The session's close checks read synchronous refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Close-dialog handlers. destroy() skips the close-requested event, so we
-  // don't loop back into the dialog we just answered. Mobile has no window to
-  // destroy — window controls are OS chrome there and the capability is
-  // intentionally absent — so the explicit save/discard outcome exits through
-  // the exit_app command instead. Without it a back-press with unsaved work
-  // could trap the user in the dialog forever.
-  const forceCloseWindow = useCallback(() => {
-    // Every caller has just resolved ALL unsaved work explicitly (saved it or
-    // chose Discard). The hot-exit store is only rewritten on an 800ms
-    // debounce that never runs once the window is destroyed, so without this
-    // the next launch "recovered" edits the user threw away — and untitled
-    // buffers "Save all" had just written to disk. HOT-03.
-    forgetBackups();
-    if (IS_MOBILE) {
-      invoke("exit_app").catch(() => {/* nothing left to fall back to */});
-      return;
-    }
-    desktopWindow()?.destroy().catch(() => {/* browser dev mode */});
-  }, []);
+  // Avoid recursive close events. If the native handoff fails the editor
+  // is still running and must continue protecting dirty buffers.
+  const forceCloseWindow = useCallback(async () => {
+    if (saveStillPending()) return;
+    // CLOSE-07. Keep autosave paused until native teardown, even if
+    // destroy() takes longer than the debounce. A failed discard returns
+    // to the question before anything can write the declined contents.
+    // Flush the inert editor and focused overlay before releasing recovery
+    // records. Blur can itself commit an edit, so check the snapshot again.
+    const handoff = flushSync(() => setWindowClose("handoff")!);
+    const stillApproved = () => handoff.current() && handoff.generation === getEditGeneration() && !saveStillPending();
+    try {
+      if (stillApproved()) {
+        if (IS_MOBILE) {
+          // ANDR-12. Dispatch only queues the native request. Keep even a
+          // just-typed edit recoverable until the exact handoff is approved.
+          if (collectDirtyTabs().length) backUpUnsaved();
+          if (await finishApp(stillApproved, forgetBackups)) return;
+        } else {
+          forgetBackups();
+          const win = desktopWindow();
+          if (win) {
+            await win.destroy();
+            return;
+          }
+        }
+      }
+    } catch { /* The window is still open. Restore its recovery records below. */ }
+    if (!handoff.current()) return;
+    backUpUnsaved();
+    setWindowClose(collectDirtyTabs().length ? "prompt" : null);
+  }, [backUpUnsaved, collectDirtyTabs, forgetBackups, getEditGeneration, saveStillPending, setWindowClose]);
 
   // Save EVERY dirty tab; resolves false when some text is still unsaved, so the
   // caller must not close. An untitled tab prompts for a location; cancelling
@@ -968,7 +999,10 @@ function AppContent() {
   // A tab parked by the external-change guard is refused outright: its file
   // changed on disk under unsaved edits, so auto-saving it would overwrite the
   // external version and closing would silently discard the buffer. EXT-03.
-  const saveAllDirtyTabs = useCallback(async (): Promise<boolean> => {
+  const saveAllDirtyTabs = useCallback(async (
+    request?: { current: () => boolean; startWrites: () => void },
+  ): Promise<boolean> => {
+    const stillWanted = request?.current;
     const dirtyTabs = collectDirtyTabs();
     // The active tab's own conflict dialog counts too: saving it would
     // overwrite the external version the dialog is asking about. CLOSE-02.
@@ -983,85 +1017,65 @@ function AppContent() {
       return false;
     }
     for (const dirty of dirtyTabs) {
-      if (dirty.filePath && (await checkTabDiskChanged(dirty.id)) !== null) {
-        showToast(t("toast.conflictBeforeClose", { name: dirty.fileName }), "error");
+      if (stillWanted && !stillWanted()) return false;
+      if (dirty.filePath && (await checkTabDiskChanged(dirty.id, stillWanted)) !== null) {
+        if (!stillWanted || stillWanted()) showToast(t("toast.conflictBeforeClose", { name: dirty.fileName }), "error");
         return false;
       }
     }
-    setShowUnsavedBeforeClose(false);
-    // Only re-stat if a blocking Save-As prompt ran earlier in the loop, avoiding
-    // duplicate 2N sequential disk stats on clean Save-All-and-Close (PERF-IO).
-    let promptedSaveAs = false;
+    if (stillWanted && !stillWanted()) return false;
+    request?.startWrites();
     for (const dirty of dirtyTabs) {
-      let path = dirty.filePath;
-      let viaDownloads = false;
-      if (path) {
-        if (promptedSaveAs && (await checkTabDiskChanged(dirty.id)) !== null) {
-          showToast(t("toast.conflictBeforeClose", { name: dirty.fileName }), "error");
-          return false;
-        }
-      } else {
-        promptedSaveAs = true;
-        const selected = await promptForSavePath(suggestFileName(dirty.content, dirty.fileName), lastUsedDirectory(getRecentFiles()));
-        if (!selected) return false; // cancelled a save-as → keep the app open
-        path = selected;
-      }
-      const dlName = parseDownloadsSentinel(path);
-      if (dlName !== null) {
-        const chosenName = dlName || dirty.fileName;
-        const normalizedName = normalizeMarkdownFileName(chosenName);
-        const cachePath = await saveToDownloads(
-          normalizedName,
-          dirty.content,
-          isHtmlPath(normalizedName) ? "text/html" : "text/markdown",
-        );
-        if (!cachePath.ok || !cachePath.path) {
-          showToast(cachePath.error || t("toast.couldNotSaveNameToDownloads", { name: chosenName }), "error");
-          return false;
-        }
-        path = cachePath.path;
-        viaDownloads = true;
-      }
-      try {
-        const mtime = await saveTextFile(path, dirty.content, { skipExternalSync: viaDownloads });
-        markTabSaved(dirty.id, path, dirty.content, mtime);
-      } catch (err) {
-        showToast(describeFileError(err, path, "save"), "error");
-        return false; // don't close on a failed save — the user would lose the buffer
-      }
+      if (stillWanted && !stillWanted()) return false;
+      if (!await saveSelection(dirty.id, dirty.filePath, dirty.filePath, dirty.content, dirty.fileName, { stillWanted })) return false;
+    }
+    // An edit can land while writing the last tab, including one already
+    // visited in this loop. Update and shutdown callers both need to know.
+    if (collectDirtyTabs().length) {
+      showToast(t("toast.editedDuringSave"), "info");
+      return false;
     }
     return true;
-  }, [checkTabDiskChanged, collectDirtyTabs, conflictPrompt, filePath, isAutosaveParked, markTabSaved, promptForSavePath, showToast]);
+  }, [checkTabDiskChanged, collectDirtyTabs, conflictPrompt, filePath, isAutosaveParked, saveSelection, showToast]);
 
   const handleSaveAndCloseWindow = useCallback(async () => {
-    if (!(await saveAllDirtyTabs())) return;
-    // The dialog is gone while the files are written, so a slow disk or a
-    // Save As prompt leaves time to type. Closing now would drop that text and
-    // its crash backup with it; ask again instead. CLOSE-03.
-    if (collectDirtyTabs().length > 0) {
-      setShowUnsavedBeforeClose(true);
-      return;
+    if (windowClose?.phase !== "prompt" || !windowClose.current()) return;
+    const requested = new Map(collectDirtyTabs().map((tab) => [tab.id, tab] as const));
+    let owner = windowClose;
+    try {
+      const saved = await saveAllDirtyTabs({
+        current: () => owner.current(),
+        startWrites: () => { owner = setWindowClose("saving")!; },
+      });
+      if (!owner.current()) return;
+      // Save All also returns false for edits that arrived mid-write.
+      // Re-ask about those. Cancelling a picker with unchanged text should
+      // simply return to editing, even if an earlier tab was saved. CLOSE-03.
+      const remaining = collectDirtyTabs();
+      if (remaining.length && (saved || remaining.some((tab) => {
+        const before = requested.get(tab.id);
+        return !before || before.filePath !== tab.filePath || before.content !== tab.content;
+      }))) {
+        setWindowClose("prompt");
+        return;
+      }
+      if (saved) await forceCloseWindow();
+    } finally {
+      // Preflight failures keep the question open. A cancelled picker or
+      // failed write returns to editing. Handoff owns a separate phase.
+      if (owner.phase === "saving" && owner.current()) setWindowClose(null);
     }
-    forceCloseWindow();
-  }, [collectDirtyTabs, forceCloseWindow, saveAllDirtyTabs]);
+  }, [collectDirtyTabs, forceCloseWindow, saveAllDirtyTabs, setWindowClose, windowClose]);
 
-  // Installing an update ends the app without a close request (on Windows the
-  // updater calls process::exit), so the dialog above never appeared and the
-  // unsaved text went with it. The update dialog asks here first, and once more
-  // when the download is done. Discarded text is remembered by what it was:
-  // anything typed since then is asked about again. UPD-05.
-  const [updatePrompt, setUpdatePrompt] = useState<{ answer: (choice: "save" | "discard" | "cancel") => void } | null>(null);
-  const discardedForUpdateRef = useRef("");
-  const readyForUpdate = useCallback(async (): Promise<boolean> => {
-    const fingerprint = () => JSON.stringify(collectDirtyTabs().map((tab) => [tab.id, tab.content]));
-    while (collectDirtyTabs().length > 0 && fingerprint() !== discardedForUpdateRef.current) {
-      const choice = await new Promise<"save" | "discard" | "cancel">((answer) => setUpdatePrompt({ answer }));
-      setUpdatePrompt(null);
-      if (choice === "discard") discardedForUpdateRef.current = fingerprint();
-      else if (choice === "cancel" || !(await saveAllDirtyTabs())) return false;
-    }
-    return true;
-  }, [collectDirtyTabs, saveAllDirtyTabs]);
+  // Never cover a user's save or conflict decision with a second modal.
+  const updateBlocked = booting || isLoading || !!closeTabPrompt || !!windowClose
+    || !!conflictPrompt || !!saveAsRequest || showSettings || proposedDoc !== null;
+  const {
+    prompt: updatePrompt, ready: readyForUpdate, abort: abortUpdate, active: updateInProgress,
+  } = useUpdateGuard({
+    collectDirtyTabs, getEditGeneration, saveAllDirtyTabs, saveStillPending, pauseAutosave,
+    blocked: updateBlocked,
+  });
   // Same rule as closing: what the user threw away must not come back after the
   // restart. When the update then fails, the app lives on and so do the backups.
   const handleUpdateInstalling = useCallback((installing: boolean) => {
@@ -1076,49 +1090,78 @@ function AppContent() {
     // " (copy)" goes before the real extension: page.html used to become
     // "page.html (copy).md". EXT-22.
     const copyName = (fileName ?? "Untitled.md").replace(/(\.[^.]*)?$/, (ext) => ` (copy)${ext || ".md"}`);
-    let selected = await promptForSavePath(copyName, dirOf(filePath));
-    if (!selected) return;
-    const text = liveContentRef.current;
-    const dlCopyName = parseDownloadsSentinel(selected);
-    if (dlCopyName !== null) {
-      const res = await saveToDownloads(normalizeMarkdownFileName(dlCopyName || copyName), text, isHtmlPath(copyName) ? "text/html" : undefined);
-      if (!res.ok || !res.path) {
-        showToast(res.error || t("toast.couldNotSaveCopy"), "error");
-        return;
-      }
-      showToast(t("toast.copySavedConflict"), "success");
+    const text = getLiveNote();
+    if (copyingConflict.current) {
+      saveStillPending();
       return;
     }
+    const copy = Symbol("conflict copy");
+    copyingConflict.current = copy;
+    let selected: string | null = null;
+    let receipt: [string, "success" | "error"] | undefined;
     try {
-      await saveTextFile(selected, text);
-      showToast(t("toast.copySavedConflict"), "success");
+      selected = await promptForSavePath(copyName, dirOf(filePath));
+      if (!selected) return;
+      const dlCopyName = parseDownloadsSentinel(selected);
+      if (dlCopyName !== null) {
+        const normalizedName = normalizeMarkdownFileName(dlCopyName || copyName);
+        const res = await saveToDownloads(normalizedName, text, isHtmlPath(normalizedName) ? "text/html" : "text/markdown", false);
+        receipt = res.ok
+          ? [t("toast.copySavedConflict"), "success"]
+          : [res.error || t("toast.couldNotSaveCopy"), "error"];
+        return;
+      }
+      if (samePath(selected, filePath) || getOpenBuffer(selected) !== null) {
+        receipt = [t("toast.targetOpen", { name: selected }), "error"];
+        return;
+      }
+      // A conflict copy is always new, even through an alias of the original.
+      await saveTextFile(selected, text, { createOnly: true });
+      receipt = [t("toast.copySavedConflict"), "success"];
     } catch (err) {
-      showToast(describeFileError(err, selected, "save"), "error");
+      receipt = [describeFileError(err, selected ?? copyName, "save"), "error"];
+    } finally {
+      copyingConflict.current = undefined;
+      // TOAST-03. Retire our pending notice before adding the receipt,
+      // so a full stack doesn't evict an unrelated message to fit it.
+      if (!isSaving()) dismissInfo(copy);
+      if (receipt) showToast(...receipt);
     }
-  }, [fileName, filePath, promptForSavePath, showToast]);
+  }, [dismissInfo, fileName, filePath, getLiveNote, getOpenBuffer, isSaving, promptForSavePath, saveStillPending, showToast, t]);
 
   const handleDiscardAndCloseWindow = useCallback(() => {
-    setShowUnsavedBeforeClose(false);
-    forceCloseWindow();
-  }, [forceCloseWindow]);
+    if (windowClose?.phase !== "prompt" || !windowClose.current()) return;
+    // A slow startup read may just have published another recovered draft.
+    if (windowClose.generation !== getEditGeneration() && collectDirtyTabs().length) {
+      setWindowClose("prompt");
+      showToast(t("toast.changedAgain"), "info");
+      return;
+    }
+    void forceCloseWindow();
+  }, [collectDirtyTabs, forceCloseWindow, getEditGeneration, setWindowClose, showToast, t, windowClose]);
 
   // Listen for Tauri drag-drop events
   const openWorkspace = useCallback((directory: string) => {
     setWorkspaceDirectoryLocal(directory);
+    setWorkspaceVisit((n) => n + 1);
     setWorkspaceDirectory(directory);
     addRecentFolder(directory);
     setShowFileExplorer(true);
-    if (IS_MOBILE) { setShowTOC(false); setShowBacklinks(false); }
-  }, []);
+    if (IS_MOBILE || compact) setRightPanel(null);
+  }, [compact]);
   // A recent folder may have been moved or deleted since. FILES-11.
   const openRecentFolder = useCallback(async (directory: string) => {
-    const info = await invoke<{ is_dir: boolean }>("get_file_info", { path: directory }).catch(() => null);
-    if (info?.is_dir) {
-      openWorkspace(directory);
-    } else {
-      removeRecentFolder(directory);
-      showToast(t("toast.folderMissing"), "error");
+    try {
+      const info = await invoke<{ is_dir: boolean }>("get_file_info", { path: directory });
+      if (info?.is_dir) { openWorkspace(directory); return; }
+    } catch (error) {
+      if (fileErrorKind(errMessage(error)) !== "missing") {
+        showToast(t("toast.couldNotOpenFolder"), "error");
+        return;
+      }
     }
+    removeRecentFolder(directory);
+    showToast(t("toast.folderMissing"), "error");
   }, [openWorkspace, showToast]);
   const handleOpenFolder = useCallback(async () => {
     try {
@@ -1127,21 +1170,34 @@ function AppContent() {
     } catch (error) { showToast(errMessage(error) || t("toast.couldNotOpenFolder"), "error"); }
   }, [openWorkspace, showToast]);
   const IMAGE_DROP_RE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
-  const handleDroppedPath = useCallback(async (path: string) => {
+  const handleDroppedPath = useCallback(async (path: string, batch: ReturnType<typeof beginDocumentDrop>) => {
+    // OS drops bypass the browser's inert subtree.
+    if (isHandingOff()) return;
     try {
       const info = await invoke<{ is_dir: boolean }>("get_file_info", { path });
+      if (isHandingOff()) return;
       if (info.is_dir) openWorkspace(path);
-      else if (isDocumentPath(path)) await loadFile(path);
+      else if (isDocumentPath(path)) await batch.open(path);
       else if (IMAGE_DROP_RE.test(path)) {
+        const origin = batch.imageOrigin;
+        const { filePath } = origin;
+        if (!batch.canInsertImage()) {
+          showToast(t(origin.reviewing ? "toast.reviewAiFirst" : "toast.imageDropChanged"), "info");
+          return;
+        }
         if (!filePath || isHtmlPath(filePath)) {
           showToast(t("toast.imageDropSaveFirst"), "info");
           return;
         }
         const relPath = await invoke<string>("import_dropped_image", { mdFilePath: filePath, sourcePath: path });
+        if (!batch.canInsertImage()) {
+          showToast(t("toast.imageDropChanged"), "info");
+          return;
+        }
         const rawAlt = path.replace(/\\/g, "/").split("/").pop()?.replace(/\.[^.]+$/, "") || "image";
         const alt = rawAlt.replace(/[[\]]/g, "") || "image";
         const snippet = `![${alt}](${relPath})`;
-        const detail = { text: snippet, handled: false };
+        const detail = { text: snippet, handled: false, docKey: origin.activeTabId, docSwapId: origin.docSwapId, filePath };
         window.dispatchEvent(new CustomEvent("paperling:insert-text", { detail }));
         if (!detail.handled) {
           setContent((prev) => (prev ? (prev.endsWith("\n") ? `${prev}${snippet}\n` : `${prev}\n\n${snippet}\n`) : `${snippet}\n`));
@@ -1153,22 +1209,26 @@ function AppContent() {
       // An image has its own limits and messages.
       showToast(IMAGE_DROP_RE.test(path) ? errMessage(error) || t("toast.dropFailed") : describeFileError(error, path, "open"), "error");
     }
-  }, [filePath, loadFile, openWorkspace, setContent, showToast]);
+  }, [isHandingOff, openWorkspace, setContent, showToast]);
 
   const handleDroppedPathRef = useRef(handleDroppedPath);
   handleDroppedPathRef.current = handleDroppedPath;
+  const handleDroppedPaths = useCallback(async (paths: readonly string[]) => {
+    if (isHandingOff()) return;
+    const batch = beginDocumentDrop(paths.filter(isDocumentPath));
+    try {
+      for (const path of paths) await handleDroppedPathRef.current(path, batch);
+    } finally {
+      batch.release();
+    }
+  }, [beginDocumentDrop, isHandingOff]);
 
   useEffect(() => {
     let mounted = true;
     let unlisten: (() => void) | undefined;
 
     listen<{ paths: string[] }>(TauriEvent.DRAG_DROP, async (event) => {
-      // Open EVERY dropped markdown / text file in its own tab (the last one
-      // wins focus), rather than only the first. TABS-11 / TXT-01.
-      const paths = event.payload.paths ?? [];
-      for (const p of paths) {
-        await handleDroppedPathRef.current(p);
-      }
+      if (mounted) await handleDroppedPaths(event.payload.paths ?? []);
     }).then((fn) => {
       if (mounted) {
         unlisten = fn;
@@ -1181,176 +1241,185 @@ function AppContent() {
       mounted = false;
       unlisten?.();
     };
-  }, []);
-
-  // Offer to create a note that a link points at but doesn't exist yet, then
-  // open it. Used by both wikilinks and relative links. NAV-07.
-  const offerCreateNote = useCallback(async (path: string, displayName: string) => {
-    const confirmed = await ask(t("dialog.createNoteBody", { name: displayName }), {
-      title: t("dialog.createNoteTitle"),
-      kind: "info",
-    });
-    if (!confirmed) return;
-    // The link may only have looked dead: a drive that was away for a moment, or
-    // a note another program made while the question was open. Writing now would
-    // replace it with an empty file. NAV-14.
-    try {
-      await invoke("get_file_info", { path });
-      await loadFile(path);
-      return;
-    } catch { /* still not there */ }
-    try {
-      await saveTextFile(path, "");
-      await loadFile(path);
-    } catch (err) {
-      showToast(describeFileError(err, path, "save"), "error");
-    }
-  }, [loadFile, showToast]);
+  }, [handleDroppedPaths]);
 
   // The text the preview DOM currently shows (reported after each commit).
-  const renderedPreviewContentRef = useRef<string | null>(null);
-  const handlePreviewRendered = useCallback((rendered: string) => {
-    renderedPreviewContentRef.current = rendered;
-  }, []);
+  const renderedPreviewContentRef = useRef<{ key: string | null; text: string } | null>(null);
+  const handlePreviewRendered = useCallback((text: string) => {
+    renderedPreviewContentRef.current = { key: activeTabId, text };
+  }, [activeTabId]);
 
   // Back / forward through followed links (NAV-13): wikilinks, relative
   // links, #heading links and search results record where you were.
-  const navHistoryRef = useRef<ReturnType<typeof emptyNavHistory> | null>(null);
-  if (!navHistoryRef.current) navHistoryRef.current = emptyNavHistory();
+  const [navHistory, setNavHistory] = useState(emptyNavHistory);
+  const navHistoryRef = useRef<ReturnType<typeof createNavController> | null>(null);
+  if (!navHistoryRef.current) navHistoryRef.current = createNavController(setNavHistory);
+  const nav = navHistoryRef.current;
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
-  const navPositionRef = useRef<NavEntry | null>(null);
-  navPositionRef.current = filePath ? { path: filePath, line: mode === "preview" ? previewLine : cursorPosition.line } : null;
-  const recordNav = useCallback(() => {
-    const here = navPositionRef.current;
-    if (here) navHistoryRef.current = recordNavigation(navHistoryRef.current!, here);
-  }, []);
+  const recordNav = useCallback(() => nav.record(getNavPosition()), [getNavPosition, nav]);
   useEffect(() => {
     // In-page #anchor clicks in the reader scroll the preview themselves.
-    window.addEventListener("paperling:record-nav", recordNav);
-    return () => window.removeEventListener("paperling:record-nav", recordNav);
-  }, [recordNav]);
+    const onAnchor = () => { beginLink(); recordNav(); };
+    window.addEventListener("paperling:record-nav", onAnchor);
+    return () => window.removeEventListener("paperling:record-nav", onAnchor);
+  }, [beginLink, recordNav]);
 
-  // Wikilink click: resolve target relative to the current file's folder.
-  // Tries `<target>.md` first, then `<target>` literal. Silently fails if neither exists.
-  // SECURITY: rejects path-traversal and absolute paths so a crafted document
-  // can't load arbitrary files outside the current folder.
-  const handleWikilinkClick = useCallback(async (target: string) => {
-    // `[[Note#Heading]]` / `[[Note#^block]]` / `[[#Heading]]`: the part after
-    // `#` is an anchor inside the note, not part of its file name. NAV-09.
-    const { file, anchor } = splitWikilinkTarget(target);
-    recordNav();
-    const jumpTo = (text: string | null) => {
-      if (!anchor || text == null) return;
-      const line = findAnchorLine(text, anchor);
-      if (line == null) {
-        showToast(t("toast.noAnchor", { anchor }), "info");
-        return;
+  // Record a new file only after it opens. An in-page link with no matching
+  // heading has not moved anywhere and must leave Forward available.
+  const followNote = useCallback(async (path: string | null, anchor: string | null) => {
+    const from = getNavPosition();
+    const local = !path || samePath(path, from?.path);
+    if (path && !local) {
+      const opened = await nav.follow(from, path, loadFile);
+      if (!opened) return;
+      path = opened;
+    }
+    if (!anchor || isHtmlPath(path)) return;
+    const text = path ? getOpenBuffer(path) : getLiveNote();
+    if (text == null) return;
+    const line = findAnchorLine(text, anchor);
+    if (line == null) showToast(t("toast.noAnchor", { anchor }), "info");
+    else {
+      if (local) nav.record(from);
+      revealNoteLine(path, line);
+    }
+  }, [getLiveNote, getNavPosition, getOpenBuffer, loadFile, nav, revealNoteLine, showToast]);
+
+  // Only the newest click may create or activate a note. The user may have
+  // navigated away while a prompt, a network drive or a write was pending.
+  const offerCreateNote = useCallback(async (
+    path: string, displayName: string, current: () => boolean, anchor: string | null,
+  ) => {
+    const confirmed = await ask(t("dialog.createNoteBody", { name: displayName }), {
+      title: t("dialog.createNoteTitle"), kind: "info",
+    }).catch((error) => {
+      if (current()) showToast(describeFileError(error, path, "open"), "error");
+      return false;
+    });
+    if (!confirmed || !current()) return;
+    if (getOpenBuffer(path) == null) {
+      try {
+        await invoke("get_file_info", { path });
+      } catch (error) {
+        if (!current()) return;
+        if (fileErrorKind(errMessage(error)) !== "missing") {
+          showToast(describeFileError(error, path, "open"), "error");
+          return;
+        }
+        // A note could still arrive after the probe. Never replace it.
+        if (getOpenBuffer(path) == null) {
+          try {
+            await saveTextFile(path, "", { createOnly: true });
+          } catch (error) {
+            showToast(describeFileError(error, path, "save"), "error");
+            return;
+          }
+        }
       }
-      requestAnimationFrame(() =>
-        window.dispatchEvent(new CustomEvent("paperling:goto-line", { detail: { line } })),
-      );
-    };
+    }
+    if (!current()) return;
+    await followNote(path, anchor);
+  }, [followNote, getOpenBuffer, showToast]);
+
+  // Wikilinks resolve relative to the note, then across the workspace.
+  const handleWikilinkClick = useCallback(async (target: string) => {
+    const { file, anchor } = splitWikilinkTarget(target);
+    const current = beginLink();
     if (!file) {
-      jumpTo(liveContentRef.current);
+      await followNote(filePath, anchor);
       return;
     }
-    if (!filePath) return;
-    const cleaned = file.trim();
-    const cleanedSlash = cleaned.replace(/\\/g, "/");
+    const dir = parentDirectory(filePath);
+    if (!dir || (IS_MOBILE && (!notesDir || !isPathWithin(dir, notesDir)))) {
+      showToast(t("toast.notesOnly"), "info");
+      return;
+    }
+    const cleanedSlash = file.trim().replace(/\\/g, "/");
+    const candidates = wikilinkCandidates(cleanedSlash);
     // Block traversal (`..`), leading slashes, drive letters, and NUL bytes.
     // Safe relative subfolder paths (`Projects/Roadmap`) are allowed and
     // searched both relative to the note and across the open workspace. WIKI-02.
-    if (!cleaned || isUnsafeRelativePath(cleanedSlash)) {
+    if (!candidates.length) {
       showToast(t("toast.invalidWikilink", { target }), "error");
       return;
     }
-    const lastSep = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
-    const dir = lastSep > 0 ? filePath.slice(0, lastSep) : "";
-    const sep = filePath.includes("\\") ? "\\" : "/";
-    const relLocal = cleanedSlash.replace(/\//g, sep);
-    const candidates = [
-      `${dir}${sep}${relLocal}.md`,
-      `${dir}${sep}${relLocal}.markdown`,
-      `${dir}${sep}${relLocal}`,
-    ];
-    for (const c of candidates) {
-      try {
-        // get_file_info errors when the file doesn't exist; use it as a probe
-        await invoke("get_file_info", { path: c });
-      } catch {
-        continue; // try the next candidate
-      }
-      await loadFile(c);
-      jumpTo(getOpenBuffer(c));
-      return;
-    }
-    // Search recursively within the active workspace (or note folder) so links
-    // like `[[Roadmap]]` or `[[Projects/Roadmap]]` resolve anywhere in the vault.
-    const workspaceRoot = workspaceDirectory ?? (dir || null);
-    if (workspaceRoot) {
-      try {
-        const notes = await invoke<{ name: string; path: string; is_dir: boolean }[]>(
-          "list_workspace_notes",
-          { root: workspaceRoot },
-        );
-        const want = cleanedSlash.toLowerCase();
-        const stripExt = (p: string) => p.replace(/\.(md|markdown)$/i, "");
-        const exact = notes.find((n) => {
-          const nl = n.name.toLowerCase();
-          return nl === want || stripExt(nl) === want;
-        });
-        const byBasename = exact ?? (!want.includes("/")
-          ? notes
-              .filter((n) => {
-                const base = (n.name.split("/").pop() ?? n.name).toLowerCase();
-                return base === want || stripExt(base) === want;
-              })
-              .sort((a, b) => a.name.length - b.name.length)[0]
-          : undefined);
-        if (byBasename) {
-          await loadFile(byBasename.path);
-          jumpTo(getOpenBuffer(byBasename.path));
+    const follow = (path: string) => current() ? followNote(path, anchor) : undefined;
+    for (const candidate of candidates) {
+      const path = joinPath(dir, candidate);
+      if (getOpenBuffer(path) == null) {
+        try {
+          await invoke("get_file_info", { path });
+        } catch (error) {
+          if (!current()) return;
+          if (fileErrorKind(errMessage(error)) === "missing") continue;
+          showToast(describeFileError(error, path, "open"), "error");
           return;
         }
-      } catch {
-        // Ignore recursive lookup errors and fall back cleanly below.
+      }
+      return follow(path);
+    }
+    const workspaceRoot = IS_MOBILE ? notesDir : workspaceDirectory ?? dir;
+    let incomplete = false;
+    if (workspaceRoot) {
+      try {
+        const listing = await invoke<WorkspaceListing>("list_workspace_notes", {
+          root: workspaceRoot, includeCoverage: true,
+        });
+        if (!current()) return;
+        const notes = Array.isArray(listing) ? listing : listing.files;
+        const match = matchWorkspaceNote(notes, cleanedSlash);
+        if (match) return follow(match);
+        incomplete = !Array.isArray(listing) && !!listing.partial;
+      } catch (error) {
+        // A failed lookup is not evidence that no note exists.
+        if (current()) showToast(describeFileError(error, workspaceRoot, "open"), "error");
+        return;
       }
     }
+    if (!current()) return;
     const openTabPath = matchOpenTabForWikilink(tabsRef.current, cleanedSlash);
-    if (openTabPath) {
-      await loadFile(openTabPath);
-      jumpTo(getOpenBuffer(openTabPath));
+    if (openTabPath && (!IS_MOBILE || (notesDir && isPathWithin(openTabPath, notesDir)))) {
+      return follow(openTabPath);
+    }
+    // A partial index can miss a live tab. Try it before declining creation.
+    if (incomplete) {
+      showToast(t("toast.workspaceIncomplete"), "info");
       return;
     }
     if (cleanedSlash.includes("/")) {
-      showToast(t("toast.couldNotOpenFile", { name: `${cleaned}.md` }), "info");
+      showToast(t("toast.couldNotOpenFile", { name: candidates[0] }), "info");
       return;
     }
-    // Nothing matched — offer to create the note next to the current file, the
-    // way Obsidian turns a dangling [[link]] into a new file. NAV-07.
-    offerCreateNote(`${dir}${sep}${cleaned}.md`, `${cleaned}.md`);
-  }, [filePath, getOpenBuffer, loadFile, showToast, offerCreateNote, recordNav, workspaceDirectory]);
+    await offerCreateNote(joinPath(dir, candidates[0]), candidates[0], current, anchor);
+  }, [filePath, getOpenBuffer, showToast, offerCreateNote, workspaceDirectory, notesDir, beginLink, followNote]);
 
-  // Standard relative markdown links — `[text](note.md)`, `[x](sub/note.md)`,
-  // `[y](../other.md)` — open in-app like wikilinks (the preview only routes
-  // local .md/.markdown hrefs here). Resolve against the current file's folder,
-  // normalising `.`/`..` segments. A missing file surfaces via loadFile. NAV-05.
+  // NAV-15. Reader and editor share extension checks, URL decoding and
+  // fragments. Offer creation only for an actual missing file.
   const handleNavigateRelative = useCallback(async (href: string) => {
-    if (!filePath) return;
-    const resolved = resolveRelativePath(filePath, href);
-    recordNav();
-    if (!resolved) return;
-    try {
-      // Probe first so a link to a not-yet-created note offers creation rather
-      // than flashing a "failed to open" error. NAV-07.
-      await invoke("get_file_info", { path: resolved });
-      loadFile(resolved);
-    } catch {
-      const name = resolved.replace(/\\/g, "/").split("/").pop() || resolved;
-      offerCreateNote(resolved, name);
+    const current = beginLink();
+    const resolved = filePath && isRelativeNoteHref(href) ? resolveRelativePath(filePath, href) : null;
+    if (!resolved || (IS_MOBILE && (!notesDir || !isPathWithin(resolved, notesDir)))) {
+      showToast(t("toast.notesOnly"), "info");
+      return;
     }
-  }, [filePath, loadFile, offerCreateNote, recordNav]);
+    const { anchor } = splitWikilinkTarget(href);
+    if (getOpenBuffer(resolved) == null) {
+      try {
+        await invoke("get_file_info", { path: resolved });
+      } catch (error) {
+        if (!current()) return;
+        if (fileErrorKind(errMessage(error)) !== "missing") {
+          showToast(describeFileError(error, resolved, "open"), "error");
+          return;
+        }
+        await offerCreateNote(resolved, resolved.replace(/\\/g, "/").split("/").pop() || resolved, current, anchor);
+        return;
+      }
+    }
+    if (!current()) return;
+    await followNote(resolved, anchor);
+  }, [filePath, followNote, offerCreateNote, getOpenBuffer, notesDir, beginLink, showToast]);
 
   // Ctrl/Cmd+click on a link in the editor (NAV-11): the same destinations a
   // click in the reader reaches.
@@ -1360,18 +1429,18 @@ function AppContent() {
     } else if (link.kind === "url") {
       openUrl(link.target).catch((err) => console.error("Failed to open external URL:", err));
     } else if (link.kind === "relative") {
-      if (/\.(md|markdown|txt)(#.*)?$/i.test(link.target)) void handleNavigateRelative(link.target);
-      else showToast(t("toast.notesOnly"), "info");
+      void handleNavigateRelative(link.target);
     } else {
-      const text = liveContentRef.current;
+      beginLink();
+      const text = getLiveNote();
       const line = findAnchorLine(text, link.target) ?? findAnchorLine(text, link.target.replace(/-/g, " "));
       if (line == null) showToast(t("toast.noHeading", { target: link.target }), "info");
       else {
         recordNav();
-        window.dispatchEvent(new CustomEvent("paperling:goto-line", { detail: { line } }));
+        revealNoteLine(filePath, line);
       }
     }
-  }, [handleWikilinkClick, handleNavigateRelative, recordNav, showToast]);
+  }, [beginLink, filePath, getLiveNote, handleWikilinkClick, handleNavigateRelative, recordNav, revealNoteLine, showToast]);
 
   // Open a cross-file search result: load the file (if not already open) and
   // jump to the matching line once it has rendered. The goto-line event is the
@@ -1379,72 +1448,72 @@ function AppContent() {
   const handleOpenSearchResult = useCallback(async (path: string, line: number) => {
     // Wait for the file to actually load before jumping, instead of racing a
     // fixed timeout that a large document could lose (landing at the top). SEARCH-01.
-    recordNav();
-    // A file that is gone or locked leaves the current note on screen; going to
-    // the line then moved the caret in that note. SEARCH-02.
-    if (!samePath(path, filePath) && !(await loadFile(path))) return;
-    requestAnimationFrame(() =>
-      window.dispatchEvent(new CustomEvent("paperling:goto-line", { detail: { line } }))
-    );
-  }, [filePath, loadFile, recordNav]);
-
-  // Go to a history entry: an open tab restores its exact place itself; a
-  // closed one is reopened at the recorded line. NAV-13.
-  const goToNavEntry = useCallback(async (entry: NavEntry) => {
-    const here = navPositionRef.current;
-    const gotoLine = () =>
-      requestAnimationFrame(() =>
-        window.dispatchEvent(new CustomEvent("paperling:goto-line", { detail: { line: entry.line } })),
-      );
-    if (here && samePath(here.path, entry.path)) {
-      gotoLine();
-      return;
+    beginLink();
+    // A file that is gone or locked leaves the current note on screen. Keep
+    // both its cursor and its history where they were. SEARCH-02.
+    const here = getNavPosition();
+    if (samePath(path, here?.path)) nav.record(here);
+    else {
+      const opened = await nav.follow(here, path, loadFile);
+      if (!opened) return;
+      path = opened;
     }
-    const wasOpen = getOpenBuffer(entry.path) != null;
-    if ((await loadFile(entry.path)) && !wasOpen) gotoLine();
-  }, [getOpenBuffer, loadFile]);
-  const handleNavBack = useCallback(() => {
-    const step = navigateBack(navHistoryRef.current!, navPositionRef.current);
-    if (!step) return;
-    navHistoryRef.current = step.history;
-    void goToNavEntry(step.target);
-  }, [goToNavEntry]);
-  const handleNavForward = useCallback(() => {
-    const step = navigateForward(navHistoryRef.current!, navPositionRef.current);
-    if (!step) return;
-    navHistoryRef.current = step.history;
-    void goToNavEntry(step.target);
-  }, [goToNavEntry]);
+    revealNoteLine(path, line);
+  }, [beginLink, getNavPosition, loadFile, nav, revealNoteLine]);
+
+  // Explicit history jumps restore the advertised line even in an open tab.
+  // That tab's last caret can be different from the link's original location.
+  const moveNav = useCallback((direction: keyof NavHistory) => {
+    if (!liveDocRef.current.activeTabId) return;
+    const here = getNavPosition();
+    void nav.move(direction, here, ({ path }) => {
+      if (IS_MOBILE) flushSync(closeAllPanels);
+      beginLink();
+      return samePath(here?.path, path) || loadFile(path);
+    }, (target) => {
+      // An HTML preview has no line mapping. Keep Split if the destination
+      // already provides source, even if the previous tab was a Reader.
+      const tab = tabsRef.current.find((item) => samePath(item.filePath, target.path));
+      const destination = getOpenInReader() && !samePath(here?.path, target.path)
+        ? (tab && tabModesRef.current.get(tab.id)) : mode;
+      revealNoteLine(target.path, target.line, !IS_MOBILE, destination === "split");
+    });
+  }, [beginLink, closeAllPanels, getNavPosition, loadFile, mode, nav, revealNoteLine]);
+  const handleNavBack = useCallback(() => moveNav("back"), [moveNav]);
+  const handleNavForward = useCallback(() => moveNav("forward"), [moveNav]);
 
   // Stable close/action callbacks so React.memo on sidebars & chrome actually holds (PERF-APP).
-  const openMobileMenu = useCallback(() => setMenuOpen(true), []);
+  const openMobileMenu = useCallback(() => setMenuOpen((v) => !v), []);
   const closeMobileMenu = useCallback(() => setMenuOpen(false), []);
-  const openPaletteQuick = useCallback(() => setShowPalette(true), []);
+  const openPaletteQuick = useCallback(() => { setPaletteSeed(undefined); setShowPalette(true); }, []);
   const closePreviewFind = useCallback(() => {
     setPreviewFindOpen(false);
     // Focus went to nothing, so Page Down and the arrows stopped working.
     window.dispatchEvent(new CustomEvent("paperling:focus-document"));
   }, []);
-  const closeTOC = useCallback(() => setShowTOC(false), []);
-  const closeBacklinks = useCallback(() => setShowBacklinks(false), []);
-  const closeAIPanel = useCallback(() => setShowAIPanel(false), []);
+  const closeTOC = useCallback(() => setRightPanel((v) => v === "toc" ? null : v), []);
+  const closeBacklinks = useCallback(() => setRightPanel((v) => v === "backlinks" ? null : v), []);
+  const closeAIPanel = useCallback(() => {
+    setRightPanel((v) => v === "ai" ? null : v);
+    if (!IS_MOBILE) requestDocumentFocus();
+  }, [requestDocumentFocus]);
   const closeFileExplorer = useCallback(() => setShowFileExplorer(false), []);
   // MODE-04: on the phone Files and Outline are full-screen sheets. Tapping
   // Edit while one was open switched the note underneath it, so the button
   // looked dead. Asking to read or edit means "show me the note".
   const setModeFromNav = useCallback((next: ViewMode) => {
-    setShowTOC(false);
-    setShowFileExplorer(false);
+    closeAllPanels();
     setMode(next);
-  }, []);
+  }, [closeAllPanels, setMode]);
   const handleExplorerPathChanged = useCallback((oldPath: string, newPath: string | null) => {
+    if (newPath) nav.rename(oldPath, newPath);
+    else nav.remove(oldPath);
     // Only when there is such text: a clean tab just closes, and the message
     // about unsaved text sent people looking for something that wasn't there.
     if (retargetPaths(oldPath, newPath) > 0) {
       showToast(t("toast.openTabDeleted"), "info");
     }
-  }, [retargetPaths, showToast, t]);
-  const getLiveNote = useCallback(() => liveContentRef.current, []);
+  }, [nav, retargetPaths, showToast, t]);
   const paletteLineCount = useMemo(
     () => (showPalette && hasFile ? countLinesFast(content) : undefined),
     [showPalette, hasFile, content],
@@ -1455,8 +1524,12 @@ function AppContent() {
   useEffect(() => {
     const onDown = (e: MouseEvent) => { if (e.button === 3 || e.button === 4) e.preventDefault(); };
     const onUp = (e: MouseEvent) => {
-      if (e.button === 3) { e.preventDefault(); handleNavBack(); }
-      else if (e.button === 4) { e.preventDefault(); handleNavForward(); }
+      if (e.button !== 3 && e.button !== 4) return;
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      if (overlayOwnsKeys(e)) return;
+      if (e.button === 3) handleNavBack();
+      else handleNavForward();
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("mouseup", onUp);
@@ -1468,11 +1541,10 @@ function AppContent() {
 
   // Folder the cross-file search runs in: the open file's directory.
   const currentDirectory = useMemo(() => {
+    if (IS_MOBILE) return notesDir;
     if (workspaceDirectory) return workspaceDirectory;
-    if (!filePath) return null;
-    const lastSep = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
-    return lastSep > 0 ? filePath.slice(0, lastSep) : null;
-  }, [filePath, workspaceDirectory]);
+    return parentDirectory(filePath);
+  }, [filePath, notesDir, workspaceDirectory]);
 
   const handleOpenTutorial = useCallback(async () => {
     try {
@@ -1483,18 +1555,19 @@ function AppContent() {
     }
   }, [openTutorial, showToast]);
 
-  // "Replay the welcome tour" from Settings → About. The tour spotlights
-  // editor chrome, so make sure a buffer exists before showing it. Never on
-  // mobile: every spotlight target is desktop-only chrome.
-  useEffect(() => {
-    const h = () => {
-      if (IS_MOBILE) return;
-      if (!hasFile) handleNewFile();
-      setShowTour(true);
-    };
-    window.addEventListener("paperling:replay-tour", h);
-    return () => window.removeEventListener("paperling:replay-tour", h);
+  // A replay needs the desktop chrome, even if Zen was enabled on
+  // Welcome before opening the first note. Exit via the normal mode restore.
+  const replayTour = useCallback(() => {
+    if (IS_MOBILE) return;
+    if (zenModeRef.current) zenToggleRef.current();
+    if (!hasFile) handleNewFile();
+    setShowTour(true);
   }, [hasFile, handleNewFile]);
+
+  useEffect(() => {
+    window.addEventListener("paperling:replay-tour", replayTour);
+    return () => window.removeEventListener("paperling:replay-tour", replayTour);
+  }, [replayTour]);
 
   // Files the OS opens after the first one: a double-click while Paperling runs,
   // or the rest of several files opened together. The backend queues the paths
@@ -1533,28 +1606,15 @@ function AppContent() {
   // Each tab remembers the view it was last in; switching to it restores that.
   // With the setting off the mode stays global, as before, so people who work
   // in Split everywhere are not bounced back to Reader on every tab switch.
-  // Layout effect: the restore lands before paint, so there is no flash of
-  // the wrong view.
-  const tabModesRef = useRef<Map<string, ViewMode> | null>(null);
-  if (!tabModesRef.current) tabModesRef.current = new Map<string, ViewMode>();
-  const modeTabRef = useRef(activeTabId);
   useLayoutEffect(() => {
-    const modes = tabModesRef.current!;
-    if (modeTabRef.current !== activeTabId) {
-      modeTabRef.current = activeTabId;
-      const remembered = activeTabId ? modes.get(activeTabId) : undefined;
-      if (remembered && remembered !== mode && getOpenInReader()) {
-        setMode(remembered);
-        return;
-      }
-    }
+    const modes = tabModesRef.current;
     if (activeTabId) modes.set(activeTabId, mode);
     // Closed tabs drop out; ids are never reused.
     if (modes.size > tabs.length) {
       const open = new Set(tabs.map((tab) => tab.id));
       for (const id of modes.keys()) if (!open.has(id)) modes.delete(id);
     }
-  }, [activeTabId, mode, setMode, tabs]);
+  }, [activeTabId, mode, tabs]);
 
   // Toggle between preview and code (skips split — split has its own shortcut)
   const handleToggleMode = useCallback(() => {
@@ -1562,51 +1622,62 @@ function AppContent() {
   }, []);
 
   const handleToggleSplit = useCallback(() => {
-    setMode((prev) => (prev === "split" ? "preview" : "split"));
-  }, []);
+    if (!IS_MOBILE) setMode((prev) => (prev === "split" ? "preview" : "split"));
+  }, [setMode]);
 
-  // Toggle file explorer (mutually exclusive with TOC)
   const handleToggleFileExplorer = useCallback(() => {
+    if (IS_MOBILE && !showFileExplorer) void resolveNotes();
     setShowFileExplorer((prev) => !prev);
-    if (IS_MOBILE) { setShowTOC(false); setShowBacklinks(false); }
-  }, []);
+    if (IS_MOBILE || compact) setRightPanel(null);
+  }, [compact, resolveNotes, showFileExplorer]);
 
-  // Toggle table of contents (mutually exclusive with file explorer)
   const handleToggleTOC = useCallback(() => {
-    setShowTOC((prev) => !prev);
-    if (IS_MOBILE) setShowFileExplorer(false);
-    setShowBacklinks(false);
-    setShowAIPanel(false);
-  }, []);
+    if (isHtmlDoc) return;
+    setRightPanel((prev) => prev === "toc" ? null : "toc");
+    if (IS_MOBILE || compact) setShowFileExplorer(false);
+  }, [isHtmlDoc, compact]);
 
-  // Toggle backlinks (mutually exclusive with the other left drawers)
   const handleToggleBacklinks = useCallback(() => {
-    // A note that was never saved has no name to link to. The button used to
-    // light up with nothing to show for it. BACK-02.
-    if (!filePath) {
+    if (!filePath || !currentDirectory) {
       showToast(t("toast.backlinksNeedSave"), "info");
       return;
     }
-    setShowBacklinks((prev) => !prev);
-    if (IS_MOBILE) setShowFileExplorer(false);
-    setShowTOC(false);
-    setShowAIPanel(false);
-  }, [filePath, showToast]);
+    if (zenActiveRef.current) zenToggleRef.current();
+    setRightPanel((prev) => prev === "backlinks" ? null : "backlinks");
+    if (IS_MOBILE || compact) setShowFileExplorer(false);
+  }, [filePath, currentDirectory, showToast, compact]);
 
-  // Toggle the right-side AI assistant panel.
+  // The title bar, shortcuts and palette all go through the same transition.
   const handleToggleAI = useCallback(() => {
-    setShowAIPanel((v) => !v);
-    setShowTOC(false);
-    setShowBacklinks(false);
-    if (IS_MOBILE) setShowFileExplorer(false);
-  }, []);
+    if (!hasFile || !getAIEnabled() || !aiEnabled) return;
+    if (zenActiveRef.current) zenToggleRef.current();
+    setRightPanel((prev) => prev === "ai" ? null : "ai");
+    if (IS_MOBILE || compact) setShowFileExplorer(false);
+  }, [aiEnabled, hasFile, compact]);
+  useEffect(() => {
+    window.addEventListener("paperling:toggle-ai-panel", handleToggleAI);
+    return () => window.removeEventListener("paperling:toggle-ai-panel", handleToggleAI);
+  }, [handleToggleAI]);
+  const openAiAssist = useCallback(() => {
+    if (!hasFile || !getAIEnabled() || !aiEnabled) return;
+    if (mode === "preview") {
+      const selection = readerSelectionRef.current;
+      if (isHtmlDoc || !selection || selection.swap !== docSwapId) {
+        handleToggleAI();
+        return;
+      }
+      // The selection is revealed by the mode handoff before AI assist.
+      setMode("code");
+    }
+    askEditor("paperling:ai-assist");
+  }, [aiEnabled, askEditor, docSwapId, handleToggleAI, hasFile, isHtmlDoc, mode, setMode]);
 
-  // Agent proposed an edited document → show it as a diff to accept/reject.
-  // Ensure the editor (where the diff renders) is visible.
+  // Keep the review controls visible at the desktop minimum width.
   const handleProposeEdit = useCallback((doc: string) => {
     setProposedDoc(doc);
-    setMode((m) => (m === "preview" ? "split" : m));
-  }, []);
+    if (IS_MOBILE || compact) closeAllPanels();
+    setMode((m) => IS_MOBILE || compact ? "code" : m === "preview" ? "split" : m);
+  }, [closeAllPanels, compact, setMode]);
 
   // Review finished: commit the accepted document (or keep the original on reject).
   const handleReviewResolve = useCallback((finalDoc: string | null) => {
@@ -1615,51 +1686,88 @@ function AppContent() {
   }, []);
 
   // ===== Android system back (gesture / button) =====
-  // The native side (patched MainActivity) asks __paperlingBack() to close the
-  // topmost in-app surface; `true` = consumed, `false` = "nothing left, exit
-  // like a normal app". Order mirrors z-order: transient menus and dialogs
-  // first, then full modals, then docked panels, then the find bars, and —
-  // only when nothing is open — an unsaved-changes guard before exiting.
-  const backRef = useRef<() => boolean>(() => false);
-  backRef.current = (): boolean => {
+  // Dismiss the topmost visible surface first. A modern host only exits
+  // after the guarded finishApp handshake. Legacy hosts use false to exit.
+  const backRef = useRef<(guarded?: boolean) => boolean>(() => false);
+  backRef.current = (guarded = false): boolean => {
     if (tabMenu) { setTabMenu(null); return true; }
     if (saveAsRequest) {
-      const req = saveAsRequest;
-      setSaveAsRequest(null);
-      req.resolve(null);
+      void handleSaveAsConfirm(null);
       return true;
     }
+    // A Save As sheet above a busy dialog can still be cancelled.
+    if (closingSave.current) return true;
+    if (updatePrompt) { updatePrompt.answer("cancel"); return true; }
     if (conflictPrompt) return true;
     if (historyTarget) { setHistoryTarget(null); return true; }
     if (closeTabPrompt) { cancelCloseTab(); return true; }
-    if (showUnsavedBeforeClose) { setShowUnsavedBeforeClose(false); return true; }
-    if (showTour) { handleCloseTour(); return true; }
+    if (showUnsavedBeforeClose) { cancelWindowClose(); return true; }
+    if (hasPendingClose()) return true;
+    if (showTour && hasFile && !booting && !zenActiveRef.current) { handleCloseTour(); return true; }
     if (menuOpen) { setMenuOpen(false); return true; }
-    if (showPalette) { setShowPalette(false); return true; }
-    if (showSearch) { setShowSearch(false); return true; }
-    if (showSettings) { closeSettings(); return true; }
+    if (showPalette) { setShowPalette(false); setPaletteSeed(undefined); return true; }
+    if (showSettings) {
+      if (window.dispatchEvent(new Event("paperling:settings-back", { cancelable: true }))) closeSettings();
+      return true;
+    }
     if (showStats) { setShowStats(false); return true; }
     if (showCheatsheet) { setShowCheatsheet(false); return true; }
-    if (showFileExplorer || showTOC || showBacklinks) { closeAllPanels(); return true; }
-    if (showAIPanel) { setShowAIPanel(false); return true; }
-    if (previewFindOpen) { setPreviewFindOpen(false); return true; }
-    if ((window as { __paperlingEditorFindOpen?: boolean }).__paperlingEditorFindOpen) {
+    const searchBack = () => {
+      // The lazy dialog may still be loading. A mounted search prevents
+      // default and can stop a replacement without throwing away Undo.
+      if (window.dispatchEvent(new CustomEvent("paperling:search-back", { cancelable: true }))) closeSearch();
+      return true;
+    };
+    if (showSearch && !document.querySelector("[data-compact-search]")) return searchBack();
+    if (!window.dispatchEvent(new CustomEvent("paperling:overlay-back", { cancelable: true }))) return true;
+    if (showFileExplorer || rightPanel) {
+      if (window.dispatchEvent(new Event("paperling:panel-back", { cancelable: true }))) closeAllPanels();
+      return true;
+    }
+    if (hasFile && previewFindOpen && mode === "preview" && !isHtmlDoc) { closePreviewFind(); return true; }
+    if (hasFile && mode !== "preview" && (window as { __paperlingEditorFindOpen?: boolean }).__paperlingEditorFindOpen) {
       window.dispatchEvent(new CustomEvent("paperling:close-find"));
       return true;
     }
-    // Nothing open: surface unsaved work before the activity goes away.
-    if (collectDirtyTabs().length > 0) {
-      setShowUnsavedBeforeClose(true);
+    if (showSearch) return searchBack();
+    // Boot can still be restoring drafts. Do not flush an empty session
+    // or finish the Activity while it is being populated.
+    if (booting || isLoading || preparingRef.current || nav.isPending()) return true;
+    if (proposedDoc !== null) { clearReview(); return true; }
+    if (zenActiveRef.current) { zenToggleRef.current(); return true; }
+    if (saveStillPending()) return true;
+    // A followed link stays inside the workspace. Never reopen a closed
+    // tab, read a missing file in a loop or discard the current draft.
+    const target = nav.returnTarget(getNavPosition());
+    if (target && getOpenBuffer(target.path) !== null) {
+      handleNavBack();
       return true;
     }
-    forgetBackups(); // the app ends now, see HOT-10
+    // The updated host can background the task without destroying the
+    // activity. A detached bridge cannot commit a discard or clear drafts.
+    if (guarded && !canFinishApp()) {
+      // Backgrounding can precede pagehide and the next debounce.
+      backUpUnsaved();
+      return false;
+    }
+    if (collectDirtyTabs().length > 0) {
+      setWindowClose("prompt");
+      return true;
+    }
+    if (canFinishApp()) {
+      void forceCloseWindow();
+      return true;
+    }
+    // The legacy Back handler exits directly. Flush the empty draft list
+    // without disabling recovery if that host keeps the page alive.
+    backUpUnsaved();
     return false;
   };
 
   useEffect(() => {
     if (!IS_MOBILE) return;
-    const bridge = window as unknown as { __paperlingBack?: () => boolean };
-    bridge.__paperlingBack = () => backRef.current();
+    const bridge = window as unknown as { __paperlingBack?: (guarded?: boolean) => boolean };
+    bridge.__paperlingBack = (guarded) => backRef.current(guarded);
     return () => { delete bridge.__paperlingBack; };
   }, []);
 
@@ -1673,7 +1781,6 @@ function AppContent() {
     if (!zenMode) {
       preZenModeRef.current = mode;
       closeAllPanels();
-      setShowAIPanel(false);
       setPreviewFindOpen(false);
       setMode("preview");
       // Touch has no keyboard to advertise: point at the visible exit chip.
@@ -1698,9 +1805,9 @@ function AppContent() {
   // Handle file drop
   const handleFileDrop = useCallback(
     (path: string) => {
-      void handleDroppedPath(path);
+      void handleDroppedPaths([path]);
     },
-    [handleDroppedPath]
+    [handleDroppedPaths]
   );
 
 // Handle content change
@@ -1794,11 +1901,25 @@ function AppContent() {
     showToast(t(key), "info");
   }, [setTextDirectionState, showToast, textDirection]);
 
-  const openReplaceRef = useRef<() => void>(() => {});
+  // HTML is rendered in an isolated frame. Both shortcuts and menus must
+  // route Find to its source. A command waits for the right lazy pane.
+  const openFind = useCallback(() => {
+    if (!hasFile) return;
+    if (IS_MOBILE) flushSync(closeAllPanels);
+    if (mode === "preview" && !isHtmlDoc) return openPreviewFindBar();
+    if (mode === "preview") setMode("code");
+    askEditor("paperling:open-find");
+  }, [closeAllPanels, hasFile, askEditor, isHtmlDoc, mode, openPreviewFindBar, setMode]);
+  const openReplace = useCallback(() => {
+    if (!hasFile) return;
+    if (IS_MOBILE) flushSync(closeAllPanels);
+    if (mode === "preview") setMode("code");
+    askEditor("paperling:open-replace");
+  }, [closeAllPanels, hasFile, askEditor, mode, setMode]);
 
   // App-wide keyboard shortcuts (window-level, mounted once). See the hook.
   useGlobalShortcuts({
-    handleOpenFile, handleSaveFile, handleSaveAs, handleNewFile,
+    handleOpenFile: handleOpenFileAction, handleSaveFile, handleSaveAs, handleNewFile,
     handleToggleMode, handleToggleSplit, handleToggleFileExplorer, handleToggleTOC,
     toggleFullscreen, toggleZen: handleToggleZen,
     zoomBy, resetZoom,
@@ -1808,11 +1929,8 @@ function AppContent() {
     openPalette: () => { setPaletteSeed(undefined); setShowPalette(true); },
     openGotoLine: () => { setPaletteSeed(":"); setShowPalette(true); },
     openSettings: () => setShowSettings(true),
-    // Ctrl+F in reader mode opens the preview find bar (the editor keymap
-    // handles find in code/split mode, where the editor has focus). FIND-01.
-    openPreviewFind: openPreviewFindBar,
-    openReplace: () => openReplaceRef.current(),
-    openSearch: () => setShowSearch(true),
+    openFind, openReplace, openAiAssist,
+    openSearch: hasFile || currentDirectory ? handleShowSearch : undefined,
     closeActiveTab: () => { if (activeTabId) closeTab(activeTabId); },
     prevTab: () => cycleTab(-1),
     nextTab: () => cycleTab(1),
@@ -1820,7 +1938,7 @@ function AppContent() {
     navBack: handleNavBack,
     navForward: handleNavForward,
     gotoTab: gotoTabByIndex,
-    hasFile, content, mode,
+    hasFile, content,
   });
 
   // Get export HTML from the visible preview on demand (avoids duplicate
@@ -1828,57 +1946,27 @@ function AppContent() {
   // after typing used to ship the document without the last keystrokes — flush
   // the debounce first and let one frame pass so the preview catches up
   // (EXPORT-03).
-  const exportTabRef = useRef(activeTabId);
-  exportTabRef.current = activeTabId;
-  /** Null when it was given up and the user has been told. */
   const getExportHtml = useCallback(async (): Promise<string | null> => {
-    const tab = exportTabRef.current;
+    const { activeTabId: key, docSwapId: swap, filePath: path } = liveDocRef.current;
+    const text = getLiveNote();
+    if (isHtmlDoc || !key) return null;
     setHasMountedPreview(true);
     flushDeferredPreview();
-    setPreviewExportSync((n) => n + 1);
-    const deadline = Date.now() + 30_000;
-    const until = async (ready: () => boolean) => {
-      while (!ready() && Date.now() < deadline && exportTabRef.current === tab) {
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 30));
-      }
-      return ready();
-    };
-    let complete = await until(() => renderedPreviewContentRef.current === liveContentRef.current);
-    // Wake any off-screen lazy local images / Mermaid diagrams before snapshot,
-    // and wait until each is there. Two frames were not enough to read a file or
-    // draw a diagram: everything not yet scrolled to was exported as an empty
-    // box, with "Exported" on top. EXPORT-10.
-    window.dispatchEvent(new CustomEvent("paperling:load-all-images"));
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    setPreviewExportSync((value) => value + 1);
+    const result = await exportPreview(
+      () => previewRef.current,
+      () => renderedPreviewContentRef.current?.key === key && renderedPreviewContentRef.current.text === text,
+      () => liveDocRef.current.activeTabId === key && liveDocRef.current.docSwapId === swap &&
+        liveDocRef.current.filePath === path && getLiveNote() === text,
     );
-    complete = (await until(() => !previewRef.current?.querySelector("[data-pending]"))) && complete;
-    // Another note came to the front while this one was still being drawn. Its
-    // text would have been saved under the first one's name. EXPORT-11.
-    if (exportTabRef.current !== tab) {
-      showToast(t("toast.exportTabChanged"), "error");
+    if ("error" in result) {
+      const message = result.error !== "changed" ? "toast.exportIncomplete"
+        : liveDocRef.current.activeTabId === key ? "toast.exportChanged" : "toast.exportTabChanged";
+      showToast(t(message), "error");
       return null;
     }
-    if (!complete) showToast(t("toast.exportIncomplete"), "error");
-    if (previewRef.current) {
-      const boxes = Array.from(previewRef.current.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
-      const prevAttrs = boxes.map((box) => box.getAttribute("checked"));
-      for (const box of boxes) {
-        if (box.checked) box.setAttribute("checked", "");
-        else box.removeAttribute("checked");
-      }
-      try {
-        const html = previewRef.current.innerHTML;
-        return textDirection === "auto" ? html : `<div dir="${textDirection}">${html}</div>`;
-      } finally {
-        boxes.forEach((box, idx) => {
-          if (prevAttrs[idx] === null) box.removeAttribute("checked");
-          else box.setAttribute("checked", prevAttrs[idx]);
-        });
-      }
-    }
-    return "";
-  }, [flushDeferredPreview, showToast, textDirection]);
+    return !result.html || textDirection === "auto" ? result.html : `<div dir="${textDirection}">${result.html}</div>`;
+  }, [flushDeferredPreview, getLiveNote, isHtmlDoc, showToast, t, textDirection]);
 
   // Mobile "Export as HTML…": the phone's counterpart of the desktop Export
   // menu (there is no OS save panel to aim it at, so the file lands in the
@@ -1906,7 +1994,7 @@ function AppContent() {
       const cleaned = await prepareExportHtml(raw);
       const title = fileName.replace(/\.(md|markdown)$/i, "");
       const fullHTML = generateHTML(cleaned, title, theme, font, fontSize, true, customFont);
-      const res = await saveToDownloads(`${title}.html`, fullHTML, "text/html");
+      const res = await saveToDownloads(`${title}.html`, fullHTML, "text/html", false);
       if (!res.ok) {
         showToast(res.error || t("toast.couldNotExportHtml"), "error");
         return;
@@ -1929,7 +2017,7 @@ function AppContent() {
     try {
       const { prepareExportHtml } = await import("./utils/exportUtils");
       const cleaned = await prepareExportHtml(raw);
-      if (kind === "rich") await writeRichClipboard(cleaned, liveContentRef.current);
+      if (kind === "rich") await writeRichClipboard(cleaned, renderedPlainText(cleaned));
       else await navigator.clipboard.writeText(cleaned);
       showToast(t(kind === "rich" ? "toast.copiedRich" : "toast.copiedHtml"), "success");
     } catch (err) {
@@ -1976,37 +2064,6 @@ function AppContent() {
   // Stable identities for the memoised TitleBar: inline arrows here made it
   // re-render on every keystroke.
   const handlePrintAction = useCallback(() => { void handlePrint(); }, [handlePrint]);
-  const handleShowSearch = useCallback(() => setShowSearch(true), []);
-
-  // Open find / find-and-replace from the Find menu and command palette. In
-  // reader mode "find" uses the preview find bar; "replace" only applies to the
-  // editor, so from reader mode we switch to code mode first. The editor listens
-  // for these events (CodeEditor's paperling:open-find / paperling:open-replace).
-  // The first time, the editor is still being loaded at that moment and heard
-  // nothing: no bar opened, and what was typed for it went into the note. It says
-  // that it took the request; until then it is asked again. FIND-12.
-  const askEditor = useCallback((name: string, detail?: object, triesLeft = 100) => {
-    if (window.dispatchEvent(new CustomEvent(name, { detail, cancelable: true })) && triesLeft > 0)
-      setTimeout(() => askEditor(name, detail, triesLeft - 1), 50);
-  }, []);
-  const openFind = useCallback(() => {
-    // The rendered page sits in a sandbox the app can't read, so find runs on
-    // the source. #295.
-    if (mode === "preview" && isHtmlDoc) {
-      setMode("code");
-      setTimeout(() => askEditor("paperling:open-find"), 0);
-    } else if (mode === "preview") openPreviewFindBar();
-    else window.dispatchEvent(new CustomEvent("paperling:open-find"));
-  }, [askEditor, isHtmlDoc, mode, openPreviewFindBar, setMode]);
-  const openReplace = useCallback(() => {
-    if (mode === "preview") {
-      setMode("code");
-      setTimeout(() => askEditor("paperling:open-replace"), 0);
-    } else {
-      window.dispatchEvent(new CustomEvent("paperling:open-replace"));
-    }
-  }, [askEditor, mode, setMode]);
-  openReplaceRef.current = openReplace;
 
   // File history (HIST-01). A restore is an ordinary edit: it lands in the
   // buffer, undoable and unsaved. The text it replaces is kept first, so even
@@ -2029,22 +2086,49 @@ function AppContent() {
   useEffect(() => {
     setHistoryTarget((target) => (target && !samePath(target.path, filePath) ? null : target));
   }, [filePath]);
-  const handleRestoreVersion = useCallback((text: string) => {
-    if (!samePath(historyTarget?.path ?? null, filePath)) return;
-    if (filePath) void fileHistory.record(filePath, liveContentRef.current, "before-restore");
-    handleContentChange(text);
-    setHistoryTarget(null);
-    showToast(t("toast.versionRestored"), "success");
-  }, [filePath, handleContentChange, historyTarget, showToast]);
+  const historyTargetRef = useRef(historyTarget);
+  historyTargetRef.current = historyTarget;
+  const restoring = useRef(false);
+  const handleRestoreVersion = useCallback(async (text: string) => {
+    if (restoring.current || !filePath || !samePath(historyTarget?.path ?? null, filePath)) return;
+    const before = getLiveNote();
+    const swap = liveDocRef.current.docSwapId;
+    const current = () => historyTargetRef.current === historyTarget && before === getLiveNote() &&
+      swap === liveDocRef.current.docSwapId && !liveDocRef.current.reviewing;
+    restoring.current = true;
+    try {
+      const kept = await fileHistory.record(filePath, before, "before-restore");
+      if (!current()) return;
+      if (!kept && !await ask(t("toast.historySaveFailed"), { title: t("history.restore"), kind: "warning" })) return;
+      if (!current()) return;
+      handleContentChange(text);
+      setHistoryTarget(null);
+      showToast(t("toast.versionRestored"), "success");
+    } catch (error) {
+      showToast(describeFileError(error, filePath, "open"), "error");
+    } finally {
+      restoring.current = false;
+    }
+  }, [filePath, getLiveNote, handleContentChange, historyTarget, showToast, t]);
 
   // Run an editor command from the palette. The caret lives in the editor, so
   // the Reader switches to it first, as "replace" does above. EDIT-01.
   const runEditorCommand = useCallback((id: TextCommandId | FoldCommandId) => {
-    if (mode === "preview") {
-      setMode("code");
-      setTimeout(() => askEditor(EDITOR_COMMAND_EVENT, { id }), 0);
-    } else window.dispatchEvent(new CustomEvent(EDITOR_COMMAND_EVENT, { detail: { id } }));
+    if (mode === "preview") setMode("code");
+    askEditor(EDITOR_COMMAND_EVENT, { id });
   }, [askEditor, mode, setMode]);
+
+  // Keep the write inside the command's user gesture. A WebView can
+  // also throw while accessing the clipboard, before returning a promise.
+  const copyPath = useCallback(async (path: string) => {
+    try {
+      await navigator.clipboard.writeText(path);
+    } catch {
+      showToast(t("toast.couldNotCopyPath"), "error");
+      return;
+    }
+    showToast(t("toast.pathCopied"), "success");
+  }, [showToast, t]);
 
   // Build the command palette item list. Rebuilds on relevant state changes —
   // recent files, current file, current view mode, toggles.
@@ -2112,12 +2196,7 @@ function AppContent() {
         section: "File",
         icon: "content_copy",
         keywords: "clipboard absolute",
-        run: () => {
-          navigator.clipboard.writeText(filePath).then(
-            () => showToast(t("toast.pathCopied"), "success"),
-            () => showToast(t("toast.couldNotCopyPath"), "error"),
-          );
-        },
+        run: () => void copyPath(filePath),
       });
     }
     if (hasFile) {
@@ -2129,7 +2208,7 @@ function AppContent() {
         keywords: "words count reading time",
         run: () => setShowStats(true),
       });
-      if (!IS_MOBILE) {
+      if (!IS_MOBILE && !isHtmlDoc) {
         items.push({
           id: "file.print",
           label: "Print…",
@@ -2172,7 +2251,7 @@ function AppContent() {
         { id: "view.zoomOut", label: "Zoom out", hint: formatShortcut("zoomOut") || undefined, section: "View", icon: "zoom_out", keywords: "smaller text size", run: () => zoomBy(-1) },
         { id: "view.zoomReset", label: "Reset zoom", hint: formatShortcut("zoomReset") || undefined, section: "View", icon: "search", keywords: "100% actual size text", run: resetZoom },
       );
-      if (!isHtmlDoc) items.push({
+      if (!isHtmlDoc && proposedDoc == null && getReaderEditing()) items.push({
         id: "edit.reader",
         label: "Edit in place (Reader)",
         section: "View",
@@ -2180,8 +2259,7 @@ function AppContent() {
         keywords: "wysiwyg rich text edit reader in place double click",
         run: () => {
           setMode("preview");
-          // The Reader has to be mounted and showing this note before a session can start.
-          window.setTimeout(() => window.dispatchEvent(new CustomEvent("paperling:reader-edit-start")), 50);
+          startReaderEditing();
         },
       });
       items.push({ id: "file.history", label: "File history", section: "File", icon: "history", keywords: "versions restore previous backup recover timeline undo", run: openFileHistory });
@@ -2198,11 +2276,15 @@ function AppContent() {
         { id: "edit.title", label: "Change to Title Case", section: "Edit", icon: "match_case", keywords: "transform case capitalize", run: () => runEditorCommand("title") },
         { id: "edit.date", label: "Insert today's date", section: "Edit", icon: "today", keywords: "date now timestamp", run: () => runEditorCommand("date") },
         { id: "edit.datetime", label: "Insert date and time", section: "Edit", icon: "schedule", keywords: "time now timestamp", run: () => runEditorCommand("datetime") },
+      );
+      if (!isHtmlDoc) items.push(
         { id: "edit.toc", label: "Insert or update table of contents", section: "Edit", icon: "toc", keywords: "toc headings contents index", run: () => runEditorCommand("toc") },
+      );
+      if (!IS_MOBILE && codeFoldingEnabled) items.push(
         { id: "edit.foldAll", label: "Fold all", section: "Edit", icon: "unfold_less", keywords: "collapse sections headings", run: () => runEditorCommand("foldAll") },
         { id: "edit.unfoldAll", label: "Unfold all", section: "Edit", icon: "unfold_more", keywords: "expand sections headings", run: () => runEditorCommand("unfoldAll") },
       );
-      items.push({
+      if (!IS_MOBILE) items.push({
         id: "view.split",
         label: "Toggle Split view",
         hint: formatShortcut("toggleSplit") || undefined,
@@ -2254,16 +2336,7 @@ function AppContent() {
         keywords: "replace substitute find and swap text",
         run: openReplace,
       });
-      items.push({
-        id: "search.files",
-        label: "Search in files…",
-        hint: formatShortcut("searchInFolder") || undefined,
-        section: "View",
-        icon: "search",
-        keywords: "find across folder grep global content",
-        run: () => setShowSearch(true),
-      });
-      items.push({
+      if (!isHtmlDoc) items.push({
         id: "view.toc",
         label: "Toggle outline",
         hint: formatShortcut("toggleTOC") || undefined,
@@ -2271,7 +2344,7 @@ function AppContent() {
         icon: "format_list_bulleted",
         run: handleToggleTOC,
       });
-      items.push({
+      if (filePath && currentDirectory) items.push({
         id: "view.backlinks",
         label: "Show backlinks",
         section: "View",
@@ -2280,6 +2353,16 @@ function AppContent() {
         run: handleToggleBacklinks,
       });
     }
+    // Notes and an open workspace remain searchable on Welcome.
+    if (hasFile || currentDirectory) items.push({
+      id: "search.files",
+      label: "Search in files…",
+      hint: formatShortcut("searchInFolder") || undefined,
+      section: "View",
+      icon: "search",
+      keywords: "find across folder grep global content",
+      run: handleShowSearch,
+    });
 
     // Fullscreen works anywhere (including the welcome screen), so unlike the
     // other View entries it isn't gated on a file being open. Mobile has no
@@ -2298,18 +2381,16 @@ function AppContent() {
 
     // === AI === only when a buffer exists and AI is enabled in Settings.
     // The command palette is the always-reachable entry point for AI assist
-    // (the toolbar AI button is hidden when the toolbar is off). Dispatches a
-    // window event the editor listens for; if AI isn't configured the editor
-    // shows a guiding notice.
+    // (the toolbar AI button is hidden when the toolbar is off).
     if (hasFile && aiEnabled) {
       items.push({
         id: "ai.assist",
         label: "AI assist on selection",
         hint: AI_SHORTCUT,
         section: "AI",
-        icon: "auto_awesome",
-        keywords: "ai rewrite shorten expand continue translate assistant gpt llm",
-        run: () => window.dispatchEvent(new CustomEvent("paperling:ai-assist")),
+        icon: "add_comment",
+        keywords: "ai rewrite shorten expand translate assistant gpt llm",
+        run: openAiAssist,
       });
     }
 
@@ -2335,7 +2416,7 @@ function AppContent() {
     }
 
     // === Theme === switch directly from the palette. The welcome tour tells
-    // users themes live here, and it makes the four themes discoverable without
+    // users themes live here, making all seven discoverable without
     // opening Settings. The active theme is marked and skipped as a no-op.
     items.push({
       id: "theme.system",
@@ -2384,11 +2465,7 @@ function AppContent() {
         section: "Help",
         icon: "tour",
         keywords: "onboarding intro guide help walkthrough",
-        run: () => {
-          // The tour spotlights editor chrome, so make sure a buffer exists first.
-          if (!hasFile) handleNewFile();
-          setShowTour(true);
-        },
+        run: replayTour,
       });
     }
     items.push({
@@ -2432,12 +2509,12 @@ function AppContent() {
 
     return items;
   }, [
-    showPalette,
-    handleNewFile, handleOpenFileAction, handleOpenFolder, handleSaveFile, handleSaveAs, handleOpenTutorial,
+    showPalette, proposedDoc, codeFoldingEnabled, currentDirectory, activeTabId, openAiAssist, startReaderEditing,
+    handleNewFile, handleOpenFileAction, handleOpenFolder, handleSaveFile, handleSaveAs, handleOpenTutorial, replayTour,
     handleToggleSplit, handleToggleFileExplorer, handleToggleTOC, handleToggleBacklinks, toggleFullscreen,
-    loadFile, filePath, hasFile, isHtmlDoc, showToast, closeTab, handlePrint, runEditorCommand, handleCopyDocument, openFileHistory, openRecentFolder,
+    loadFile, filePath, hasFile, isHtmlDoc, showToast, closeTab, handlePrint, runEditorCommand, handleCopyDocument, copyPath, openFileHistory, openRecentFolder,
     typewriterModeEnabled, toolbarVisible, aiEnabled, followSystem, setFollowSystem, zoomBy, resetZoom,
-    theme, setTheme, openFind, openReplace, zenMode, handleToggleZen, textDirection, cycleTextDirection, keybindingsVersion,
+    theme, setTheme, openFind, openReplace, handleShowSearch, zenMode, handleToggleZen, textDirection, cycleTextDirection, keybindingsVersion,
   ]);
 
   // Heading items are recomputed only while the palette is actually open.
@@ -2446,7 +2523,7 @@ function AppContent() {
   // ones — and 100 % of that work was discarded if the user wasn't looking
   // at the palette.
   const headingPaletteItems = useMemo<PaletteCommand[]>(() => {
-    if (!showPalette || !deferredContent) return [];
+    if (!showPalette || isHtmlDoc || !deferredContent) return [];
     const items: PaletteCommand[] = [];
     // Same headings as the outline: fence/frontmatter aware, clean text,
     // setext headings too. The palette used to list `# comments` from code
@@ -2460,20 +2537,18 @@ function AppContent() {
         icon: h.level === 1 ? "title" : h.level === 2 ? "format_h2" : "format_h3",
         keywords: "jump heading",
         run: () => {
-          // Jump both panes to the heading's source line. The editor and the
-          // preview each listen for this event and scroll themselves (hidden
-          // panes scroll harmlessly), so this works in every view mode and
-          // lands on the RIGHT heading even when titles repeat. NAV-01.
-          window.dispatchEvent(new CustomEvent("paperling:goto-line", { detail: { line: h.line, focus: true } }));
+          beginLink();
+          revealNoteLine(filePath, h.line, true);
         },
       });
     }
     return items;
-  }, [showPalette, deferredContent]);
+  }, [beginLink, filePath, revealNoteLine, showPalette, isHtmlDoc, deferredContent]);
 
   // Quick switcher: list workspace (or folder) notes recursively when the palette
   // opens so nested notes across subfolders are a few keystrokes away. NAV-05.
   useEffect(() => {
+    setFolderFiles([]);
     if (!showPalette || !currentDirectory) return;
     let cancelled = false;
     invoke<{ name: string; path: string; is_dir: boolean }[]>("list_workspace_notes", { root: currentDirectory })
@@ -2521,7 +2596,7 @@ function AppContent() {
         run: () => activateTab(tab.id),
       };
     });
-  }, [showPalette, tabs, activeTabId, fileName, filePath, activateTab]);
+  }, [showPalette, tabs, activeTabId, fileName, filePath, activateTab, t, uiLocale, dictRevision]);
 
   // Concatenated list passed to the palette. Same `paletteItems` shape as
   // before so the CommandPalette component sees no API change. Reference
@@ -2543,7 +2618,7 @@ function AppContent() {
         id: t.id,
         fileName: active ? (fileName ?? "Untitled.md") : t.fileName,
         filePath: active ? filePath : t.filePath,
-        dirty: active ? isDirty : t.content !== t.originalContent,
+        dirty: active ? isDirty : isTabDirty(t),
       };
     });
     const labels = computeTabLabels(resolved);
@@ -2555,29 +2630,43 @@ function AppContent() {
     }));
   }, [tabs, activeTabId, fileName, filePath, isDirty]);
 
-  // Right-click menu on a tab: {id, x, y} while open. TABS-12.
-  const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const handleTabContextMenu = useCallback((id: string, x: number, y: number) => {
     setTabMenu({ id, x, y });
   }, []);
 
+  const handingOff = windowClose?.phase === "handoff";
   return (
-    <div className="app-shell h-screen flex flex-col bg-[var(--bg-primary)] overflow-hidden transition-colors">
+    <div inert={handingOff} data-mobile-welcome={IS_MOBILE && !hasFile ? "" : undefined} className="app-shell h-screen flex flex-col bg-[var(--bg-primary)] overflow-hidden transition-colors">
+      {/* DLG-09. Save As can cover a close prompt as well as the editor.
+          Keep storage-error announcements outside both covered regions. */}
+      <div className="contents" inert={saveAsReady}>
+      <div className="contents" inert={showSettings && settingsReady}>
       {/* Zen mode hides the top chrome on BOTH shells: the desktop title bar
           and the phone's top bar. Above the canvas only the zen top bar
           remains (desktop hover bar / touch "Normal" chip). ZEN-01. */}
       {IS_MOBILE ? (
         !zenActive && (
           <MobileTopBar
+            menuOpen={menuOpen}
+            hasPath={!!filePath}
+            onSave={handleSaveFile}
+            onOpenTabActions={activeTabId ? (x, y) => handleTabContextMenu(activeTabId, x, y) : undefined}
+            tabActionsOpen={!!tabMenu && tabMenu.id === activeTabId}
+            onCloseTabActions={() => setTabMenu(null)}
             fileName={fileName}
             isDirty={isDirty}
             onOpenMenu={openMobileMenu}
             onOpenPalette={openPaletteQuick}
+            onFind={hasFile ? openFind : undefined}
           />
         )
       ) : (
         !zenActive && (
           <TitleBar
+            backTarget={hasFile ? navTargetLabel(navHistory.back) : undefined}
+            forwardTarget={hasFile ? navTargetLabel(navHistory.forward) : undefined}
+            onNavigateBack={handleNavBack}
+            onNavigateForward={handleNavForward}
             fileName={fileName ?? undefined}
             isDirty={isDirty}
             filePath={filePath ?? undefined}
@@ -2590,7 +2679,7 @@ function AppContent() {
             onCopyDocument={handleCopyDocument}
             onExportSuccess={handleExportSuccess}
             onExportError={handleExportError}
-            onToggleAI={aiEnabled ? handleToggleAI : undefined}
+            onToggleAI={hasFile && aiEnabled ? handleToggleAI : undefined}
             aiActive={showAIPanel}
             isFullscreen={isFullscreen}
             onToggleFullscreen={toggleFullscreen}
@@ -2599,7 +2688,7 @@ function AppContent() {
             onFindInFiles={handleShowSearch}
             onSave={handleSaveFile}
             onSaveAs={handleSaveAs}
-            onPrint={handlePrintAction}
+            onPrint={isHtmlDoc ? undefined : handlePrintAction}
             onFileHistory={openFileHistory}
             onAllCommands={openPaletteQuick}
           />
@@ -2611,7 +2700,7 @@ function AppContent() {
           open={menuOpen}
           onClose={closeMobileMenu}
           items={[
-            { id: "new", label: t("explorer.newNoteTitle"), icon: "note_add", onSelect: handleNewFile },
+            { id: "new", label: t("explorer.newNoteTitle"), icon: "note_add", onSelect: () => { flushSync(closeAllPanels); handleNewFile(); } },
             { id: "browse", label: t("explorer.openNotes"), icon: "folder_open", onSelect: handleOpenFileAction },
             { id: "open-device", label: t("explorer.openFromDevice"), icon: "drive_file_move", onSelect: () => {
                 // SAF picker for any .md on the phone (Downloads, Drive…),
@@ -2624,21 +2713,27 @@ function AppContent() {
               ? [
                   { id: "save", label: t("common.save"), icon: "save", dividerBefore: true, onSelect: handleSaveFile },
                   { id: "saveas", label: t("moreMenu.saveAs"), icon: "save_as", onSelect: handleSaveAs },
-                  { id: "export-html", label: t("exportMenu.exportHtml"), icon: "ios_share", onSelect: () => void handleExportHtml() },
+                  ...(!isHtmlDoc && downloadsSaveAvailable()
+                    ? [{ id: "export-html", label: t("exportMenu.exportHtml"), icon: "ios_share", onSelect: () => void handleExportHtml() }]
+                    : []),
+                  ...(navHistory.back.length ? [{
+                    id: "back", icon: "arrow_back", label: t("shortcuts.item.navBack"),
+                    target: navTargetLabel(navHistory.back), onSelect: handleNavBack,
+                  }] : []),
+                  ...(navHistory.forward.length ? [{
+                    id: "forward", icon: "arrow_forward", label: t("shortcuts.item.navForward"),
+                    target: navTargetLabel(navHistory.forward), onSelect: handleNavForward,
+                  }] : []),
                   { id: "find", label: t("editMenu.find"), icon: "search", dividerBefore: true, onSelect: openFind },
                   { id: "replace", label: t("editMenu.replace"), icon: "find_replace", onSelect: openReplace },
                   { id: "stats", label: t("stats.title"), icon: "analytics", onSelect: () => setShowStats(true) },
                   { id: "history", label: t("history.menuLabel"), icon: "history", onSelect: openFileHistory },
-                  // The AI panel's touch entry point (there is no nav button
-                  // for it; the master switch lives in Settings → AI).
-                  ...(aiEnabled
-                    ? [{ id: "ai", label: showAIPanel ? t("aiBubble.hideAssistant") : t("titleBar.aiAssistant"), icon: "auto_awesome", onSelect: handleToggleAI }]
-                    : []),
                 ]
               : []),
-            ...(filePath
-              ? [{ id: "search-files", label: t("editMenu.findInFiles"), icon: "manage_search", onSelect: () => setShowSearch(true) }]
+            ...(currentDirectory
+              ? [{ id: "search-files", label: t("editMenu.findInFiles"), icon: "manage_search", onSelect: handleShowSearch }]
               : []),
+            { id: "commands", label: t("moreMenu.allCommands"), icon: "list", onSelect: openPaletteQuick },
             {
               id: "settings",
               label: t("settings.title"),
@@ -2650,30 +2745,39 @@ function AppContent() {
         />
       )}
 
+      <WorkspaceContent covered={IS_MOBILE && menuOpen}>
       {/* Tab bar — always shown once a file is open (even with one tab), with a
           + button, so it's clear more files can be opened in tabs. TABS-01. */}
       {hasFile && !zenActive && tabBarItems.length >= 1 && (
         // The docked side panels start at this row, so the tab strip moves
         // over beside them (like the editor below) instead of hiding its
         // first tabs underneath. RLL-03.
-        <div
-          className="shrink-0 bg-[var(--bg-titlebar)]"
+        <nav
+          aria-label={t("tabBar.openFiles")}
+          data-ai-docked={showAIPanel || undefined}
+          className="flex min-w-0 shrink-0 items-center bg-[var(--bg-titlebar)]"
           style={{
             paddingLeft: !IS_MOBILE && showFileExplorer ? SIDEBAR_WIDTH : 0,
             paddingRight: !IS_MOBILE ? rightPanelWidth : 0,
             transition: "padding 0.15s ease",
           }}
         >
-          <TabBar
-            tabs={tabBarItems}
-            activeId={activeTabId}
-            onSelect={activateTab}
-            onClose={closeTab}
-            onNewTab={handleNewFile}
-            onReorder={handleReorderTab}
-            onContextMenu={handleTabContextMenu}
-          />
-        </div>
+          <div className="flex-1 min-w-0">
+            <TabBar
+              closingId={closeTabPrompt?.id}
+              menuId={tabMenu?.id}
+              tabs={tabBarItems}
+              activeId={activeTabId}
+              onSelect={activateTab}
+              onPointerFocus={IS_MOBILE ? undefined : requestDocumentFocus}
+              onClose={closeTab}
+              onNewTab={handleNewFile}
+              onReorder={handleReorderTab}
+              onContextMenu={handleTabContextMenu}
+            />
+          </div>
+          {!IS_MOBILE && <ModeToggle mode={mode} onSetMode={setMode} />}
+        </nav>
       )}
 
       {/* Startup update popup; UpdateDialog + react-markdown are only fetched
@@ -2683,10 +2787,11 @@ function AppContent() {
           <UpdateDialog
             initialUpdate={pendingUpdate.update}
             portable={pendingUpdate.portable}
-            hidden={updatePrompt !== null}
+            hidden={updatePrompt !== null || updateBlocked}
             onDismiss={dismissPendingUpdate}
             readyToInstall={readyForUpdate}
             onInstalling={handleUpdateInstalling}
+            onAbort={abortUpdate}
           />
         </Suspense>
       )}
@@ -2716,7 +2821,7 @@ function AppContent() {
               onOpenSettings={() => setShowSettings(true)}
               onFileDrop={handleFileDrop}
               onOpenRecent={loadFile}
-              onOpenRecentFolder={IS_MOBILE ? undefined : (path) => void openRecentFolder(path)}
+              onOpenRecentFolder={IS_MOBILE ? undefined : openRecentFolder}
             />
           </div>
         )
@@ -2736,13 +2841,32 @@ function AppContent() {
               onToggleFullscreen={toggleFullscreen}
               onExitZen={handleToggleZen}
               outlineOpen={showTOC}
-              onToggleOutline={handleToggleTOC}
+              onToggleOutline={isHtmlDoc ? undefined : handleToggleTOC}
               onNewFile={handleNewFile}
-              onOpenFile={handleOpenFile}
+              onOpenFile={handleOpenFileAction}
             />
           )}
-          <div
+          {/* Use the full document area for review commands. A split pane
+              can be narrower than either translated action on its own. */}
+          {proposedDoc != null && mode !== "preview" && (
+            <div
+              ref={setReviewHost}
+              role="region"
+              aria-label={t("editor.reviewTitle")}
+              data-review-host=""
+              data-ai-docked={(!zenActive && showAIPanel) || undefined}
+              className="min-w-0 shrink-0"
+              style={{
+                paddingLeft: !IS_MOBILE && !zenActive && showFileExplorer ? SIDEBAR_WIDTH : 0,
+                paddingRight: !IS_MOBILE && !zenActive ? rightPanelWidth : 0,
+                transition: "padding 0.15s ease",
+              }}
+            />
+          )}
+          <main
             ref={splitContainerRef}
+            data-ai-docked={(!zenActive && showAIPanel) || undefined}
+            aria-label={fileName ?? undefined}
             className="flex-1 overflow-hidden flex flex-row"
             // Reserve space on the right for the AI panel so editor/preview reflow
             // beside it instead of being covered. The panel itself is fixed at
@@ -2760,6 +2884,7 @@ function AppContent() {
                 transition: "padding 0.15s ease",
             }}
           >
+            <h1 className="sr-only">{fileName || "Untitled.md"}</h1>
             <div
               data-split-left
               className="overflow-hidden flex flex-col"
@@ -2777,6 +2902,8 @@ function AppContent() {
                     content={content}
                     docSwapId={docSwapId}
                     docKey={activeTabId}
+                    visible={mode !== "preview"}
+                    isHtmlDoc={isHtmlDoc}
                     onOpenLink={handleEditorOpenLink}
                     onChange={handleContentChange}
                     onCursorChange={handleCursorChange}
@@ -2802,6 +2929,7 @@ function AppContent() {
                     directionChordEnabled={directionChordEnabled}
                     aiConfig={aiConfig}
                     reviewDoc={proposedDoc}
+                    reviewHost={proposedDoc != null && mode !== "preview" ? reviewHost : null}
                     onReviewResolve={handleReviewResolve}
                   />
                 </Suspense>
@@ -2809,7 +2937,7 @@ function AppContent() {
             </div>
 
             {mode === "split" && (
-              <SplitDivider onDrag={setSplitRatioState} containerRef={splitContainerRef} />
+              <SplitDivider ratio={splitRatio} onDrag={setSplitRatioState} containerRef={splitContainerRef} />
             )}
 
             <div
@@ -2829,20 +2957,24 @@ function AppContent() {
                 <Suspense fallback={null}>
                   {isHtmlDoc ? (
                     <HtmlPreview
+                      docKey={activeTabId}
+                      docSwapId={docSwapId}
+                      visible={mode !== "code"}
                       content={previewDisplayContent}
                       fileName={fileName || ""}
                       filePath={filePath}
                     />
                   ) : (
                   <MarkdownPreview
+                    visible={mode !== "code"}
                     content={previewDisplayContent}
                     liveContent={mode === "preview" ? content : undefined}
                     allowReaderEditing={mode === "preview" && proposedDoc == null}
                     docKey={activeTabId}
-                    fileName={fileName || ""}
+                    docSwapId={docSwapId}
+                    allowPropertyEditing={proposedDoc == null}
                     readableLineLength={readableLineLength}
                     textDirection={textDirection}
-                    onEditClick={handleToggleMode}
                     onLineChange={handlePreviewLineChange}
                     filePath={filePath}
                     markdownBodyRef={previewRef}
@@ -2863,20 +2995,14 @@ function AppContent() {
                   preview controller that searches the rendered text and
                   highlights matches via the CSS Custom Highlight API. */}
               <FindBar
-                isOpen={previewFindOpen}
+                isOpen={previewFindOpen && mode === "preview" && !isHtmlDoc}
                 openRequest={previewFindRequest}
                 controller={previewFindController}
                 revision={previewFindOpen ? previewDisplayContent : ""}
                 onClose={closePreviewFind}
               />
             </div>
-          </div>
-
-          {/* The floating mode pill is a desktop affordance; the phone's bottom
-              nav carries the Read/Edit toggle. Zen hides it on both shells. */}
-          {!IS_MOBILE && !zenActive && (
-            <ModeToggle mode={mode} onSetMode={setMode} rightPanelWidth={rightPanelWidth} />
-          )}
+          </main>
 
           {historyTarget && (
             <Suspense fallback={null}>
@@ -2925,10 +3051,12 @@ function AppContent() {
                 note={deferredContent}
                 getNote={getLiveNote}
                 fileName={fileName || ""}
-                selectionText={selectionLength > 0 ? content.slice(selectionRange.start, selectionRange.end) : ""}
+                filePath={filePath}
+                selectionStart={selectionRange.start}
+                selectionText={mode !== "preview" && selectionLength > 0 ? content.slice(selectionRange.start, selectionRange.end) : ""}
                 aiConfig={aiConfig}
                 onProposeEdit={handleProposeEdit}
-                onDiscardEdit={clearReview}
+                reviewActive={proposedDoc != null}
                 docKey={activeTabId}
                 width={aiPanelWidth}
                 maxWidth={rightPanelWidth}
@@ -2945,9 +3073,10 @@ function AppContent() {
               hasFile={hasFile}
               mode={mode}
               onSetMode={setModeFromNav}
-              onOpenFiles={handleOpenFileAction}
+              filesOpen={showFileExplorer}
+              onOpenFiles={handleToggleFileExplorer}
               outlineOpen={showTOC}
-              onToggleOutline={handleToggleTOC}
+              onToggleOutline={isHtmlDoc ? undefined : handleToggleTOC}
             />
           )}
 
@@ -2956,6 +3085,7 @@ function AppContent() {
               in the menu's statistics entry. Zen hides it on both shells. */}
           {!IS_MOBILE && !zenActive && (
             <StatusBar
+              hasPath={!!filePath}
               isSaved={!isDirty}
               savePulse={savePulse}
               onSave={handleSaveFile}
@@ -2966,7 +3096,7 @@ function AppContent() {
               showTOC={showTOC}
               showBacklinks={showBacklinks}
               onToggleFileExplorer={handleToggleFileExplorer}
-              onToggleTOC={handleToggleTOC}
+              onToggleTOC={isHtmlDoc ? undefined : handleToggleTOC}
               onToggleBacklinks={handleToggleBacklinks}
               wordCount={wordCount}
               charCount={charCount}
@@ -2986,10 +3116,15 @@ function AppContent() {
         <Suspense fallback={null}>
           <FileExplorer
             isOpen={showFileExplorer}
-            currentFilePath={filePath}
+            currentFilePath={IS_MOBILE && !notesDir ? null : filePath}
             fallbackDirectory={notesDir}
-            rootDirectory={IS_MOBILE ? undefined : workspaceDirectory}
-            onOpenFolder={handleOpenFolder}
+            notesUnavailable={notesUnavailable}
+            onRetryNotes={IS_MOBILE && isTauri() ? resolveNotes : undefined}
+            rootDirectory={IS_MOBILE ? notesDir : workspaceDirectory}
+            rootVisit={workspaceVisit}
+            getOpenBuffer={getOpenBuffer}
+            isPathInUse={isPathInUse}
+            onOpenFolder={IS_MOBILE ? undefined : handleOpenFolder}
             onFileSelect={loadFile}
             onClose={closeFileExplorer}
             onPathChanged={handleExplorerPathChanged}
@@ -2998,6 +3133,9 @@ function AppContent() {
         </Suspense>
       )}
 
+      </WorkspaceContent>
+      </div>
+
       {/* Unsaved-changes dialog for window close — fed by the Tauri
           close-requested interception above, so it covers Alt+F4 and the
           taskbar close, not just the title bar X. */}
@@ -3005,10 +3143,10 @@ function AppContent() {
         <Suspense fallback={null}>
           <UnsavedChangesDialog
             isOpen={showUnsavedBeforeClose}
-            onClose={() => setShowUnsavedBeforeClose(false)}
+            onClose={cancelWindowClose}
             onDiscard={handleDiscardAndCloseWindow}
-            onSave={handleSaveAndCloseWindow}
-            dirtyNames={tabBarItems.filter((t) => t.dirty).map((t) => t.name)}
+            onSave={() => runCloseSave(handleSaveAndCloseWindow)}
+            dirtyNames={tabBarItems.filter((tab) => tab.dirty).map((tab) => tab.label ?? tab.name)}
           />
         </Suspense>
       )}
@@ -3020,7 +3158,7 @@ function AppContent() {
             onClose={() => updatePrompt.answer("cancel")}
             onDiscard={() => updatePrompt.answer("discard")}
             onSave={() => updatePrompt.answer("save")}
-            dirtyNames={tabBarItems.filter((t) => t.dirty).map((t) => t.name)}
+            dirtyNames={tabBarItems.filter((tab) => tab.dirty).map((tab) => tab.label ?? tab.name)}
           />
         </Suspense>
       )}
@@ -3033,8 +3171,8 @@ function AppContent() {
             isOpen={!!closeTabPrompt}
             onClose={cancelCloseTab}
             onDiscard={handleDiscardCloseTab}
-            onSave={handleSaveCloseTab}
-            dirtyNames={[closeTabPrompt.fileName]}
+            onSave={() => runCloseSave(handleSaveCloseTab)}
+            dirtyNames={[tabBarItems.find((tab) => tab.id === closeTabPrompt.id)?.label ?? closeTabPrompt.fileName]}
           />
         </Suspense>
       )}
@@ -3049,7 +3187,8 @@ function AppContent() {
           <ConflictDialog
             isOpen={!!conflictPrompt}
             fileName={conflictPrompt.fileName}
-            otherVersionKept={getFileHistory() && content.length <= MAX_SNAPSHOT_CHARS}
+            historyEnabled={getFileHistory()}
+            onDefer={deferConflict}
             onKeepMine={handleConflictKeepMine}
             onLoadFromDisk={handleConflictLoadFromDisk}
             onSaveCopy={handleConflictSaveCopy}
@@ -3103,6 +3242,11 @@ function AppContent() {
             items={fullPaletteItems}
             initialQuery={paletteSeed}
             lineCount={paletteLineCount}
+            onBeforeRun={IS_MOBILE ? preparePaletteCommand : undefined}
+            onGoToLine={hasFile ? (line) => {
+              beginLink();
+              revealNoteLine(filePath, line, !IS_MOBILE, mode === "split");
+            } : undefined}
             onClose={() => { setShowPalette(false); setPaletteSeed(undefined); }}
           />
         </Suspense>
@@ -3111,12 +3255,16 @@ function AppContent() {
         <Suspense fallback={null}>
           <GlobalSearch
             isOpen={showSearch}
-            directory={currentDirectory ?? (IS_MOBILE ? notesDir : null)}
-            onClose={() => { setShowSearch(false); setSearchSeed(undefined); }}
+            compactCovered={IS_MOBILE && (menuOpen || showFileExplorer || !!rightPanel)}
+            directory={currentDirectory}
+            onClose={closeSearch}
             initialQuery={searchSeed}
             onOpenResult={handleOpenSearchResult}
             onNotify={showToast}
             getOpenBuffer={getOpenBuffer}
+            getOpenBufferOwner={getOpenBufferOwner}
+            getDirtyPaths={getDirtyPaths}
+            getOpenPaths={getOpenPaths}
             setOpenBuffer={setOpenBufferUnlessReviewing}
           />
         </Suspense>
@@ -3125,6 +3273,8 @@ function AppContent() {
         <Suspense fallback={null}>
           <SettingsModal
             isOpen={showSettings}
+            onReady={handleSettingsReady}
+            coveredByConflict={!!conflictPrompt}
             onClose={closeSettings}
             initialSection={settingsSection}
           />
@@ -3149,6 +3299,7 @@ function AppContent() {
         const others = tabs.length > 1;
         return (
           <TabContextMenu
+            label={t("explorer.moreActions", { name: tabBarItems.find((entry) => entry.id === tabMenu.id)?.label ?? "" })}
             x={tabMenu.x}
             y={tabMenu.y}
             onClose={() => setTabMenu(null)}
@@ -3163,7 +3314,7 @@ function AppContent() {
               { label: t("tabBar.closeRight"), icon: "keyboard_tab", disabled: !hasRight, onClick: () => handleTabMenuAction("closeRight", tabMenu.id) },
               {
                 label: t("explorer.copyPath"), icon: "content_copy", dividerBefore: true, disabled: !menuPath,
-                onClick: () => { if (menuPath) navigator.clipboard.writeText(menuPath).then(() => showToast(t("toast.pathCopied"), "success"), () => showToast(t("toast.couldNotCopyPath"), "error")); },
+                onClick: () => { if (menuPath) void copyPath(menuPath); },
               },
               // "Reveal in folder" opens the OS file manager — desktop only.
               ...(!IS_MOBILE
@@ -3179,15 +3330,29 @@ function AppContent() {
         );
       })()}
 
+      </div>
+
       {/* Mobile Save-As name prompt. Mounted while a save location is pending;
           resolves with a notes-dir path, the Downloads sentinel, or null. */}
       {IS_MOBILE && saveAsRequest && (
         <SaveAsNameModal
           isOpen
+          key={saveAsRequest.id}
           defaultName={saveAsRequest.defaultName}
+          onReady={handleSaveAsReady}
+          onNameChange={invalidateName}
           notesPath={notesDir}
           onConfirm={handleSaveAsConfirm}
         />
+      )}
+
+      {/* Keep this outside the inert workspace until native close succeeds
+          or returns control. Modal also suppresses global edit shortcuts. */}
+      {handingOff && createPortal(
+        <Modal isOpen ariaLabel={t("common.loading")} initialFocusRef="panel" closeOnBackdrop={false} onClose={() => {}}>
+          <p role="status" className="p-5 text-sm text-[var(--text-primary)]">{t("common.loading")}</p>
+        </Modal>,
+        document.body,
       )}
 
       {/* Toast notifications */}

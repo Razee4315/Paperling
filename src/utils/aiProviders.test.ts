@@ -24,6 +24,8 @@ describe("matchProvider", () => {
 
     it("tolerates surrounding whitespace and trailing slashes", () => {
         expect(matchProvider("  https://api.openai.com/v1/chat/completions/ ")?.id).toBe("openai");
+        expect(matchProvider("https://API.OPENAI.COM:443/v1/chat/completions")?.id).toBe("openai");
+        expect(matchProvider("https://api.openai.com/v1/chat/completions?x-api-key=secret")).toBeNull();
     });
 
     it("matches LM Studio's default local server address", () => {

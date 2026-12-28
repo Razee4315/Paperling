@@ -2,6 +2,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, act, fireEvent, cleanup } from "@testing-library/react";
 import { FindBar, type FindController, type FindResult } from "./FindBar";
 
+const platform = vi.hoisted(() => ({ IS_MOBILE: false }));
+vi.mock("../utils/platform", async (original) => ({
+    ...await original<typeof import("../utils/platform")>(),
+    get IS_MOBILE() { return platform.IS_MOBILE; },
+}));
+
 // A recording mock controller. `results` maps a query to the match set it finds
 // so tests can assert what got searched/painted without a real editor or DOM.
 function mockController(over: Partial<FindController> = {}): FindController & {
@@ -29,8 +35,8 @@ function mockController(over: Partial<FindController> = {}): FindController & {
 }
 
 describe("FindBar", () => {
-    beforeEach(() => vi.useFakeTimers());
-    afterEach(() => { cleanup(); vi.useRealTimers(); });
+    beforeEach(() => { localStorage.clear(); vi.useFakeTimers(); });
+    afterEach(() => { cleanup(); vi.useRealTimers(); platform.IS_MOBILE = false; });
 
     const type = (value: string) =>
         act(() => { fireEvent.change(screen.getByLabelText("Find text"), { target: { value } }); });
@@ -81,6 +87,88 @@ describe("FindBar", () => {
         expect(c.search).toHaveBeenCalledTimes(2);
     });
 
+    it("invalidates active actions as soon as the document changes", () => {
+        const c = mockController({ supportsReplace: true, replaceActive: vi.fn(), replaceAll: vi.fn() });
+        const props = { controller: c, isOpen: true, initialMode: "replace" as const, onClose: () => {} };
+        const { rerender } = render(<FindBar {...props} revision={1} />);
+        type("a");
+        act(() => { vi.advanceTimersByTime(100); });
+        expect(screen.getByRole("button", { name: "Replace All" })).toBeEnabled();
+        rerender(<FindBar {...props} revision={2} />);
+        for (const name of ["Next match", "Previous match", "Replace", "Replace All"]) {
+            expect(screen.getByRole("button", { name })).toBeDisabled();
+        }
+        fireEvent.keyDown(screen.getByLabelText("Replace with"), { key: "Enter" });
+        expect(c.replaceActive).not.toHaveBeenCalled();
+        act(() => { vi.advanceTimersByTime(350); });
+        expect(screen.getByRole("button", { name: "Replace All" })).toBeEnabled();
+    });
+
+    it("keeps freshly searched literal replacements usable across their own prop echoes", () => {
+        let next = 1;
+        const replaceActive = vi.fn(() => {
+            const echo = ++next;
+            return { count: 1, activeIndex: 0, matchesRevision: (value: unknown) => value === echo };
+        });
+        const c = mockController({ supportsReplace: true, replaceActive });
+        const props = { isOpen: true, controller: c, initialMode: "replace" as const, onClose: () => {} };
+        const { rerender } = render(<FindBar {...props} revision={1} />);
+        type("a");
+        act(() => { vi.advanceTimersByTime(90); });
+        const field = screen.getByLabelText("Replace with");
+        fireEvent.keyDown(field, { key: "Enter" });
+        rerender(<FindBar {...props} revision={2} />);
+        fireEvent.keyDown(field, { key: "Enter" });
+        rerender(<FindBar {...props} revision={3} />);
+        expect(replaceActive).toHaveBeenCalledTimes(2);
+        expect(screen.getByRole("button", { name: "Replace" })).toBeEnabled();
+        act(() => { vi.advanceTimersByTime(400); });
+        expect(c.search).toHaveBeenCalledOnce();
+        rerender(<FindBar {...props} revision={4} />);
+        expect(screen.getByRole("button", { name: "Replace" })).toBeDisabled();
+    });
+
+    it("probes the new revision after a regex replacement even when a result claims an echo", async () => {
+        const isTooSlow = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        const replaceActive = vi.fn(() => ({ count: 1, activeIndex: 0, matchesRevision: () => true }));
+        const c = mockController({ supportsReplace: true, supportsRegex: true, replaceActive, isTooSlow });
+        const props = { isOpen: true, controller: c, initialMode: "replace" as const, onClose: () => {} };
+        const { rerender } = render(<FindBar {...props} revision={1} />);
+        fireEvent.click(screen.getByRole("button", { name: "Regex" }));
+        type("a");
+        await act(async () => { await vi.advanceTimersByTimeAsync(90); });
+        const field = screen.getByLabelText("Replace with");
+        fireEvent.keyDown(field, { key: "Enter" });
+        rerender(<FindBar {...props} revision={2} />);
+        fireEvent.keyDown(field, { key: "Enter" });
+        expect(replaceActive).toHaveBeenCalledOnce();
+        await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+        expect(isTooSlow).toHaveBeenCalledTimes(2);
+        expect(c.search).toHaveBeenCalledOnce();
+        expect(screen.getByText("Pattern too slow")).toBeInTheDocument();
+    });
+
+    it("removes private query and replacement text from persisted preferences", () => {
+        localStorage.setItem("paperling.find.state", JSON.stringify({ query: "old query", replacement: "old replacement", caseSensitive: true }));
+        const c = mockController({ supportsReplace: true });
+        render(<FindBar isOpen initialMode="replace" controller={c} revision={0} onClose={() => {}} />);
+        expect(screen.getByLabelText("Find text")).toHaveValue("");
+        type("personal text");
+        fireEvent.change(screen.getByLabelText("Replace with"), { target: { value: "more personal text" } });
+        act(() => { vi.advanceTimersByTime(400); });
+        expect(JSON.parse(localStorage.getItem("paperling.find.state")!)).toEqual({
+            caseSensitive: true, regex: false, showReplace: true,
+        });
+    });
+
+    it("distinguishes the highlight cap from Replace All scope", () => {
+        const c = mockController({ supportsReplace: true, search: () => ({ count: 10000, activeIndex: 0, capped: true }) });
+        render(<FindBar isOpen controller={c} revision={0} onClose={() => {}} />);
+        type("a");
+        act(() => { vi.advanceTimersByTime(100); });
+        expect(screen.getByRole("note")).toHaveTextContent(/Replace All/i);
+    });
+
     it("an open request seeds the query from the selection (FIND-06)", () => {
         const c = mockController();
         const { rerender } = render(<FindBar isOpen controller={c} revision={0} onClose={() => {}} openRequest={{ nonce: 0 }} />);
@@ -128,6 +216,79 @@ describe("FindBar", () => {
         expect(c.calls).toContain("clear");
     });
 
+    it("keeps Close beside the phone query, with one live count by the navigation buttons", () => {
+        platform.IS_MOBILE = true;
+        const onClose = vi.fn();
+        const c = mockController({ supportsReplace: true, supportsRegex: true });
+        render(<FindBar isOpen initialMode="replace" controller={c} revision={0} onClose={onClose} />);
+        type("a");
+        act(() => { vi.advanceTimersByTime(100); });
+        const query = screen.getByLabelText("Find text");
+        const close = screen.getByRole("button", { name: "Close find" });
+        const next = screen.getByRole("button", { name: "Next match" });
+        const count = screen.getByRole("status");
+        expect(screen.getByRole("dialog").style.maxWidth).toBe("");
+        expect(query.nextElementSibling).toBe(close);
+        expect(close.tabIndex).toBe(0);
+        expect(count.parentElement).toBe(next.parentElement);
+        expect(count.parentElement).not.toBe(query.parentElement);
+        expect(count).toHaveTextContent("1 of 3");
+        fireEvent.click(next);
+        expect(count).toHaveTextContent("2 of 3");
+        fireEvent.keyDown(screen.getByLabelText("Replace with"), { key: "Escape" });
+        expect(onClose).toHaveBeenCalledOnce();
+    });
+
+    it("keeps phone input and selection when tapping Find tools and returns from a collapsed replacement", () => {
+        platform.IS_MOBILE = true;
+        const c = mockController({ supportsReplace: true, supportsRegex: true });
+        render(<FindBar isOpen initialMode="replace" controller={c} revision={0} onClose={() => {}} />);
+        type("a");
+        act(() => { vi.advanceTimersByTime(100); });
+        const query = screen.getByLabelText("Find text") as HTMLInputElement;
+        const replacement = screen.getByLabelText("Replace with");
+        const next = screen.getByRole("button", { name: "Next match" });
+        expect(query).toHaveFocus();
+        query.select();
+        expect(fireEvent.mouseDown(next.querySelector("span")!)).toBe(false);
+        fireEvent.click(next);
+        expect(screen.getByRole("status")).toHaveTextContent("2 of 3");
+        expect(query).toHaveFocus();
+        expect([query.selectionStart, query.selectionEnd]).toEqual([0, 1]);
+
+        expect(fireEvent.mouseDown(replacement)).toBe(true);
+        replacement.focus();
+        fireEvent.change(replacement, { target: { value: "draft" } });
+        const hide = screen.getByLabelText("Hide replace");
+        expect(fireEvent.mouseDown(hide)).toBe(false);
+        fireEvent.click(hide);
+        expect(query).toHaveFocus();
+        fireEvent.click(screen.getByLabelText("Show replace"));
+        expect(screen.getByLabelText("Replace with")).toHaveValue("draft");
+
+        next.focus();
+        expect(fireEvent.mouseDown(hide)).toBe(true);
+        expect(next).toHaveFocus();
+    });
+
+    it("leaves desktop Find button focus to the browser", () => {
+        render(<FindBar isOpen controller={mockController()} revision={0} onClose={() => {}} />);
+        expect(screen.getByLabelText("Find text")).toHaveFocus();
+        expect(fireEvent.mouseDown(screen.getByTitle("Match case"))).toBe(true);
+    });
+
+    it("includes the visible Aa in the spoken toggle name and switches case sensitivity", () => {
+        const c = mockController();
+        render(<FindBar isOpen controller={c} revision={0} onClose={() => {}} />);
+        const toggle = screen.getByRole("button", { name: "Match case (Aa)", pressed: false });
+        expect(toggle).toHaveTextContent("Aa");
+        type("A");
+        fireEvent.click(toggle);
+        act(() => { vi.advanceTimersByTime(100); });
+        expect(toggle).toHaveAttribute("aria-pressed", "true");
+        expect(c.search).toHaveBeenLastCalledWith("A", { caseSensitive: true, regex: false });
+    });
+
     it("hides replace and regex when the controller doesn't support them", () => {
         const c = mockController({ supportsReplace: false, supportsRegex: false });
         render(<FindBar isOpen controller={c} revision={0} onClose={() => {}} />);
@@ -150,6 +311,21 @@ describe("FindBar", () => {
         expect(screen.getByLabelText("Replace with")).toBeInTheDocument();
         act(() => { fireEvent.click(screen.getByLabelText("Hide replace")); });
         expect(screen.queryByLabelText("Replace with")).not.toBeInTheDocument();
+    });
+
+    it("reveals the only match again in either direction without a new search", () => {
+        const setActive = vi.fn();
+        const c = mockController({ setActive });
+        render(<FindBar isOpen controller={c} revision={0} onClose={() => {}} />);
+        type("one");
+        act(() => { vi.advanceTimersByTime(90); });
+        setActive.mockClear();
+        fireEvent.click(screen.getByRole("button", { name: "Next match" }));
+        fireEvent.click(screen.getByRole("button", { name: "Previous match" }));
+        fireEvent.keyDown(screen.getByLabelText("Find text"), { key: "Enter" });
+        fireEvent.keyDown(screen.getByLabelText("Find text"), { key: "Enter", shiftKey: true });
+        expect(setActive.mock.calls).toEqual([[0, true], [0, true], [0, true], [0, true]]);
+        expect(c.search).toHaveBeenCalledTimes(1);
     });
 
     it("calls setActive(idx, false) on passive revision updates so selection isn't stolen while typing", () => {
@@ -179,7 +355,8 @@ describe("findSeedFromSelection", () => {
 });
 
 describe("slow patterns and button keys", () => {
-    afterEach(cleanup);
+    beforeEach(() => { localStorage.clear(); });
+    afterEach(() => { cleanup(); localStorage.clear(); });
     const controller = (over: Partial<FindController>): FindController => ({
         supportsReplace: true, supportsRegex: true, isValidPattern: () => true,
         search: vi.fn(() => ({ count: 2, activeIndex: 0 })), setActive: vi.fn(), clear: vi.fn(), ...over,

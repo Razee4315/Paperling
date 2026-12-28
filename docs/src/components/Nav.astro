@@ -15,13 +15,13 @@ const links = [
     <Brand />
     <nav class="desktop-nav" aria-label="Main navigation">
       {links.map(([p, l]) => (
-        <a href={url(p)} aria-current={path.startsWith(p) ? "page" : undefined}>
+        <a href={url(p)} aria-current={path === p ? "page" : path.startsWith(p) ? "location" : undefined}>
           {l}
         </a>
       ))}
       <a href={SITE.repo}>GitHub ↗</a>
     </nav>
-    <a class="button small" href={url("download/")}>
+    <a class="button small" href={url("download/")} aria-current={path === "download/" ? "page" : undefined}>
       <Icon name="download" /> Download
     </a>
     <details class="mobile-menu">
@@ -30,9 +30,9 @@ const links = [
       </summary>
       <nav aria-label="Mobile navigation">
         {links.map(([p, l]) => (
-          <a href={url(p)}>{l}</a>
+          <a href={url(p)} aria-current={path === p ? "page" : path.startsWith(p) ? "location" : undefined}>{l}</a>
         ))}
-        <a href={url("download/")}>Download</a>
+        <a href={url("download/")} aria-current={path === "download/" ? "page" : undefined}>Download</a>
         <a href={SITE.repo}>GitHub ↗</a>
       </nav>
     </details>
@@ -45,7 +45,8 @@ const links = [
       menu.open = false;
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && menu?.open) {
+    if (!e.isComposing && e.key === "Escape" && menu?.open) {
+      e.preventDefault();
       menu.open = false;
       menu.querySelector("summary")?.focus();
     }
@@ -53,5 +54,26 @@ const links = [
   document.addEventListener("click", (e) => {
     if (menu?.open && e.target instanceof Node && !menu.contains(e.target))
       menu.open = false;
+  });
+  // A desktop-sized window hides the disclosure. Don't redisplay a stale
+  // open menu when the user turns their phone back or increases text zoom.
+  const mobile = matchMedia("(max-width: 760px)");
+  mobile.addEventListener("change", () => {
+    if (!menu) return;
+    const focused = document.activeElement;
+    if (mobile.matches) {
+      if (focused?.closest(".desktop-nav"))
+        menu.querySelector("summary")?.focus({ preventScroll: true });
+      return;
+    }
+    menu.open = false;
+    if (!menu.contains(focused)) return;
+    const links = document.querySelectorAll<HTMLAnchorElement>(
+      ".desktop-nav a, .nav-inner > .button",
+    );
+    const target = focused instanceof HTMLAnchorElement
+      ? [...links].find((link) => link.href === focused.href)
+      : undefined;
+    (target ?? links[0])?.focus({ preventScroll: true });
   });
 </script>

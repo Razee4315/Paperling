@@ -28,6 +28,9 @@ describe("firstStrongDirection (BIDI-01)", () => {
     it("skips neutrals and uses the FIRST strong character", () => {
         expect(firstStrongDirection("123, — مرحبا hello")).toBe("rtl");
         expect(firstStrongDirection("  42 hello مرحبا")).toBe("ltr");
+        expect(firstStrongDirection("١٢٣، Report")).toBe("ltr");
+        expect(firstStrongDirection("، ١٢٣")).toBeNull();
+        expect(firstStrongDirection("١٢٣، مرحبا")).toBe("rtl");
     });
 
     it("returns null when there is no strong character", () => {
@@ -40,6 +43,9 @@ describe("lineDirection (markdown source lines)", () => {
     it("ignores markdown markers", () => {
         expect(lineDirection("# عنوان")).toBe("rtl");
         expect(lineDirection("- [ ] مهمة")).toBe("rtl");
+        expect(lineDirection("- [x] مهمة")).toBe("rtl");
+        expect(lineDirection("> 2. [X] משימה")).toBe("rtl");
+        expect(lineDirection("The [x] marker")).toBe("ltr");
         expect(lineDirection("> اقتباس")).toBe("rtl");
         expect(lineDirection("1. שלום")).toBe("rtl");
     });

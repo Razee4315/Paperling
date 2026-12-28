@@ -1,3 +1,5 @@
+import { pathSeparators } from "./tabsModel";
+
 /**
  * Cache of local preview images as object URLs, keyed by document folder +
  * relative path and validated against the file's mtime.
@@ -41,11 +43,15 @@ export interface LocalImageCacheDeps {
 
 /** Join a document folder and a validated relative path for a stat call. */
 export function joinImagePath(baseDir: string, relPath: string): string {
-    return `${baseDir.replace(/[/\\]+$/, "")}/${relPath}`;
+    // IMG-10. Locate trailing separators in the normalized path, then keep
+    // the original spelling for IPC. A POSIX folder can end in a backslash.
+    const end = pathSeparators(baseDir).replace(/\/+$/, "").length;
+    return `${baseDir.slice(0, end)}/${relPath}`;
 }
 
 export interface LocalImageCache {
-    (baseDir: string, relPath: string, mimeType: string): Promise<string>;
+    /** All copies in one export use the same token. A later export may supersede a stalled read. */
+    (baseDir: string, relPath: string, mimeType: string, refresh?: symbol): Promise<string>;
     retain: (url: string) => void;
     release: (url: string) => void;
 }
@@ -62,8 +68,9 @@ export function createLocalImageCache({
     preferEvictUnretained = false,
     now = Date.now,
 }: LocalImageCacheDeps): LocalImageCache {
-    const entries = new Map<string, { url: string; mtime: number | null; checkedAt: number }>();
-    const inFlight = new Map<string, Promise<string>>();
+    const entries = new Map<string, { url: string; mtime: number | null; checkedAt: number; refresh?: symbol }>();
+    type Lookup = { refresh: symbol | undefined; checked: boolean; replacement?: Promise<string> };
+    const inFlight = new Map<string, { state: Lookup; result: Promise<string> }>();
     const refCounts = new Map<string, number>();
     const pendingRevoke = new Set<string>();
 
@@ -110,22 +117,33 @@ export function createLocalImageCache({
         return false;
     }
 
-    const getLocalImageUrl = function getLocalImageUrl(baseDir: string, relPath: string, mimeType: string): Promise<string> {
+    const getLocalImageUrl = function getLocalImageUrl(baseDir: string, relPath: string, mimeType: string, refresh?: symbol): Promise<string> {
         const key = `${baseDir}\u0000${relPath}`;
+        // EXPORT-17. The first export can upgrade an ordinary pending stat.
+        // A different export must bypass a stalled stat or read on retry.
         const running = inFlight.get(key);
-        if (running) return running;
-        if (statTtlMs > 0) {
+        if (running && (!refresh || running.state.refresh === refresh ||
+            (!running.state.refresh && !running.state.checked))) {
+            if (refresh) running.state.refresh = refresh;
+            return running.result;
+        }
+        if (!running && (refresh || statTtlMs > 0)) {
             const hit = entries.get(key);
-            if (hit !== undefined && now() - hit.checkedAt < statTtlMs) {
-                // Touch LRU order without hitting IPC stat.
+            // Late copies of an already refreshed image share its bytes,
+            // but the ordinary preview TTL never satisfies a new export.
+            if (hit && (refresh ? hit.refresh === refresh : now() - hit.checkedAt < statTtlMs)) {
                 entries.delete(key);
                 entries.set(key, hit);
                 return Promise.resolve(hit.url);
             }
         }
-        const lookup = lookUp(key, baseDir, relPath, mimeType).finally(() => inFlight.delete(key));
-        inFlight.set(key, lookup);
-        return lookup;
+        const state: Lookup = { refresh, checked: false };
+        const result = lookUp(key, baseDir, relPath, mimeType, state).finally(() => {
+            if (inFlight.get(key)?.state === state) inFlight.delete(key);
+        });
+        if (running) running.state.replacement = result;
+        inFlight.set(key, { state, result });
+        return result;
     } as LocalImageCache;
 
     getLocalImageUrl.retain = (url: string) => {
@@ -146,24 +164,49 @@ export function createLocalImageCache({
         }
     };
 
-    async function lookUp(key: string, baseDir: string, relPath: string, mimeType: string): Promise<string> {
-        const mtime = await stat(joinImagePath(baseDir, relPath));
-        const checkedAt = now();
+    async function lookUp(key: string, baseDir: string, relPath: string, mimeType: string, state: Lookup): Promise<string> {
+        let mtime: number | null;
+        try {
+            mtime = await stat(joinImagePath(baseDir, relPath));
+        } catch (error) {
+            // A superseded stat cannot invalidate the newer export's URL.
+            if (state.replacement) return state.replacement;
+            // A rejected lookup invalidates the prior bytes. A null timestamp
+            // still means unknown and follows the normal cache policy below.
+            const stale = entries.get(key);
+            if (stale) {
+                entries.delete(key);
+                retireUrl(stale.url);
+            }
+            throw error;
+        }
+        if (state.replacement) return state.replacement;
+        state.checked = true;
         const hit = entries.get(key);
         if (hit !== undefined) {
             entries.delete(key);
-            // Unknown mtime (stat failed) keeps the cached copy rather than
-            // re-reading on every render; the read below surfaces real errors.
-            if (mtime === null || hit.mtime === mtime) {
-                hit.checkedAt = checkedAt;
+            // A late copy may join a focus check of bytes already refreshed
+            // by this export. A new token must still force an actual read.
+            if ((!state.refresh || hit.refresh === state.refresh) && (mtime === null || hit.mtime === mtime)) {
+                hit.checkedAt = now();
                 entries.set(key, hit);
                 return hit.url;
             }
             retireUrl(hit.url);
         }
-        const buf = await read(baseDir, relPath);
+        // Native reads cannot be cancelled. A late success or failure follows
+        // the replacement and cannot install a stale object URL in the cache.
+        let buf: ArrayBuffer;
+        try {
+            buf = await read(baseDir, relPath);
+        } catch (error) {
+            if (state.replacement) return state.replacement;
+            throw error;
+        }
+        if (state.replacement) return state.replacement;
         const url = createUrl(new Blob([buf], { type: mimeType }));
-        entries.set(key, { url, mtime, checkedAt });
+        // Grant the full handover window even after a slow native read.
+        entries.set(key, { url, mtime, checkedAt: now(), refresh: state.refresh });
         trim(key);
         return url;
     }

@@ -2,10 +2,12 @@ import { describe, it, expect } from "vitest";
 import { normalizeMarkdownFileName, joinNotesPath } from "./mobileFiles";
 
 describe("normalizeMarkdownFileName", () => {
-    it("passes clean names through and guarantees .md", () => {
+    it("keeps openable extensions and adds .md for a plain name", () => {
         expect(normalizeMarkdownFileName("My Note")).toBe("My Note.md");
         expect(normalizeMarkdownFileName("My Note.md")).toBe("My Note.md");
-        expect(normalizeMarkdownFileName("note.markdown")).toBe("note.markdown.md"); // .md is the contract
+        for (const ext of ["markdown", "mdown", "mkd", "mdx", "txt", "text", "htm", "html"]) {
+            expect(normalizeMarkdownFileName(`note.${ext}`)).toBe(`note.${ext}`);
+        }
         expect(normalizeMarkdownFileName("UPPER.MD")).toBe("UPPER.MD");
     });
 
@@ -18,6 +20,8 @@ describe("normalizeMarkdownFileName", () => {
     it("trims whitespace and leading dots", () => {
         expect(normalizeMarkdownFileName("  spaced  ")).toBe("spaced.md");
         expect(normalizeMarkdownFileName("..hidden")).toBe("hidden.md");
+        expect(normalizeMarkdownFileName("- .note.md . -")).toBe("note.md");
+        expect(normalizeMarkdownFileName(" . - . ")).toBe("Untitled.md");
     });
 
     it("falls back to Untitled.md for unusable input", () => {
@@ -37,8 +41,14 @@ describe("joinNotesPath", () => {
         expect(joinNotesPath("/data/data/app/files/notes", "Hello")).toBe("/data/data/app/files/notes/Hello.md");
     });
 
-    it("tolerates a trailing separator on the dir", () => {
+    it("keeps POSIX separators and treats a backslash as part of a POSIX folder name", () => {
         expect(joinNotesPath("/notes/", "Hello")).toBe("/notes/Hello.md");
+        expect(joinNotesPath("/notes/drafts\\", "Hello")).toBe("/notes/drafts\\/Hello.md");
+    });
+
+    it("keeps the Windows Notes path intact for Copy path with or without a trailing separator", () => {
+        expect(joinNotesPath("C:\\Notes", "Phone draft")).toBe("C:\\Notes\\Phone draft.md");
+        expect(joinNotesPath("C:\\Notes\\", "Phone draft")).toBe("C:\\Notes\\Phone draft.md");
     });
 
     it("returns null without a directory (caller should keep the dialog closed)", () => {

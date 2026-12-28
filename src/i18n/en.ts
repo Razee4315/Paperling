@@ -35,6 +35,8 @@ const en = {
     // The language switcher itself lives in Settings → Appearance.
     // Confirmation/explanatory dialogs and the crash screen.
     dialog: {
+        installing: "Installing update…",
+        restartFailed: "Update installed. Please restart Paperling manually.",
         unsavedTitle: "Unsaved Changes",
         filesUnsaved: "{count} files have unsaved changes",
         changesLost: "Your changes will be lost",
@@ -102,6 +104,19 @@ const en = {
     // Transient notifications (toasts). Kept together: they are read in passing
     // and share a voice, so they should be translated as one set.
     toast: {
+        workspaceIncomplete: "Some folders could not be checked. Open the note from Files to avoid creating a duplicate.",
+        targetOpen: "“{name}” is open in another tab or being saved. Choose another name.",
+        editedDuringSave: "The note changed while saving. Review your latest edits before closing.",
+        saveInProgress: "A save is still in progress. Try again when it finishes.",
+        changedAgain: "This file changed again. Review it before choosing a version.",
+        backupLimited: "Some drafts couldn’t be backed up. Save your work before leaving Paperling.",
+        savePaused: "Saving is paused until you resolve the conflict or use Save As.",
+        fullscreenFailed: "Could not change fullscreen mode",
+        imageDropChanged: "The note changed while the image was being imported. No link was inserted.",
+        exportChanged: "This note changed while preparing the export. Try again.",
+        exportDestinationChanged: "The destination changed before the {format} export finished. Choose where to save again.",
+        encodingAmbiguous: "Saving in {encoding} could change the text when this file is reopened. Save as UTF-8 instead?",
+        historySaveFailed: "File history couldn’t save your current text. Continue and replace it anyway?",
         saved: "Saved",
         fileSaved: "File saved",
         couldNotSaveNameToDownloads: "Could not save {name} to Downloads",
@@ -111,10 +126,10 @@ const en = {
         couldNotCreateNote: "Could not create note",
         noAnchor: "No \"{anchor}\" in this note",
         invalidWikilink: "Invalid wikilink target: [[{target}]]",
-        notesOnly: "Only notes can be opened from the editor. Use Reader mode for other files.",
+        notesOnly: "This link can’t be opened here. Open the file in its original app.",
         noHeading: "No \"{target}\" heading in this note",
         imagePasted: "Image pasted successfully!",
-        exportIncomplete: "Some images or diagrams weren't ready and may be missing. Scroll through the note once, then try again.",
+        exportIncomplete: "Export stopped because the page, images or diagrams were not ready. Try again after the page finishes loading.",
         exportTabChanged: "Export stopped because another note was opened. Go back and try again.",
         exportedAs: "Exported as {format}",
         exportFailed: "Failed to export {format}",
@@ -164,7 +179,7 @@ const en = {
         backlinksNeedSave: "Save the note first: other notes link to it by its name",
         historyNeedsSave: "Save the file first: history starts once it's on disk",
         reviewAiFirst: "Finish reviewing the AI changes first",
-        versionRestored: "Version restored. Save to keep it, or undo to go back",
+        versionRestored: "Version restored. Your usual autosave setting applies.",
         imageImported: "Image added to ./images/",
         imageDropSaveFirst: "Save this note first before dropping images into it",
         autosaveRetry: "{message} Your text is still here, and Paperling keeps trying.",
@@ -177,6 +192,8 @@ const en = {
 
     // The file panel (explorer) in the left sidebar.
     explorer: {
+        pathInUse: "An open note or pending save is using this location. Wait for saves to finish or close the note and try again.",
+        invalidName: "Enter a file name without a path.",
         ariaLabel: "File explorer",
         up: "Go up one folder",
         upTitle: "Go up",
@@ -243,6 +260,15 @@ const en = {
 
     // Cross-file search and replace.
     search: {
+        partial: "Some notes could not be searched. Results may be incomplete.",
+        scope: "Search checks up to 5,000 notes, skips hidden entries and files over 5 MB, and lists up to 50 matching lines per file. Replace affects every match in listed files.",
+        changed: "{name} changed during the operation. Review the results and try again.",
+        stopped: (p: Record<string, string | number>) => `Stopped after ${p.count} file${Number(p.count) === 1 ? "" : "s"}.`,
+        cancelled: "Cancelled. No files changed.",
+        limitedLines: "Only some matching lines are shown.",
+        limit: "This replacement is too large to undo safely. Narrow the search.",
+        more: "Show more results",
+        backToResults: "Back to search results",
         ariaLabel: "Search in files",
         placeholderFolder: "Search across files in this folder…",
         placeholderNoFolder: "Open a file first to search its folder",
@@ -263,14 +289,15 @@ const en = {
         replaceAll: "Replace all in files…",
         capped: "Showing the first {max} files — results are capped, so a replace won't reach every file. Narrow the search to be sure.",
         replacedIn: (p: Record<string, string | number>) => `Replaced in ${p.count} file${Number(p.count) === 1 ? "" : "s"}.`,
+        undoAvailable: (p: Record<string, string | number>) => `Undo available for ${p.count} file${Number(p.count) === 1 ? "" : "s"}.`,
         undoneIn: (p: Record<string, string | number>) => `Undid the replace in ${p.count} file${Number(p.count) === 1 ? "" : "s"}`,
-        undoneSkipped: (p: Record<string, string | number>) => ` — ${p.count} changed since and ${Number(p.count) === 1 ? "was" : "were"} left as is`,
+        undoneSkipped: (p: Record<string, string | number>) => ` — ${p.count} file${Number(p.count) === 1 ? "" : "s"} left as is`,
         hint: "Type to search every note (.md, .txt) in this folder and its subfolders.",
         searching: "Searching…",
         noMatches: "No matches.",
         matchesIn: (p: Record<string, string | number>) => `${p.matches} match${Number(p.matches) === 1 ? "" : "es"} in ${p.files} file${Number(p.files) === 1 ? "" : "s"}`,
         replacedMatches: (p: Record<string, string | number>) => `Replaced ${p.matches} match${Number(p.matches) === 1 ? "" : "es"} in ${p.files} file${Number(p.files) === 1 ? "" : "s"}`,
-        openInTabs: " ({count} open in tabs: edited in the editor, unsaved)",
+        openInTabs: (p: Record<string, string | number>) => ` (${p.count} open tab${Number(p.count) === 1 ? "" : "s"} edited without saving)`,
     },
 
     // The Ctrl+P palette.
@@ -343,6 +370,8 @@ const en = {
     // The counts and the reading time are functions because they inflect
     // (English "1 word" / "3 words"); Chinese does not.
     statusBar: {
+        notSaved: "Not saved yet",
+        firstSave: "Choose where to save this note",
         bar: "Status bar",
         filesTitle: "Files in this folder ({shortcut})",
         openExplorer: "Open file explorer",
@@ -413,6 +442,7 @@ const en = {
 
     // The open-file tab strip.
     tabBar: {
+        keyboardHelp: "Use the left and right arrow keys to switch files. Press Delete to close the selected file.",
         openFiles: "Open files",
         unsavedName: "{name} (unsaved changes)",
         closeNamed: "Close {name}",
@@ -465,10 +495,13 @@ const en = {
 
     // Earlier versions of the open file (HIST-01).
     history: {
+        cleanupFailed: "File history cleanup failed. Older copies may remain on this device. Recording pauses until cleanup succeeds.",
+        recordFailed: "Could not save a local history copy. Check available storage.",
+        tooLarge: "This note is too large for file history.",
         title: "File history: {name}",
         menuLabel: "File history",
         hint: "Kept on this device. Red is what the version had, green is what you've added since.",
-        empty: "No earlier versions yet. Paperling keeps a copy each time this file is opened or saved.",
+        empty: "No earlier versions yet. With file history on, Paperling keeps earlier versions here when space allows.",
         failed: "The earlier versions could not be read. Close this window and try again.",
         versions: "Versions",
         opened: "Opened",
@@ -502,6 +535,7 @@ const en = {
     //   group.* - section headings, shared by both
 
     shortcuts: {
+        reserved: "This shortcut is reserved. Choose another combination.",
         title: "Keyboard Shortcuts",
         filterPlaceholder: "Filter shortcuts…",
         filterAria: "Filter shortcuts",
@@ -590,7 +624,7 @@ const en = {
             toggleOutlineLong: "Toggle outline",
             openSettingsLong: "Open settings",
             cheatsheetLong: "Show this cheatsheet",
-            aiAssist: "AI assist on selection (also: ✨ toolbar button, command palette)",
+            aiAssist: "AI assist on selection (also: AI toolbar button, command palette)",
             boldLong: "Bold (toggle)",
             italicLong: "Italic (toggle)",
             blockquoteLong: "Toggle blockquote on line",
@@ -623,6 +657,7 @@ const en = {
 
     // Window chrome, the New/Open/Edit/Export row and the window buttons.
     titleBar: {
+        restore: "Restore window",
         dropHint: "— drop a .md file or ",
         edited: "— Edited",
         newFile: "New file",
@@ -654,6 +689,13 @@ const en = {
     },
 
     settings: {
+        aiStatusOff: "Off",
+        aiKeyRequired: "Enter an API key for this provider.",
+        saveFailed: "Could not save this preference. Check available storage and try again.",
+        cssLimit: "Limit reached. Custom CSS can be up to {count} characters.",
+        aiClearKey: "Remove saved API key",
+        aiConfirmKeyHint: "Check the full address before allowing Paperling to use your previous API key here.",
+        aiConfirmKey: "Use previous key here",
         title: "Settings",
         close: "Close settings",
         searchPlaceholder: "Search…",
@@ -670,16 +712,18 @@ const en = {
         language: "Language",
         languageSystem: "Follow system ({language})",
         languageHint: "The language of buttons, menus and messages. Your notes are never translated.",
+        languageUnavailable: "Could not load this language. Using English for now. Select the language again to retry.",
 
         // Settings-search synonyms, per section (SET-05). Kept lowercase; the
         // search lowercases the query. Translated so Chinese users can search
         // in Chinese ("主题", "自动保存", …).
         keywords: {
             appearance: "theme dark light paper dracula graphite nord midnight accent color colour font typeface custom font size text large small language interface system auto english chinese spanish español french français german deutsch japanese 日本語 korean 한국어 portuguese português",
-            editor: "file history versions backup recover restore custom css style stylesheet fold folding arrows collapse typewriter toolbar word wrap live preview hide markdown symbols syntax spell check vim auto close auto-close brackets quotes parentheses pairs matching autosave auto save open files in reader mode readable line length preview width column zen mode text direction right to left rtl ltr arabic hebrew persian urdu ctrl shift chord",
+            editor: "file history versions backup recover restore custom css style stylesheet fold folding arrows collapse typewriter toolbar word wrap live preview hide markdown symbols syntax spell check vim auto close auto-close brackets quotes parentheses pairs matching autosave auto save open files in reader mode readable line length preview width column zen mode text direction right to left rtl ltr arabic hebrew persian urdu",
             shortcuts: "shortcuts keyboard keybindings key bindings hotkeys rebind disable new file open save close tab palette go to line toggle split zen fullscreen explorer outline search settings bold italic link blockquote find replace select next occurrence text direction rtl ltr right to left ctrl shift",
             ai: "ai assistant endpoint model api key provider chat history openai ollama anthropic",
-            about: "about version update tour guide help license",
+            about: "about version license licence",
+            tour: "tour guide help",
         },
 
         theme: "Theme",
@@ -706,6 +750,8 @@ const en = {
         fontSizeMedium: "Medium",
         fontSizeLarge: "Large",
         fontSizeXlarge: "Extra large",
+        zoomHint: "At 100%, Reader and Edit use your selected font size.",
+        moreMatches: "This section also has matching settings.",
 
         folding: "Fold arrows",
         foldingHint: "Show arrows beside headings, lists and code blocks to collapse them",
@@ -730,11 +776,12 @@ const en = {
         openInReader: "Open files in reader mode",
         openInReaderHint: "Every file opens read-first; editing stays one click away",
         reopenSession: "Reopen last session on launch",
-        reopenSessionHint: "Restore saved tabs on startup. Unsaved work is always recovered",
+        reopenSessionHint: "Reopen saved tabs at startup. Draft recovery runs even when this is off. Storage limits and the time of the last backup can affect what comes back.",
         keepHistory: "Keep file history",
-        keepHistoryHint: "Keep earlier versions of your files on this device for 30 days. To see them, choose File history in the ⋯ menu",
+        keepHistoryHint: "File history in the ⋯ menu shows up to 40 versions per file from the past 30 days. Older copies may remain on this device until cleanup succeeds.",
         clearHistory: "Clear file history",
-        clearHistoryHint: "Delete every saved version. Your files aren't touched",
+        clearHistoryHint: "Delete local versions without changing your files. Turn history off first to stop keeping new versions.",
+        clearHistoryFailed: "Could not confirm deletion. Earlier versions may still be on this device. Try again.",
         clear: "Clear",
         cleared: "Cleared",
         readableLength: "Readable line length",
@@ -748,8 +795,9 @@ const en = {
         readerEditingHint: "Double-click text while reading to change it right there. Tables, images, code blocks and callouts are changed in Edit",
         remoteImages: "Load remote images",
         remoteImagesHint: "Show HTTPS images and badges. Image hosts can see your IP address",
+        remoteImagesSession: "Remote images are off for this session. Paperling couldn’t confirm the saved setting. Check it again after restarting.",
         zenMode: "Zen mode",
-        zenModeHint: "Just the page. Ctrl+E edits, F9 exits.",
+        zenModeHint: "Hide the toolbars and panels. Choose Normal at the top to leave Zen mode.",
 
         // Editor-section headings (SET-06): the switches are grouped, and a
         // group disappears when the search filters all its rows out.
@@ -767,55 +815,53 @@ const en = {
         directionRtl: "RTL",
 
         aiEnable: "Enable AI",
-        aiEnableHint: "Off until you turn it on. Your request then goes to the AI service you enter below: from the AI panel with the whole open note and recent chat, from the selection toolbar with only the selected text. Switch it off here at any time.",
-        aiAnimateIcon: "Animate the AI icon",
-        aiAnimateIconHint: "Shimmer on the title-bar AI button; off shows it as plain text",
-        aiIntroBefore: "Connect an AI service to rewrite, shorten, expand, continue or translate your text. Open it while editing with ",
+        aiEnableHint: "Off by default. The AI panel sends your request, recent chat, and up to 100,000 characters each from the open note and your selection. The selection toolbar sends your request and selected text. Turn AI off here at any time.",
+        aiAnimateIcon: "Animate the AI button",
+        aiAnimateIconHint: "Briefly emphasize the AI button when the panel opens.",
+        aiIntroBefore: "Connect an AI service to rewrite, shorten, expand or translate text. Open it while editing with ",
         aiIntroBetween: ", the ",
         aiIntroAfter: " toolbar button, or the command palette.",
         aiStatusInvalidEndpoint: "Invalid endpoint",
         aiStatusInsecure: "Insecure endpoint",
-        aiStatusReady: "Ready",
+        aiStatusReady: "Configured",
         aiStatusUnconfigured: "Not configured",
         aiProvider: "Provider",
         aiProviderPresets: "AI provider presets",
-        aiProviderHint:
-            "Pick a provider to fill in the endpoint and model; then just paste your API key. Any other OpenAI-compatible endpoint works too, entered below.",
+        aiProviderHint: "Choose a preset to fill in the endpoint and model, or enter an OpenAI-compatible chat endpoint and model below. Add a key if required.",
         aiProviderNameGemini: "Google Gemini",
         aiProviderNameOpenai: "OpenAI",
         aiProviderNameOllama: "Ollama (local)",
         aiProviderNameLmstudio: "LM Studio (local)",
-        aiKeyHintGemini: "Get a free key at aistudio.google.com/apikey and paste it above.",
+        aiProviderNameRapidmlx: "Rapid-MLX (local)",
+        aiKeyHintGemini: "Create a key at aistudio.google.com/apikey and paste it above.",
         aiKeyHintOpenai: "Create a key at platform.openai.com/api-keys and paste it above.",
-        aiKeyHintOllama: "No key needed. Everything stays on your machine.",
-        aiKeyHintLmstudio:
-            "No key needed. Start the server in LM Studio's Developer tab; set Model to the loaded model's API identifier if requests are rejected.",
+        aiKeyHintOllama: "A local Ollama server usually needs no key. Check the endpoint and model before sending private notes.",
+        aiKeyHintLmstudio: "Start the server in LM Studio’s Developer tab. Set Model to the loaded model’s API identifier. Enter a key if your server requires one.",
+        aiKeyHintRapidmlx: "On a Mac with Apple silicon, you can start a local server by running rapid-mlx --no-telemetry serve qwen3.5-4b-4bit --port 8000",
         aiEndpoint: "Endpoint URL",
         aiEndpointPlaceholder: "https://api.openai.com/v1/chat/completions",
-        aiEndpointInvalid: "Must be a valid http:// or https:// URL.",
+        aiEndpointInvalid: "Use an HTTP or HTTPS address without credentials. Put secrets in the API key field. The only supported query parameter is api-version.",
         aiEndpointInsecure:
             "An API key would be sent unencrypted to this host. Use https://, or clear the key if this server does not need one.",
         aiModel: "Model",
         aiModelPlaceholder: "gpt-4o-mini, claude-haiku-4-5, llama3, …",
         aiApiKey: "API key",
         aiApiKeyNeeded: "paste your {provider} API key",
-        aiApiKeyOptional: "(optional for local providers)",
-        aiApiKeyNotNeeded: "(not needed for this provider)",
+        aiApiKeyOptional: "If your service requires a key",
+        aiApiKeyNotNeeded: "If your local server requires a key",
         aiHistoryDepth: "Chat history depth",
-        aiHistoryHint:
-            "How many previous chat turns are sent with each AI panel message. Lower saves tokens; 0 makes every message start fresh. The document itself is always attached only to the newest message.",
+        aiHistoryHint: "How many complete exchanges to send with each message. Set this to 0 to omit earlier messages. The panel still sends the current note and can save chats on this device.",
         aiClearChats: "Delete all AI chats",
-        aiKeyNotStored: "Your API key could not be saved in the system keychain. It works until you close Paperling.",
-        aiKeyNotDeleted: "Your API key could not be deleted from the system keychain and is still stored there. Restart Paperling and clear the field again.",
+        aiKeyNotStored: "Could not save your API key in the system keychain. You may need to enter it again after restarting Paperling.",
+        aiKeyNotDeleted: "Could not confirm that the API key was deleted. Try “Remove saved API key” again.",
         clearFailed: "Could not delete it. Close Paperling, open it and try again.",
         aiTest: "Test connection",
         aiTesting: "Testing…",
         aiTestOk: "✓ Connection OK",
-        aiPrivacyLead: "Plain-http endpoints are ",
+        aiPrivacyLead: "HTTP requests are ",
         aiPrivacyUnencrypted: "unencrypted",
-        aiPrivacyMid: " — your API key is never sent over http to a non-local host. For private notes, use a local provider (e.g. Ollama at ",
-        aiPrivacyTail:
-            ") so nothing leaves your machine. The API key is stored in your operating system's keychain (Windows Credential Manager, macOS Keychain, or Linux Secret Service), not in plaintext.",
+        aiPrivacyMid: ". Paperling only sends API keys over HTTPS or to a loopback address. For a local service, check the address (e.g. Ollama at ",
+        aiPrivacyTail: ") and whether it forwards requests. Paperling uses the system keychain when available. Otherwise a new key is kept only for this session.",
 
         aboutTagline: "A no-setup Markdown reader and editor",
         aboutBuiltWith: "Built with Tauri + React + TypeScript.",
@@ -851,23 +897,23 @@ const en = {
         stepWelcomeBody: "I'm the paperling this app is named after. Want a quick look around? It takes about 15 seconds, and you can replay it anytime from the command palette.",
         stepWelcomeAlt: "Paperling mascot waving hello",
         stepModeTitle: "Read it, or edit it",
-        stepModeBodyMobile: "Notes open ready to read. Tap Edit to change the text, and Read to come back.",
-        stepModeBodyDesktop: "Notes open ready to read. This switch ({shortcut}) changes between reading, side by side, and the editor. To fix a single sentence, just double-click it while reading.",
+        stepModeBodyMobile: "Tap Edit to change the text and Read to see the result.",
+        stepModeBodyDesktop: "Switch between Reader and Edit{shortcut} in the tab row. Choose Split{split} to see both side by side.",
         stepModeAlt: "A pencil",
         stepSaveTitleAuto: "Saved for you",
         stepSaveTitleManual: "Saving",
-        stepSaveBodyAutoMobile: "Paperling saves a moment after you stop typing. A brand-new note asks once where it should live.",
-        stepSaveBodyAutoDesktop: "Paperling saves a moment after you stop typing, and this light shows it. A brand-new note asks once where it should live.",
-        stepSaveBodyManualMobile: "The dot next to the note's name shows unsaved changes. Save is in the menu; Autosave can be turned on in Settings.",
-        stepSaveBodyManualDesktop: "This light shows whether your changes are saved. Click it, press Save, or use {shortcut}. Autosave can be turned on in Settings.",
+        stepSaveBodyAutoMobile: "Tap Save at the top to choose where your new note belongs. After that, Paperling can save when you pause typing.",
+        stepSaveBodyAutoDesktop: "Save a new note once to choose where it belongs. After that, Paperling saves when you pause typing. This light shows the status.",
+        stepSaveBodyManualMobile: "A dot beside the name means you have unsaved changes. Tap Save at the top or turn on Autosave in Settings.",
+        stepSaveBodyManualDesktop: "This light shows whether your changes are saved. Click it to save changes or choose Save{shortcut}. Turn on Autosave in Settings.",
         stepSaveAlt: "A check mark badge",
         stepLookTitle: "Make it yours",
         stepLookBodyMobile: "Theme, font and text size are in Settings, in the menu at the top left.",
-        stepLookBodyDesktop: "Theme, font and text size live here. {zoomIn} and {zoomOut} zoom the text any time.",
+        stepLookBodyDesktop: "Choose a theme, font and text size here. You can also zoom the text{zoom}.",
         stepLookAlt: "Theme colour swatches",
-        stepMoreTitle: "Everything else is one box away",
-        stepMoreBodyMobile: "Files and the outline are in the bottom bar. Search, export and the rest are behind the magnifier at the top.",
-        stepMoreBodyDesktop: "Files, the outline, search across notes, export and the rest are in the command palette: {shortcut}.",
+        stepMoreTitle: "Find more actions",
+        stepMoreBodyMobile: "Files and Outline are at the bottom. Find searches this note. For more actions, open Menu at the top left and choose All commands…",
+        stepMoreBodyDesktop: "Use the command palette{shortcut} to find Files, Outline and folder search. To export Markdown, use Export in the title bar.",
         stepMoreAlt: "Command palette illustration",
         stepDoneTitle: "That's it, you're ready!",
         stepDoneBody: "Want to try things out? The interactive guide is a real note with math, diagrams and tables to play with. You can replay this tour anytime from the command palette.",
@@ -875,13 +921,15 @@ const en = {
     },
 
     conflict: {
+        historyUnavailable: "File history couldn’t keep the other version. Continue and discard it? Save a copy first if you need both.",
+        keepEditing: "Keep editing without saving",
         title: "File changed on disk",
         subtitle: "{name} was modified by another program",
         body: "You have unsaved edits, and the file on disk is now different. Choose which version wins — until you decide, autosave and manual save are paused. “Save a copy…” keeps your edits in a new file without choosing.",
         saveCopy: "Save a copy…",
         loadFromDisk: "Load from disk",
         keepMine: "Keep my version",
-        bothKept: "Nothing gets lost: the version you don't pick stays in File history.",
+        bothKept: "Paperling will try to keep the other version in File history. You’ll be warned if it can’t.",
     },
 
     moreMenu: {
@@ -909,6 +957,9 @@ const en = {
     },
 
     welcome: {
+        pinRecentAria: "Pin {name}",
+        pinned: "Pinned",
+        deviceCopy: "Working copy",
         tagline: "A no-setup Markdown reader and editor",
         openMobile: "Open",
         openDesktop: "Open file",
@@ -927,9 +978,9 @@ const en = {
         dragAfter: " for shortcuts",
         recentFoldersAria: "Recent folders",
         recent: "Recent",
-        clearAllAria: "Clear all recent files",
-        clearAllTitle: "Clear all recents",
-        clearAll: "Clear all",
+        clearAllAria: "Clear recent files, including pinned files. Folders stay listed.",
+        clearAllTitle: "Clear recent files, including pinned files. Folders stay listed.",
+        clearAll: "Clear recent files",
         missing: "missing",
         missingTitle: "{path} (missing)",
         removeRecentAria: "Remove {name} from recents",
@@ -945,6 +996,7 @@ const en = {
     },
 
     findBar: {
+        capped: "Showing the first {count} matches. Replace All includes the rest.",
         dialogReplaceAria: "Find and replace",
         dialogFindAria: "Find in document",
         hideReplace: "Hide replace",
@@ -992,6 +1044,8 @@ const en = {
 
     // The rendered note: its controls, images, properties card and the bar shown while editing text in Reader.
     preview: {
+        propertyConflict: "This property changed or can’t be saved safely. Check the source before continuing.",
+        propertyInvalid: "Enter a valid number or press Escape to discard this change.",
         copyCode: "Copy code",
         copyHeadingAria: "Copy link to \"{title}\"",
         copyHeadingTitle: "Copy link to this section",
@@ -1056,21 +1110,25 @@ const en = {
 
     // The source editor pane and the divider next to it.
     editor: {
+        singleSelection: "Choose one selection for this command.",
+        reviewFailed: "Could not load the review. Your note is unchanged.",
         ariaLabel: "Markdown text",
         splitAria: "Resize editor and preview panes",
-        splitTitle: "Drag to resize, double-click to reset",
+        splitTitle: "Drag or use arrow keys to resize. Double-click or press Enter to reset.",
         reviewTitle: "AI suggested changes",
         reviewHint: "accept or reject each below, or all at once:",
-        rejectAll: "Reject all",
-        acceptAll: "Accept all",
-        aiNotSetUp: "AI isn't set up yet: add an endpoint in Settings, AI section, to enable AI assist.",
+        rejectChange: "Reject",
+        acceptChange: "Accept",
+        rejectAll: "Reject remaining",
+        acceptAll: "Accept remaining",
+        aiNotSetUp: "AI isn't set up yet. Open Settings → AI and pick a service.",
         aiNeedsSelection: "Select some text to use AI assist.",
-        aiTextChanged: "The selected text changed while AI was working, so nothing was replaced. Use Insert, or run it again.",
+        aiTextChanged: "The selected text changed. Nothing was inserted or replaced. Copy the suggestion or select the text again.",
         saveBeforeImage: "Please save your file first before pasting images.",
         imageSaveFailed: "Failed to save image. Please try again.",
         hintSortLines: "Select two or more lines to sort",
         hintSelectText: "Select some text first",
-        hintAddHeadings: "Add some headings first",
+        hintAddHeadings: "Add a heading and place the cursor in the note body. Check that the table markers enclose only the generated links.",
         hintNothing: "Nothing to do here",
     },
 
@@ -1106,6 +1164,11 @@ const en = {
 
     // Why a file could not be opened or saved, and what to do next. ERR-01.
     fileError: {
+        deviceTooLarge: "This file exceeds the 50 MB limit. Try a smaller file.",
+        sourceReadOnly: "This file was opened read-only. Use Save As to keep your edits in a copy.",
+        sourceChanged: "The original changed outside Paperling. Use Save As to keep your edits, then reopen the original.",
+        unverified: "The provider could not confirm the save. Use Save As and check the original before trying again.",
+        recovered: "The save could not be verified. The previous version is in Notes as “{name}”. Save your edits as a copy.",
         openMissing: "Couldn't find \"{name}\". It may have been moved, renamed or deleted, or its drive isn't connected.",
         openDenied: "You don't have permission to open \"{name}\". Copy it to a folder of your own, then open the copy.",
         openInUse: "Another program is using \"{name}\". Close it there, then try again.",
@@ -1120,21 +1183,22 @@ const en = {
         saveTooLarge: "\"{name}\" is over the 50 MB limit, so it wasn't saved. Split it into smaller notes.",
         saveFailed: "Couldn't save \"{name}\": {message}",
         writeBackUnavailable: "Could not save back to the original file on this device. Use Save As to save a copy.",
-        writeBackFailed: "Could not save back to the original file",
-        writeBackTimeout: "Saving back to the original file timed out",
+        writeBackFailed: "Could not save back to the original file. Use Save As to keep your edits in a copy.",
+        writeBackTimeout: "Saving timed out. Check the original before trying again.",
         writeBackStartFailed: "Could not start saving back to the original file.",
-        downloadsTimeout: "Saving to Downloads timed out",
-        downloadsFailed: "Save failed",
+        downloadsTimeout: "Saving timed out. Check Downloads before trying again.",
+        downloadsFailed: "Could not save to Downloads. Check available storage and try again.",
         downloadsStartFailed: "Could not start saving to Downloads. Try again or restart Paperling.",
         downloadsBusy: "A Downloads save is already in progress",
     },
 
     // Why an AI request failed, and what to do next. AI-16.
     aiError: {
+        keyEcho: "The AI service sent your API key back in its reply. Paperling stopped the reply. Check the service address and replace the key.",
         notSetUp: "AI isn't set up yet. Open Settings → AI and pick a service.",
         badAddress: "The AI address isn't a valid link. It should start with https:// or http://. Check it in Settings → AI.",
         noModel: "No AI model is chosen. Add one in Settings → AI.",
-        key: "The AI service didn't accept your API key. Paste it again in Settings → AI.",
+        key: "The service rejected your API key. Check the service address in Settings → AI before entering a valid key.",
         modelMissing: "The AI service doesn't have the model \"{model}\". Check the model name in Settings → AI.",
         modelNotPulled: "Ollama doesn't have the model \"{model}\" yet. Run \"ollama pull {model}\" in a terminal, or pick another model in Settings → AI.",
         notFound: "There's no AI service at this address (404). Check the address in Settings → AI.",
@@ -1147,6 +1211,7 @@ const en = {
         timeout: "The AI service didn't answer within {seconds} seconds. Try again, or pick a faster model in Settings → AI.",
         dropped: "The connection dropped before the reply was finished. Try again.",
         tooLong: "The AI answer was too long and was stopped.",
+        imageSelection: "Select text without embedded images and try again.",
         empty: "The AI sent back an empty reply. Try again, or pick another model in Settings → AI.",
         openSettings: "Open settings",
         insecureKey: "Refusing to send your API key unencrypted to a remote host. Use an https:// endpoint, or clear the API key if this server does not need one.",
@@ -1154,6 +1219,19 @@ const en = {
 
     // The AI assistant side panel.
     aiPanel: {
+        otherContext: "This chat belongs to another note or service. Start a new chat to send a message.",
+        contextChanged: "What will be sent has changed. Check the details below and try again.",
+        attachedNote: "Includes this note",
+        attachedSelection: "Includes this note and selection",
+        priorTurns: "Prior exchanges ({count})",
+        imagesOmitted: "Embedded image data omitted.",
+        partialContext: "Some text is omitted. The note and selection each have a {count}-character limit.",
+        noEditsPartial: "Full replacement is unavailable because part of this note was omitted. Select the passage and request a specific edit.",
+        excludedReply: "This exchange won’t be included in future requests.",
+        replyReady: "Reply ready",
+        interrupted: "Reply interrupted. Try again to get a complete answer.",
+        archived: "This older chat exceeds the history limit. You can copy replies or delete the chat. Start a new chat to send a message.",
+        historyFailed: "Chat history could not be updated. Copy important messages before closing the panel.",
         title: "AI Assistant",
         close: "Close AI panel",
         resize: "Resize AI panel",
@@ -1188,7 +1266,7 @@ const en = {
         docChangedReview: "The document changed. Send again before reviewing a replacement.",
         reviewFull: "Review full reply as replacement document",
         sentTo: "Sent to {host}. AI can be wrong.",
-        staysLocal: "Stays on this computer. AI can be wrong.",
+        staysLocal: "Sent to a local service. AI can be wrong.",
         report: "Report",
         reportHint: "Report a harmful or wrong AI answer",
         editing: "Editing message. Sending replaces it and later replies.",

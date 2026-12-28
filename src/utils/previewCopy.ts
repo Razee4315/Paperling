@@ -1,3 +1,5 @@
+import { renderedPlainText } from "./richClipboard";
+
 /**
  * Clipboard content for a selection in the preview, without the UI chrome
  * that lives inside the rendered document.
@@ -16,7 +18,6 @@ const CHROME_SELECTOR = "button, .material-symbols-outlined, [data-copy-exclude]
 
 export function selectionFragment(range: Range, root: Element): HTMLElement {
     const fragment = range.cloneContents();
-    fragment.querySelectorAll(CHROME_SELECTOR).forEach((el) => el.remove());
 
     let content: Node = fragment;
     const start = range.commonAncestorContainer;
@@ -32,22 +33,27 @@ export function selectionFragment(range: Range, root: Element): HTMLElement {
     }
     const container = document.createElement("div");
     container.appendChild(content);
+    // A selection in the middle of an element brings the attributes of
+    // its ancestors too. Remove editing metadata after wrapping, including
+    // the original note/diagram source behind the selected visible text.
+    container.querySelectorAll(CHROME_SELECTOR).forEach((el) => el.remove());
+    // COPY-04. The localized title also contains the private note name. Keep just
+    // the selected label and its formatting, even inside a partial link.
+    container.querySelectorAll("a[data-wikilink], a[href^='wikilink:']").forEach((a) => {
+        a.replaceWith(...a.childNodes);
+    });
+    container.querySelectorAll("[data-md-src], [data-mermaid-source], [contenteditable], [data-wikilink], [data-reader-block], [data-placeholder], [role=button]").forEach((el) => {
+        for (const name of ["data-md-src", "data-mermaid-source", "data-reader-block", "data-placeholder",
+            "data-wikilink", "contenteditable", "role", "tabindex", "aria-multiline", "aria-label", "aria-haspopup", "spellcheck"]) {
+            el.removeAttribute(name);
+        }
+    });
     return container;
 }
 
-/** Plain text for the clipboard: innerText when laid out, textContent otherwise. */
+/** Use the same inert conversion as whole-note copy. No duplicate live images. */
 export function fragmentText(container: HTMLElement): string {
-    // innerText needs the node in the document to apply block/line breaks.
-    container.style.position = "fixed";
-    container.style.left = "-99999px";
-    container.style.contain = "layout style";
-    document.body.appendChild(container);
-    try {
-        return container.innerText ?? container.textContent ?? "";
-    } finally {
-        container.remove();
-        container.removeAttribute("style");
-    }
+    return renderedPlainText(container.innerHTML);
 }
 
 /**

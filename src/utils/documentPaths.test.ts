@@ -10,6 +10,14 @@ describe("workspace paths (#227)", () => {
         for (const root of ["/", "C:/", "C:\\", null]) expect(parentDirectory(root)).toBeNull();
         expect(parentDirectory("/notes/sub/file.md")).toBe("/notes/sub");
     });
+    it("stops at Windows share or extended drive roots and preserves POSIX names", () => {
+        expect(parentDirectory("\\\\server\\share\\file.md")).toBe("//server/share");
+        expect(parentDirectory("//server/share")).toBeNull();
+        expect(parentDirectory("\\\\?\\C:\\note.md")).toBe("//?/C:/");
+        expect(parentDirectory("\\\\?\\UNC\\server\\share")).toBeNull();
+        expect(parentDirectory("/a/b\\c.md")).toBe("/a");
+        expect(isPathWithin("/a/b\\c.md", "/a/b")).toBe(false);
+    });
     it("accepts every supported note suffix, including uppercase and text", () => {
         for (const path of ["C:/notes/NOTE.MD", "/a.markdown", "/a.txt", "/a.TEXT", "/a.mdx", "/a.Mdown", "/a.mkd"]) expect(isDocumentPath(path)).toBe(true);
         for (const path of ["/a.md.exe", "/folder", "/image.png"]) expect(isDocumentPath(path)).toBe(false);

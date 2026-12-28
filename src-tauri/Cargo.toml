@@ -1,6 +1,6 @@
 [package]
 name = "paperling"
-version = "1.5.0"
+version = "1.6.0"
 description = "A no-setup Markdown reader and editor"
 authors = ["Saqlain Abbas"]
 license = "Apache-2.0"
@@ -31,7 +31,7 @@ thiserror = "2"
 # explicitly: desktop builds used to receive them transitively from the
 # desktop-only crates, and the Android build — which compiles none of those —
 # broke on the very first CI run because of that hidden dependency.
-tokio = { version = "1", features = ["fs", "time", "sync", "macros", "rt"] }
+tokio = { version = "1", features = ["fs", "io-util", "time", "sync", "macros", "rt"] }
 # Native HTTP for AI requests (AI-01): the webview's fetch is cross-origin
 # from https://tauri.localhost, so most OpenAI-compatible servers fail the
 # CORS preflight, and plain-http LAN endpoints are blocked by CSP. reqwest
@@ -44,6 +44,16 @@ futures-util = "0.3"
 # Decoding of non-UTF-8 documents (text_encoding.rs). Already in the build
 # through reqwest's charset support, so no new crate is compiled.
 encoding_rs = "0.8"
+# Match the editor's Unicode search and compare on-disk bytes before a save.
+# These are already in the workspace lockfile through Tauri and its plugins.
+regex = "1"
+sha2 = "0.10"
+# Compare open file handles across Windows and Unix during final publication.
+same-file = "1"
+percent-encoding = "2"
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 # Desktop-only crates. Everything here either has no mobile backend or no
 # meaning on a phone; the `use` sites in lib.rs are gated with #[cfg(desktop)]
@@ -54,8 +64,8 @@ encoding_rs = "0.8"
 # second app (and racing it for the session-restore state).
 tauri-plugin-single-instance = "2"
 # OS keychain for the AI API key (SECURITY-01). Pure-Rust backends: Windows
-# Credential Manager, macOS Keychain, and Linux Secret Service (zbus + crypto-rust,
-# no system C libs needed at build time). Mobile stores the key in an
+# Credential Manager, macOS Keychain, and Linux Secret Service (synchronous
+# dbus-secret-service + crypto-rust). Mobile stores the key in an
 # app-private data file instead (commands.rs) — keyring has no mobile backend.
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 # Dev-tooling bridge for UI automation (screenshots, DOM inspection) from
@@ -79,6 +89,7 @@ windows = { version = "0.62", features = [
     "Storage",
     "Storage_Search", # StorageFolder is behind this one
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Threading",
     "Win32_UI_Shell",

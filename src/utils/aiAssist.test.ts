@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { isValidEndpoint, endpointLeaksKey, runAIAction, type AIConfig } from "./aiAssist";
 import { aiFetch } from "./aiTransport";
+import { t } from "../i18n";
 
 vi.mock("./aiTransport", () => ({ aiFetch: vi.fn() }));
 const mockAiFetch = vi.mocked(aiFetch);
@@ -23,6 +24,20 @@ describe("isValidEndpoint", () => {
     it("accepts http and https", () => {
         expect(isValidEndpoint("http://localhost:11434/v1/chat/completions")).toBe(true);
         expect(isValidEndpoint("https://api.openai.com/v1/chat/completions")).toBe(true);
+        expect(isValidEndpoint("https://example.test/v1?api-version=2025-01-01")).toBe(true);
+        expect(isValidEndpoint("https://example.test/v1?api-version=2025-01-01-preview")).toBe(true);
+        expect(isValidEndpoint("https://example.test/v1?api-version=v1beta")).toBe(true);
+    });
+
+    it("rejects credentials embedded in ordinary settings", () => {
+        expect(isValidEndpoint("https://user:secret@example.test/v1")).toBe(false);
+        expect(isValidEndpoint("https://example.test/v1?API_KEY=secret")).toBe(false);
+        expect(isValidEndpoint("https://example.test/v1?access-token=secret")).toBe(false);
+        expect(isValidEndpoint("https://example.test/v1?x-api-key=secret")).toBe(false);
+        expect(isValidEndpoint("https://example.test/v1?api-version=1&x-api-key=secret")).toBe(false);
+        expect(isValidEndpoint("https://example.test/v1?api-version=1&api-version=2")).toBe(false);
+        expect(isValidEndpoint("https://example.test/v1?api-version=secret")).toBe(false);
+        expect(isValidEndpoint("https://example.test/v1#secret")).toBe(false);
     });
     it("rejects other schemes and garbage", () => {
         expect(isValidEndpoint("ftp://x")).toBe(false);
@@ -63,6 +78,13 @@ describe("endpointLeaksKey", () => {
 });
 
 describe("runAIAction config guards", () => {
+    it("never sends or proposes replacing embedded images in a selection", async () => {
+        for (const text of ['<img src="data:image/png;base64,AAAA \nBBBB">', "![logo](data:image/png;base64,AAAA)"]) {
+            await expect(runAIAction("rewrite", text, cfg())).rejects.toThrow(/embedded image/i);
+            await expect(runAIAction("explain", text, cfg())).rejects.toThrow(/embedded image/i);
+        }
+        expect(mockAiFetch).not.toHaveBeenCalled();
+    });
     it("throws when endpoint missing", async () => {
         await expect(runAIAction("rewrite", "hi", cfg({ endpoint: "" }))).rejects.toThrow(/isn't set up yet/i);
     });
@@ -86,6 +108,10 @@ describe("runAIAction config guards", () => {
 });
 
 describe("runAIAction request handling", () => {
+    it("never returns a truncated rewrite when a nonstream response explicitly lacks a finish reason", async () => {
+        respond(200, { choices: [{ message: { content: "partial" }, finish_reason: null }] });
+        await expect(runAIAction("rewrite", "old text", cfg())).rejects.toThrow(/connection dropped/i);
+    });
     it("streams editor actions with a header-only budget and cancellation", async () => {
         const ctrl = new AbortController();
         const tokens = vi.fn();
@@ -96,14 +122,15 @@ describe("runAIAction request handling", () => {
             expect(opts.signal).toBe(ctrl.signal);
             opts.onStatus?.(200);
             opts.onChunk?.('data: {"choices":[{"delta":{"content":"Slow reply"}}]}\n');
+            opts.onChunk?.("data: [DONE]\n");
             return { status: 200, body: "" };
         });
         expect(await runAIAction("expand", "x", cfg(), ctrl.signal, tokens)).toBe("Slow reply");
         expect(tokens).toHaveBeenCalledWith("Slow reply");
     });
-    it("returns the OpenAI-style content on success", async () => {
-        respond(200, { choices: [{ message: { content: "  hello  " } }] });
-        await expect(runAIAction("rewrite", "x", cfg())).resolves.toBe("hello");
+    it("preserves Markdown indentation and hard line breaks on success", async () => {
+        respond(200, { choices: [{ message: { content: "    hello  \n" } }] });
+        await expect(runAIAction("rewrite", "x", cfg())).resolves.toBe("    hello  \n");
     });
 
     it("supports the Ollama native shape", async () => {
@@ -113,7 +140,7 @@ describe("runAIAction request handling", () => {
 
     it("maps a 401 to an actionable message", async () => {
         respond(401, "unauthorized");
-        await expect(runAIAction("rewrite", "x", cfg())).rejects.toThrow(/didn't accept your api key/i);
+        await expect(runAIAction("rewrite", "x", cfg())).rejects.toThrow(t("aiError.key"));
     });
 
     it("throws on an empty response", async () => {
@@ -121,11 +148,9 @@ describe("runAIAction request handling", () => {
         await expect(runAIAction("rewrite", "x", cfg())).rejects.toThrow(/empty reply/i);
     });
 
-    it("truncates a runaway response", async () => {
+    it("rejects a runaway response rather than inserting a partial replacement", async () => {
         respond(200, { choices: [{ message: { content: "a".repeat(300_000) } }] });
-        const out = await runAIAction("expand", "x", cfg());
-        expect(out.length).toBeLessThan(210_000);
-        expect(out.endsWith("[Response truncated]")).toBe(true);
+        await expect(runAIAction("expand", "x", cfg())).rejects.toThrow(/too long/i);
     });
 
     it("maps a transport timeout to the shared header budget", async () => {

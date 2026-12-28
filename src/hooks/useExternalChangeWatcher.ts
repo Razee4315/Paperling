@@ -1,9 +1,9 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { subscribeExternalChecks, type ExternalCheckTrigger } from "../utils/externalCheck";
 import { decideDiskChange } from "../utils/diskGuard";
-import { idleWriteToken, readTextFile, type FileEncoding } from "../utils/fileIO";
-import { samePath } from "../utils/tabsModel";
+import { adoptOpenedVersion, idleWriteToken, readTextFile, type FileEncoding } from "../utils/fileIO";
+import { pathKey, samePath } from "../utils/tabsModel";
 
 export interface ExternalFileData {
   path: string;
@@ -13,6 +13,8 @@ export interface ExternalFileData {
   line_count: number;
   modified: number;
   encoding?: FileEncoding;
+  revision?: string;
+  hadBom?: boolean;
 }
 
 export interface UseExternalChangeWatcherOptions {
@@ -51,8 +53,8 @@ export interface UseExternalChangeWatcherOptions {
  * buffer is clean, reload silently; if the buffer is dirty, warn that saving will
  * overwrite. EXT-01.
  *
- * `reload`/`onReloaded`/`onConflict` should be stable (useCallback); everything
- * else is read through refs so the focus listener mounts once.
+ * Keep a stat or reload alive across renders. Typing during the read must
+ * raise the conflict even if that render replaces the callbacks.
  */
 export function useExternalChangeWatcher({
   filePathRef,
@@ -65,29 +67,40 @@ export function useExternalChangeWatcher({
   onReloaded,
   onConflict,
 }: UseExternalChangeWatcherOptions): void {
+  const callbacks = useRef({ reload, onReloaded, onConflict });
+  useLayoutEffect(() => {
+    callbacks.current = { reload, onReloaded, onConflict };
+  }, [reload, onReloaded, onConflict]);
+
   useEffect(() => {
-    let checking = false;
+    let watching = true;
+    const checking = new Set<string>();
     const checkExternalChange = async (trigger: ExternalCheckTrigger) => {
       const path = filePathRef.current;
       // Bail before claiming the `checking` slot so an early return can never
       // strand it set (that would silently kill detection for the session).
-      if (!path || checking || isReviewActiveRef.current || conflictPendingRef?.current) return;
+      if (!path || checking.has(pathKey(path)) || isReviewActiveRef.current || conflictPendingRef?.current) return;
       // One of our own saves overlapping the stat would read as an external
       // change; skip this tick, the next one sees the recorded mtime. EXT-08.
       const writeToken = idleWriteToken();
       if (writeToken === null) return;
-      checking = true;
+      const key = pathKey(path);
+      checking.add(key);
       try {
         const known = knownMtimeRef.current ?? 0;
+        // EXT-28. A conflict can appear and be deferred while this request
+        // is waiting. Do not reopen the prompt or disturb an active review.
+        const stillChecking = () => watching && samePath(filePathRef.current, path)
+          && knownMtimeRef.current === known && idleWriteToken() === writeToken
+          && !conflictPendingRef?.current && !isReviewActiveRef.current;
         const info = await invoke<{ modified: number }>("get_file_info", { path });
-        if (idleWriteToken() !== writeToken) return;
         // The user switched documents during the stat, so this result belongs
         // to a tab that is no longer live. Comparing it against the new tab's
         // mtime made a newer file look changed: reload(path) dragged the user
         // back and replaced that tab's unsaved text with the disk version, and
         // a dirty new tab got a false conflict. The 1.5 s interval (EXT-07)
         // made this a routine race. The next tick checks the live file. EXT-11.
-        if (!samePath(filePathRef.current, path) || knownMtimeRef.current !== known) return;
+        if (!stillChecking()) return;
         const decision = decideDiskChange(known, info?.modified ?? 0);
         if (decision.kind === "unchanged") return;
         // A file reporting NO mtime at all can't be re-anchored here — every
@@ -101,9 +114,10 @@ export function useExternalChangeWatcher({
           let prefetched: ExternalFileData | undefined;
           if (decision.kind === "compare" && known > 0) {
             const disk = await readTextFile<ExternalFileData>(path, { recordHistory: false }).catch(() => null);
-            if (!samePath(filePathRef.current, path) || knownMtimeRef.current !== known) return;
+            if (!stillChecking()) return;
             if (disk !== null && typeof disk.content === "string") {
               if (disk.content === originalContentRef.current) {
+                if (contentRef.current === originalContentRef.current && disk.revision) adoptOpenedVersion(path, disk);
                 knownMtimeRef.current = info.modified;
                 return;
               }
@@ -112,32 +126,36 @@ export function useExternalChangeWatcher({
               }
             }
           }
+          const { reload } = callbacks.current;
           const reloaded = prefetched ? await reload(path, prefetched) : await reload(path);
           if (reloaded === false) {
-            onConflict(info.modified);
+            if (stillChecking()) callbacks.current.onConflict(info.modified);
           } else {
-            if (samePath(filePathRef.current, path)) knownMtimeRef.current = info.modified;
-            onReloaded(trigger);
+            if (!watching || !samePath(filePathRef.current, path) || conflictPendingRef?.current ||
+              isReviewActiveRef.current || idleWriteToken() !== writeToken) return;
+            if (knownMtimeRef.current === known) knownMtimeRef.current = info.modified;
+            callbacks.current.onReloaded(trigger);
           }
         } else if (decision.kind === "changed") {
           // EXT-12: do NOT overwrite knownMtimeRef before the user picks Keep mine.
-          onConflict(info.modified);
+          callbacks.current.onConflict(info.modified);
         } else {
           // mtime couldn't decide (lost baseline or rollback): confirm by
           // content before raising the dialog; re-anchor mtime only when clean.
           const disk = await readTextFile<{ content: string }>(path, { recordHistory: false }).catch(() => null);
-          if (!samePath(filePathRef.current, path) || knownMtimeRef.current !== known) return; // EXT-11
+          if (!stillChecking()) return;
           if (disk !== null && typeof disk.content === "string") {
-            if (disk.content !== originalContentRef.current) onConflict(info.modified);
+            if (disk.content !== originalContentRef.current) callbacks.current.onConflict(info.modified);
             else knownMtimeRef.current = info.modified;
           }
         }
       } catch {
         /* file gone or stat failed — the save path will surface it */
       } finally {
-        checking = false;
+        checking.delete(key);
       }
     };
-    return subscribeExternalChecks((trigger) => void checkExternalChange(trigger));
-  }, [filePathRef, contentRef, originalContentRef, knownMtimeRef, isReviewActiveRef, conflictPendingRef, reload, onReloaded, onConflict]);
+    const unsubscribe = subscribeExternalChecks((trigger) => void checkExternalChange(trigger));
+    return () => { watching = false; unsubscribe(); };
+  }, [filePathRef, contentRef, originalContentRef, knownMtimeRef, isReviewActiveRef, conflictPendingRef]);
 }

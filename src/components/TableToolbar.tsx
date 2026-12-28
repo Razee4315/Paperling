@@ -1,12 +1,15 @@
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import type { Align, TableOp } from "../utils/tableModel";
 import { useI18n, type TKey } from "../i18n";
+import { IS_MOBILE } from "../utils/platform";
 
 interface TableToolbarProps {
     /** Anchor pixel position: top-left of the table's first line. Null hides it. */
     anchor: { x: number; y: number } | null;
     /** Alignment of the column the caret is in, so the active button can light up. */
     activeAlign: Align;
+    canDeleteRow: boolean;
+    canDeleteColumn: boolean;
     /** Run a table operation against the table under the caret. */
     onOp: (op: TableOp) => void;
 }
@@ -33,8 +36,8 @@ const ALIGN_BTNS: Array<Btn & { align: Align }> = [
     { op: { kind: "align", align: "right" }, align: "right", icon: "format_align_right", titleKey: "tableToolbar.alignRight" },
 ];
 
-export const TableToolbar = memo(function TableToolbar({ anchor, activeAlign, onOp }: TableToolbarProps) {
-    const { t } = useI18n();
+export const TableToolbar = memo(function TableToolbar({ anchor, activeAlign, canDeleteRow, canDeleteColumn, onOp }: TableToolbarProps) {
+    const { t, locale } = useI18n();
     const ref = useRef<HTMLDivElement>(null);
     const [adjusted, setAdjusted] = useState<{ left: number; top: number } | null>(null);
 
@@ -42,17 +45,32 @@ export const TableToolbar = memo(function TableToolbar({ anchor, activeAlign, on
     // the first row if there isn't room above. Mirrors AIBubble's measure pass.
     useLayoutEffect(() => {
         if (!anchor || !ref.current) return;
-        const margin = 8;
-        const rect = ref.current.getBoundingClientRect();
-        const vw = window.innerWidth;
-        let left = anchor.x;
-        if (left + rect.width + margin > vw) left = Math.max(margin, vw - rect.width - margin);
-        if (left < margin) left = margin;
-        // Float just above the table, but never tuck under the ~48px app title
-        // bar (where it would cover the window controls) for a top-of-doc table.
-        const top = Math.max(48, anchor.y - rect.height - 6);
-        setAdjusted((prev) => (prev && prev.left === left && prev.top === top ? prev : { left, top }));
-    }, [anchor]);
+        const toolbar = ref.current;
+        const viewport = window.visualViewport;
+        const measure = () => {
+            const margin = 8;
+            const width = viewport?.width ?? window.innerWidth;
+            const height = viewport?.height ?? window.innerHeight;
+            const x = viewport?.offsetLeft ?? 0;
+            const y = viewport?.offsetTop ?? 0;
+            toolbar.style.maxWidth = `${Math.max(0, width - margin * 2)}px`;
+            const rect = toolbar.getBoundingClientRect();
+            const left = Math.max(x + margin, Math.min(anchor.x, x + width - rect.width - margin));
+            const upper = anchor.y - rect.height - 6;
+            const desired = upper >= y + 48 ? upper : anchor.y + 30;
+            const top = Math.max(y + margin, Math.min(desired, y + height - rect.height - margin));
+            setAdjusted((prev) => (prev && prev.left === left && prev.top === top ? prev : { left, top }));
+        };
+        measure();
+        window.addEventListener("resize", measure);
+        viewport?.addEventListener("resize", measure);
+        viewport?.addEventListener("scroll", measure);
+        return () => {
+            window.removeEventListener("resize", measure);
+            viewport?.removeEventListener("resize", measure);
+            viewport?.removeEventListener("scroll", measure);
+        };
+    }, [anchor, locale]);
 
     if (!anchor) return null;
 
@@ -66,10 +84,11 @@ export const TableToolbar = memo(function TableToolbar({ anchor, activeAlign, on
             type="button"
             title={t(b.titleKey)}
             aria-label={t(b.titleKey)}
+            disabled={(b.op.kind === "row-delete" && !canDeleteRow) || (b.op.kind === "col-delete" && !canDeleteColumn)}
             aria-pressed={b.op.kind === "align" ? active : undefined}
             onMouseDown={hold}
-            onClick={() => onOp(b.op)}
-            className={`w-7 h-7 flex items-center justify-center rounded-[var(--radius-sm)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${
+            onClick={() => onOp(active ? { kind: "align", align: "none" } : b.op)}
+            className={`${IS_MOBILE ? "w-11 h-11" : "w-7 h-7"} shrink-0 disabled:opacity-40 flex items-center justify-center rounded-[var(--radius-sm)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${
                 active ? "bg-[var(--bg-hover)] text-[var(--accent-ink)]" : "text-[var(--text-secondary)]"
             }`}
         >
@@ -77,9 +96,9 @@ export const TableToolbar = memo(function TableToolbar({ anchor, activeAlign, on
         </button>
     );
 
-    const Divider = () => <span className="mx-0.5 h-5 w-px bg-[var(--border-subtle)]" aria-hidden="true" />;
+    const Divider = () => <span className="shrink-0 mx-0.5 h-5 w-px bg-[var(--border-subtle)]" aria-hidden="true" />;
     const GroupLabel = ({ children }: { children: string }) => (
-        <span className="px-1 text-[10px] uppercase tracking-wider text-[var(--text-muted)] select-none">{children}</span>
+        <span className="shrink-0 px-1 text-[10px] uppercase tracking-wider text-[var(--text-muted)] select-none">{children}</span>
     );
 
     return (
@@ -87,7 +106,7 @@ export const TableToolbar = memo(function TableToolbar({ anchor, activeAlign, on
             ref={ref}
             role="toolbar"
             aria-label={t("tableToolbar.ariaLabel")}
-            className="fixed z-[85] flex flex-wrap max-w-[calc(100vw-16px)] items-center gap-0.5 px-1.5 py-1 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-[var(--radius-md)] shadow-2xl animate-fade-in"
+            className="fixed z-[35] flex overflow-x-auto max-w-[calc(100vw-16px)] items-center gap-0.5 px-1.5 py-1 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-[var(--radius-md)] shadow-2xl animate-fade-in"
             style={{
                 left: adjusted?.left ?? anchor.x,
                 top: adjusted?.top ?? anchor.y,

@@ -4,7 +4,11 @@ import Lenis from "lenis";
 
 gsap.registerPlugin(ScrollTrigger);
 export { gsap, ScrollTrigger };
-export const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const preference = matchMedia("(prefers-reduced-motion: reduce)");
+export let calm = preference.matches;
+preference.addEventListener("change", () => {
+  calm = preference.matches;
+});
 const root = document.documentElement;
 
 /** The header takes the colour of whichever section is behind it. */
@@ -32,11 +36,52 @@ export function startPage() {
     for (const el of sections) el.toggleAttribute("data-here", el === current);
   };
   addEventListener("scroll", under, { passive: true });
+  addEventListener("resize", under);
   under();
   // WEB-33: wheel steps are what make a scrubbed scene look cheap, so smooth them
   // for a mouse only. Touch and trackpad momentum are already right.
-  if (calm || !matchMedia("(hover: hover) and (pointer: fine)").matches) return;
-  const lenis = new Lenis({ lerp: 0.13, anchors: { offset: -60 } });
-  lenis.on("scroll", ScrollTrigger.update);
-  gsap.ticker.add((time) => lenis.raf(time * 1000));
+  const pointer = matchMedia("(hover: hover) and (pointer: fine)");
+  let lenis: Lenis | undefined;
+  const tick = (time: number) => lenis?.raf(time * 1000);
+  const setScrolling = () => {
+    if (calm || !pointer.matches || !root.classList.contains("motion")) {
+      gsap.ticker.remove(tick);
+      lenis?.destroy();
+      lenis = undefined;
+      return;
+    }
+    if (lenis) return;
+    lenis = new Lenis({
+      lerp: 0.13,
+      anchors: { offset: -header.offsetHeight },
+      prevent: (node) =>
+        node instanceof Element && !!node.closest(".mobile-menu, #demo, .table-scroll, pre"),
+    });
+    lenis.on("scroll", ScrollTrigger.update);
+    gsap.ticker.add(tick);
+  };
+  // The inline script may have run before an OS preference change. Only
+  // restore a scene if the page actually started with animation enabled.
+  const hasScene = !calm && root.classList.contains("motion");
+  if (calm) root.classList.remove("motion");
+  preference.addEventListener("change", () => {
+    // Pause decorative timelines when the OS switches to reduced
+    // motion. Do not reload the page and lose an edited demo.
+    if (calm) {
+      root.classList.remove("motion");
+      gsap.globalTimeline.pause();
+    } else {
+      if (hasScene) root.classList.add("motion");
+      gsap.globalTimeline.resume();
+    }
+    setScrolling();
+    // The comparison switches between sticky and static layouts in the
+    // same event cycle. Measure the final positions after both changes.
+    requestAnimationFrame(() => {
+      if (!calm) ScrollTrigger.refresh();
+      under();
+    });
+  });
+  pointer.addEventListener("change", setScrolling);
+  setScrolling();
 }

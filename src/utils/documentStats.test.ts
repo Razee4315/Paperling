@@ -118,3 +118,22 @@ describe("countSourceWords", () => {
         expect(s.charsNoSpaces).toBe("Firstline.Secondline!Thirdline.".length);
     });
 });
+
+describe("statistics for real Markdown boundaries", () => {
+    it("distinguishes horizontal rules from metadata and accepts the YAML end marker", () => {
+        expect(countSourceWords("---\nprose here\n---\nmore")).toBe(3);
+        expect(countSourceWords("---\ntitle: hidden\n...\nbody")).toBe(1);
+    });
+
+    it("ignores shorter markers and example links or headings inside a longer code fence", () => {
+        const source = ["visible", "````", "```", "# sample", "[x](y) ![a](b)", "````", "  # Heading"].join("\n");
+        expect(computeStats(source)).toMatchObject({ words: 2, headings: 1, links: 0, images: 0, codeBlocks: 1 });
+        expect(countSourceWords(source)).toBe(2);
+    });
+
+    it("counts supplementary Han characters and sentences without Western whitespace", () => {
+        expect(countWords("A𠀀𠀁B")).toBe(4);
+        expect(computeStats("你好。世界！").sentences).toBe(2);
+        expect(computeStats("Ask Dr. Smith.").sentences).toBe(1);
+    });
+});

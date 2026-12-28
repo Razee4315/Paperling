@@ -1,13 +1,15 @@
 /**
  * Pure markdown-document statistics. Strips frontmatter and code blocks before
  * counting prose-y things (words, sentences) so a fenced code listing doesn't
- * inflate the word count. Counts of structural elements (headings, links, etc.)
- * are taken from the raw source instead.
+ * inflate the word count. Headings and links inside examples are excluded
+ * from the document structure for the same reason.
  *
  * `countWords` / `countSourceWords` are THE word counters for the whole app —
  * the status bar, the stats dialog, and selection counts all route through
  * here so every surface shows the same number (STATS-01).
  */
+
+import { parseFrontmatter } from "./frontmatter";
 
 export interface DocumentStats {
     chars: number;
@@ -24,7 +26,7 @@ export interface DocumentStats {
 }
 
 const stripFrontmatter = (s: string): string =>
-    s.startsWith("---") ? s.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "") : s;
+    s.startsWith("---") ? parseFrontmatter(s).body : s;
 const stripInlineCode = (s: string): string =>
     s.includes("`") ? s.replace(/`[^`\n]*`/g, "") : s;
 
@@ -41,18 +43,18 @@ function stripFencedCode(s: string): { text: string; blocks: number } {
     let fence: string | null = null;
     let blocks = 0;
     for (const line of lines) {
-        const m = line.match(/^\s{0,3}(`{3,}|~{3,})/);
-        if (m) {
-            const ch = m[1][0];
-            if (!fence) {
-                fence = ch;
-                blocks++;
-            } else if (ch === fence) {
-                fence = null;
-            }
+        const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)\r?$/);
+        if (fence) {
+            // As in codeFence.ts, a shorter fence or a marker with an
+            // info string cannot finish the block. Count only openers.
+            if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
             continue;
         }
-        if (!fence) out.push(line);
+        if (marker && !(marker[1][0] === "`" && marker[2].includes("`"))) {
+            fence = marker[1];
+            blocks++;
+            out.push("");
+        } else out.push(line);
     }
     return { text: out.join("\n"), blocks };
 }
@@ -71,6 +73,7 @@ function isCjkCode(code: number): boolean {
     );
 }
 
+const ASTRAL_IDEOGRAPH = /\p{Unified_Ideograph}/u;
 const UNICODE_WORD_CHAR = /[\p{L}\p{N}]/u;
 const NON_ASCII_SPACE = /\s/;
 
@@ -116,10 +119,12 @@ export function countWords(prose: string): number {
             words++;
             continue;
         }
-        const ch = (code >= 0xD800 && code <= 0xDBFF && i + 1 < len)
-            ? prose.slice(i, ++i + 1)
-            : prose[i];
-        if (NON_ASCII_SPACE.test(ch)) {
+        const point = prose.codePointAt(i)!;
+        const ch = point > 0xFFFF ? prose.slice(i, ++i + 1) : prose[i];
+        if (point > 0xFFFF && ASTRAL_IDEOGRAPH.test(ch)) {
+            words += tokenHasWordChar ? 2 : 1;
+            tokenHasWordChar = false;
+        } else if (NON_ASCII_SPACE.test(ch)) {
             if (tokenHasWordChar) {
                 words++;
                 tokenHasWordChar = false;
@@ -143,19 +148,18 @@ export function countSourceWords(source: string): number {
     return countWords(stripInlineCode(text));
 }
 
-// Abbreviations that end with "." mid-sentence. Only suppressed when followed
-// by a lowercase continuation, so "Ask Dr. Smith." still ends one sentence.
-const ABBREV_RE = /\b(?:e\.g|i\.e|etc|vs|cf|Mr|Mrs|Ms|Dr|Prof|St|No|Fig|approx)\.(?=\s+[a-z(])/g;
+// Honorifics also precede capitalised names.
+const ABBREV_RE = /\b(?:e\.g|i\.e|etc|vs|cf|Mr|Mrs|Ms|Dr|Prof|St|No|Fig|approx)\.(?=\s+[a-z(])|\b(?:Mr|Mrs|Ms|Dr|Prof)\.(?=\s+\p{Lu})/gu;
 
-/** Sentence terminators followed by whitespace/EOL — skips decimals like 3.14. */
-const SENTENCE_END_RE = /[.!?]+(?=\s|$)/g;
+/** Latin terminal punctuation needs whitespace/EOL, CJK punctuation does not. */
+const SENTENCE_END_RE = /(?<![.!?])[.!?]+(?=\s|$)|[。！？]+/g;
 const PARAGRAPH_GAP_RE = /\n\s*\n+/g;
-const HEADING_RE = /^#{1,6}\s+\S/gm;
-const INLINE_LINK_RE = /(?<!\!)\[[^\]\n]*\]\([^)\n]+\)/g;
-const REF_LINK_RE = /(?<!\!)\[[^\]\n]+\]\[[^\]\n]*\]/g;
+const HEADING_RE = /^ {0,3}#{1,6}[ \t]+\S/gm;
+const INLINE_LINK_RE = /(?<!\!)\[[^\[\]\n]*\]\([^)\n]+\)/g;
+const REF_LINK_RE = /(?<!\!)\[[^\[\]\n]+\]\[[^\[\]\n]*\]/g;
 const AUTO_LINK_RE = /<https?:\/\/[^>\s]+>/g;
-const WIKI_LINK_RE = /\[\[[^\]\n]+\]\]/g;
-const IMAGE_RE = /!\[[^\]\n]*\]\([^)\n]+\)/g;
+const WIKI_LINK_RE = /\[\[[^\[\]\n]+\]\]/g;
+const IMAGE_RE = /!\[[^\[\]\n]*\]\([^)\n]+\)/g;
 
 function countRegexMatches(text: string, re: RegExp): number {
     re.lastIndex = 0;
@@ -199,14 +203,14 @@ export function computeStats(source: string): DocumentStats {
         ? 0
         : 1 + countRegexMatches(trimmed, PARAGRAPH_GAP_RE);
 
-    const headings = countRegexMatches(body, HEADING_RE);
+    const headings = countRegexMatches(prose, HEADING_RE);
     // Links: inline [t](u), reference [t][ref], autolink <http://…>, wikilink [[t]].
-    const inlineLinks = countRegexMatches(body, INLINE_LINK_RE);
-    const refLinks = countRegexMatches(body, REF_LINK_RE);
-    const autoLinks = countRegexMatches(body, AUTO_LINK_RE);
-    const wikiLinks = countRegexMatches(body, WIKI_LINK_RE);
+    const inlineLinks = countRegexMatches(prose, INLINE_LINK_RE);
+    const refLinks = countRegexMatches(prose, REF_LINK_RE);
+    const autoLinks = countRegexMatches(prose, AUTO_LINK_RE);
+    const wikiLinks = countRegexMatches(prose, WIKI_LINK_RE);
     const links = inlineLinks + refLinks + autoLinks + wikiLinks;
-    const images = countRegexMatches(body, IMAGE_RE);
+    const images = countRegexMatches(prose, IMAGE_RE);
 
     return {
         chars: source.length,

@@ -5,7 +5,7 @@
  * persisted preference and the window-event bridge.
  */
 import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { act, render, screen, cleanup, waitFor } from "@testing-library/react";
 import en from "./en";
 import zhCN from "./zh-CN";
 import zhTW from "./zh-TW";
@@ -23,6 +23,7 @@ import {
     tEn,
     useI18n,
     type TKey,
+    type TParams,
 } from "./index";
 import { getLocalePreference as storedPreference } from "../utils/persistence";
 
@@ -57,9 +58,32 @@ describe("dictionaries", () => {
         }
     });
 
-    it("has no empty strings and produces non-empty output from plural/template functions", () => {
-        // Problems are collected and asserted once: an expect() per string is
-        // thousands of calls and timed out on a busy Windows runner.
+    it("keeps translations nonempty and includes each value supplied by the caller", () => {
+        // Pass only the arguments each component sends. Distinct totals catch
+        // a repeated match count in place of the file count, in either order.
+        const samples = (...inputs: TParams[]) => inputs.map(params => ({ params, shown: Object.values(params) }));
+        const counts = samples({ count: 0 }, { count: 1 }, { count: 2 }, { count: 65 });
+        const hits = samples({ matches: 0, files: 0 }, { matches: 1, files: 1 },
+            { matches: 2, files: 1 }, { matches: 65, files: 17 });
+        const selection = samples({ selected: 0, total: 1 }, { selected: 1, total: 1 },
+            { selected: 2, total: 7 }, { selected: 65, total: 83 });
+        const byKey: Partial<Record<TKey, typeof counts>> = {
+            "search.matchesIn": hits,
+            "search.replacedMatches": hits,
+            "statusBar.selectedWords": selection,
+            "statusBar.selectedWordsAria": selection,
+            "statusBar.selectionTitle": samples({ words: 0, chars: 1 }, { words: 1, chars: 5 },
+                { words: 2, chars: 9 }, { words: 65, chars: 278 }),
+            "statusBar.encodingAria": samples({ encoding: "Windows-1252" }, { encoding: "UTF-16 LE" }),
+            "statusBar.readingTime": [
+                { params: { min: 0 }, shown: [1] },
+                { params: { min: 0.25 }, shown: [1] }, // less than one minute
+                ...samples({ min: 1 }, { min: 2 }),
+                { params: { min: 65 }, shown: [1, 5] },
+                { params: { min: 120 }, shown: [2] },
+            ],
+        };
+        // Keep a single assertion across all dictionaries on busy CI runners.
         const problems: string[] = [];
         for (const loc of LOCALES) {
             const dict = DICTS[loc];
@@ -69,10 +93,25 @@ describe("dictionaries", () => {
                     return;
                 }
                 if (typeof node === "function") {
-                    const fn = node as (p: Record<string, string | number>) => string;
-                    for (const n of [0, 1, 2, 65]) {
-                        const out = fn({ count: n, matches: n, files: n, selected: n, total: n, words: n, chars: n, min: n });
-                        if (typeof out !== "string" || out.trim() === "") problems.push(`empty fn output at ${loc}.${path}(${n})`);
+                    const fn = node as (params: TParams) => string;
+                    for (const { params, shown } of byKey[path as TKey] ?? counts) {
+                        const out = fn(params);
+                        if (typeof out !== "string" || !out.trim() || /undefined|NaN|\{[\w.]+\}/.test(out)) {
+                            problems.push(`invalid output at ${loc}.${path}(${JSON.stringify(params)})`);
+                            continue;
+                        }
+                        // Consume whole numbers once. Some locales put files
+                        // first and some status labels use the host's digits.
+                        const digits: string[] = out.match(/\p{Nd}+/gu) ?? [];
+                        for (const value of shown) {
+                            if (typeof value === "string") {
+                                if (out.includes(value)) continue;
+                            } else {
+                                const index = digits.findIndex(n => n === String(value) || n === value.toLocaleString());
+                                if (index !== -1) { digits.splice(index, 1); continue; }
+                            }
+                            problems.push(`missing ${value} at ${loc}.${path}(${JSON.stringify(params)})`);
+                        }
                     }
                     return;
                 }
@@ -85,6 +124,33 @@ describe("dictionaries", () => {
             walk(dict, "");
         }
         expect(problems).toEqual([]);
+    });
+
+    it("keeps folder replacement, Undo and unsaved tab counts in each language", () => {
+        // Function translations bypass the string placeholder check below.
+        // Word boundaries catch errors such as "1 files" matching "1 file".
+        const units = {
+            en: [[/1 file\b/, /1 open tab\b/], [/2 files\b/, /2 open tabs\b/]],
+            de: [[/1 Datei\b/, /1 Tab\b/], [/2 Dateien\b/, /2 Tabs\b/]],
+            es: [[/1 archivo\b/, /1 pestaña\b/], [/2 archivos\b/, /2 pestañas\b/]],
+            fr: [[/1 fichier\b/, /1 onglet\b/], [/2 fichiers\b/, /2 onglets\b/]],
+            "pt-BR": [[/1 arquivo\b/, /1 aba\b/], [/2 arquivos\b/, /2 abas\b/]],
+            ja: [[/1 件のファイル/, /1 個のタブ/], [/2 件のファイル/, /2 個のタブ/]],
+            ko: [[/1개 파일/, /탭 1개/], [/2개 파일/, /탭 2개/]],
+            "zh-CN": [[/1 个文件/, /1 个标签页/], [/2 个文件/, /2 个标签页/]],
+            "zh-TW": [[/1 個檔案/, /1 個分頁/], [/2 個檔案/, /2 個分頁/]],
+        } as const;
+        for (const loc of LOCALES) {
+            changeLocale(loc);
+            units[loc].forEach(([file, tab], index) => {
+                const count = index + 1;
+                for (const key of ["search.stopped", "search.replacedIn", "search.undoAvailable",
+                    "search.undoneIn", "search.undoneSkipped"] as const) {
+                    expect(t(key, { count }), `${loc} ${key}`).toMatch(file);
+                }
+                expect(t("search.openInTabs", { count }), loc).toMatch(tab);
+            });
+        }
     });
 
     it("keeps placeholders identical across languages", () => {
@@ -174,6 +240,10 @@ describe("system locale detection", () => {
     it("maps each supported language tag and respects navigator.languages priority", () => {
         withLanguage("zh-CN", ["zh-CN", "en-US"], () => expect(detectSystemLocale()).toBe("zh-CN"));
         withLanguage("zh-Hans", ["zh-Hans"], () => expect(detectSystemLocale()).toBe("zh-CN"));
+        withLanguage("zh-Hans-TW", [], () => expect(detectSystemLocale()).toBe("zh-CN"));
+        withLanguage("zh_Hans_HK", [], () => expect(detectSystemLocale()).toBe("zh-CN"));
+        withLanguage("zh-Hant-CN", [], () => expect(detectSystemLocale()).toBe("zh-TW"));
+        withLanguage("zh-CN-x-hk", [], () => expect(detectSystemLocale()).toBe("zh-CN"));
         withLanguage("zh", ["zh"], () => expect(detectSystemLocale()).toBe("zh-CN"));
         withLanguage("zh-SG", ["zh-SG"], () => expect(detectSystemLocale()).toBe("zh-CN"));
         withLanguage("zh-TW", ["zh-TW", "en-US"], () => expect(detectSystemLocale()).toBe("zh-TW"));
@@ -235,6 +305,16 @@ describe("persistence and side effects", () => {
         expect(getLocalePreference()).toBe("zh-CN");
     });
 
+    it("ignores unsupported event values including inherited dictionary keys", () => {
+        changeLocale("fr");
+        for (const preference of ["constructor", "toString", "__proto__", "xx", "es-MX", 3, {}, null]) {
+            window.dispatchEvent(new CustomEvent("paperling:locale-change", { detail: { preference } }));
+        }
+        expect(getLocale()).toBe("fr");
+        expect(document.documentElement.lang).toBe("fr");
+        expect(storedPreference()).toBe("fr");
+    });
+
     it("formats numbers in the active locale", () => {
         expect(formatNumber(1234)).toBe((1234).toLocaleString("en"));
         changeLocale("zh-CN");
@@ -258,18 +338,74 @@ describe("persistence and side effects", () => {
         await expect(ensureLocaleLoaded("zh-CN")).resolves.toBe(zhCN);
         await expect(ensureLocaleLoaded("zh-TW")).resolves.toBe(zhTW);
     });
+
+    it("tags the fallback language correctly and retries the preferred dictionary on reselection", async () => {
+        const spanish = DICTS.es;
+        delete DICTS.es;
+        vi.doMock("./es", () => { throw new Error("offline"); });
+        try {
+            changeLocale("es");
+            const pending = ensureLocaleLoaded("es");
+            expect(ensureLocaleLoaded("es")).toBe(pending);
+            expect(await pending).toBe(en);
+            expect(t("settings.language")).toBe("Language");
+            expect(getLocale()).toBe("en");
+            expect(document.documentElement.lang).toBe("en");
+            expect(storedPreference()).toBe("es");
+            expect(DICTS.es).toBeUndefined();
+            vi.doUnmock("./es");
+            changeLocale("es");
+            await ensureLocaleLoaded("es");
+            expect(document.documentElement.lang).toBe("es");
+            expect(t("settings.language")).toBe("Idioma");
+        } finally {
+            vi.doUnmock("./es");
+            DICTS.es = spanish;
+        }
+    });
+
+    it("ignores both late failures and late arrivals for a previous selection", async () => {
+        const spanish = DICTS.es;
+        delete DICTS.es;
+        vi.doMock("./es", () => { throw new Error("offline"); });
+        try {
+            changeLocale("es");
+            changeLocale("de");
+            expect(await ensureLocaleLoaded("es")).toBe(en);
+            expect(getLocale()).toBe("de");
+            vi.doUnmock("./es");
+            await ensureLocaleLoaded("es");
+            expect(DICTS.es).toBeDefined();
+            expect(document.documentElement.lang).toBe("de");
+            expect(getLocale()).toBe("de");
+        } finally {
+            vi.doUnmock("./es");
+            DICTS.es = spanish;
+        }
+    });
 });
 
 describe("useI18n()", () => {
     function Probe() {
-        const { t: tr, locale } = useI18n();
+        const { t: tr, locale, preference } = useI18n();
         return (
             <div>
                 <span data-testid="locale">{locale}</span>
+                <span data-testid="preference">{preference}</span>
                 <span data-testid="label">{tr("settings.language")}</span>
             </div>
         );
     }
+
+    it("tracks preference changes even when both choices render English", () => {
+        render(<Probe />);
+        expect(screen.getByTestId("preference")).toHaveTextContent("system");
+        act(() => changeLocale("en"));
+        expect(screen.getByTestId("preference")).toHaveTextContent("en");
+        expect(screen.getByTestId("locale")).toHaveTextContent("en");
+        act(() => changeLocale("system"));
+        expect(screen.getByTestId("preference")).toHaveTextContent("system");
+    });
 
     // The store update lands outside React's own event system here, so the
     // re-render is scheduled rather than synchronous — assert with waitFor
@@ -300,6 +436,7 @@ describe("useI18n()", () => {
     });
 
     it("does not re-render when the same language is selected again", () => {
+        changeLocale("en");
         const spy = vi.fn();
         function Counting() {
             const { t: tr } = useI18n();

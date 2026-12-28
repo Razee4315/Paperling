@@ -81,6 +81,9 @@ describe("aiFetch", () => {
             connectTimeoutMs: 1000,
         });
         const requestId = (mockInvoke.mock.calls[0][1] as { id: number }).id;
+        expect(Number.isInteger(requestId)).toBe(true);
+        expect(requestId).toBeGreaterThanOrEqual(0);
+        expect(requestId).toBeLessThan(2 ** 32);
 
         ctrl.abort();
         expect(mockInvoke).toHaveBeenCalledWith("ai_cancel", { id: requestId });
@@ -130,5 +133,38 @@ describe("aiFetch", () => {
                 onChunk: () => { throw new Error("quota exceeded"); },
             })
         ).rejects.toThrow(/^quota exceeded$/);
+    });
+
+    it("rejects partial replies when the command finishes without Done", async () => {
+        vi.useFakeTimers();
+        try {
+            mockInvoke.mockImplementation(async (cmd, args) => {
+                if (cmd !== "ai_request") return;
+                channelOf(args).onmessage({ type: "status", status: 200 });
+                channelOf(args).onmessage({ type: "chunk", data: "partial" });
+            });
+            const check = expect(aiFetch("https://api.test/v1", "", "{}", { connectTimeoutMs: 1000 }))
+                .rejects.toThrow(/response stream failed/);
+            await vi.advanceTimersByTimeAsync(5001);
+            await check;
+        } finally { vi.useRealTimers(); }
+    });
+
+    it("settles a cancellation even if native work hangs, ignoring late chunks", async () => {
+        let channel!: EventChannel;
+        mockInvoke.mockImplementation((cmd, args) => {
+            if (cmd === "ai_cancel") return Promise.resolve(undefined);
+            channel = channelOf(args);
+            return new Promise(() => {});
+        });
+        const ctrl = new AbortController();
+        const onChunk = vi.fn();
+        const request = aiFetch("https://api.test/v1", "", "{}", {
+            signal: ctrl.signal, connectTimeoutMs: 1000, onChunk,
+        });
+        ctrl.abort();
+        await expect(request).rejects.toMatchObject({ name: "AbortError" });
+        channel.onmessage({ type: "chunk", data: "late" });
+        expect(onChunk).not.toHaveBeenCalled();
     });
 });

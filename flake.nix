@@ -25,7 +25,7 @@
         # result is pinned by hash). Add a platform by building once and
         # copying the `got: sha256-...` line nix prints.
         bunDepsHashes = {
-          x86_64-linux = "sha256-qDsrSbaut32iRR6JdsBZ75gfXDOzJgcIQhWNWPYpV0U=";
+          x86_64-linux = "sha256-cJ/pMVoUO67fNu7mMhqoQVnjDmNBU87WXuCAp+UCY6o=";
         };
 
         # Dependency fetch (fixed-output, so the sandbox grants network).
@@ -111,6 +111,12 @@
           # The Rust crate lives in src-tauri with its own Cargo.lock.
           sourceRoot = "source/src-tauri";
           cargoLock.lockFile = ./src-tauri/Cargo.lock;
+          # Direct Cargo builds skip the desktop CLI. Enable its packaging
+          # feature so the window uses the embedded site even without Vite.
+          buildFeatures = [ "tauri/custom-protocol" ];
+          # PKG-03. Only the packaged executable defers updates to Nix.
+          # Keep this build marker out of the development shell.
+          PAPERLING_NIX_PACKAGE = "1";
 
           nativeBuildInputs = with pkgs;
             [
@@ -145,6 +151,21 @@
             chmod -R u+w ..
             cp -r ${frontend} ../dist
             chmod -R u+w ../dist
+          '';
+
+          # PKG-02. A dev-mode binary still installs but needs a Vite server.
+          # Tauri keeps asset paths uncompressed. Check this build's entry
+          # before wrapGAppsHook3 replaces the executable with a launcher.
+          postInstall = ''
+            entry=$(sed -nE "s@.*<script [^>]*src=['\"](/assets/[^'\"]+\.js)['\"].*@\1@p" ${frontend}/index.html)
+            if [ -z "$entry" ] || [ ! -s "${frontend}$entry" ]; then
+              echo "Missing Vite entry module in the frontend output" >&2
+              exit 1
+            fi
+            if ! LC_ALL=C grep -aFq -- "$entry" "$out/bin/paperling"; then
+              echo "Paperling did not embed $entry" >&2
+              exit 1
+            fi
           '';
 
           doCheck = false;

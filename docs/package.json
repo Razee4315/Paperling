@@ -20,7 +20,10 @@
   },
   "type": "module",
   "overrides": {
+    "css-select": "7.0.0",
+    "css-what": "8.1.0",
     "esbuild": "^0.28.1",
+    "htmlparser2": "12.0.0",
     "js-yaml": "^4.2.0",
     "tar": "^7.5.16",
     "undici": "^7.28.0",

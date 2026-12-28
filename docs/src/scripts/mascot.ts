@@ -1,4 +1,4 @@
-import { gsap } from "gsap";
+import { gsap, preference } from "./motion";
 
 // WEB-31: brings one <Paperling /> rig to life. Everything it does is decorative,
 // so callers simply never call it when the visitor prefers reduced motion.
@@ -38,7 +38,7 @@ export function wake(svg: SVGSVGElement) {
   );
 
   function look(clientX: number, clientY: number) {
-    if (!seen || busy) return;
+    if (!seen || busy || preference.matches) return;
     const box = svg.getBoundingClientRect();
     const dx = (clientX - box.left - box.width / 2) / innerWidth;
     const dy = (clientY - box.top - box.height / 3) / innerHeight;

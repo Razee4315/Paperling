@@ -23,8 +23,9 @@ import { url } from "../lib/site";
         <h2>What is a .md file?</h2>
         <p>
           The letters stand for Markdown, a way to write headings, lists, and
-          links in plain text. A line that starts with # is a heading, and
-          **two asterisks** make words bold. README files, notes, and answers
+          links in plain text. Start a line with <code>#</code> and a space
+          for a heading. Use <code>**two asterisks**</code> for bold text.
+          README files, notes and answers
           saved from AI chats often arrive as .md files.
         </p>
         <h2>The quickest look, with nothing to install</h2>
@@ -33,7 +34,15 @@ import { url } from "../lib/site";
           TextEdit on a Mac. You may see the Markdown symbols instead of the
           finished formatting, but all of the text is there. You can also paste
           a short note into <a href={url() + "#demo"}>the live demo</a> on this
-          site to see it formatted. The text stays in your browser.
+          site to see it formatted. The demo processes up to 5,000 characters
+          in your browser. Keep your original file.
+        </p>
+        <h2>Before opening someone else’s file</h2>
+        <p>
+          Online images can tell the host when you open a note. In Paperling,
+          turn off <strong>Settings → Editor → Load remote images</strong>{" "}
+          before opening an unfamiliar file. To try changes on a copy, choose
+          Save As before editing. New installations start with autosave on.
         </p>
         <h2>Open .md files on Windows with a double-click</h2>
         <ol>
@@ -76,10 +85,10 @@ import { url } from "../lib/site";
         </p>
         <h2>What you get in Paperling</h2>
         <p>
-          The file opens as a finished page, with headings, tables, code, math,
-          and diagrams in place. Switch to Edit or Split view to edit it. The
-          file stays an ordinary .md file in the folder where you keep it, so
-          every other app can still open it.
+          Reader displays headings, tables, code, math and diagrams. Switch
+          to Edit to change the source. Desktop Split view shows both at once.
+          Your Markdown stays plain text. On Android, saving changes back to
+          the original depends on the app that provided the file.
         </p>
       </article>
       <Aside />

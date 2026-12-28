@@ -1,4 +1,6 @@
 import { IS_MOBILE, initPlatformClass, isTauri } from "./platform";
+import { isDocumentPath } from "./documentPaths";
+import { joinPath } from "./saveName";
 
 /**
  * Pure helpers behind the mobile save-as flow. On the phone there is no OS
@@ -16,35 +18,32 @@ const ILLEGAL_FILENAME = /[\\/:*?"<>|\u0000-\u001f]/g;
  * - strips illegal characters (replaced with `-`, runs collapsed)
  * - trims whitespace, leading/trailing dots and dashes (Windows-style
  *   trailing-dot hazards, and a name of only dots is not a file)
- * - guarantees the `.md` extension, leaving an HTML page's own in place
+ * - adds `.md` unless the name has a supported document extension
  * - falls back to `Untitled.md` when nothing usable remains
  */
 export function normalizeMarkdownFileName(raw: string): string {
     const cleaned = raw
         .replace(ILLEGAL_FILENAME, "-")
         .replace(/-+/g, "-")
-        .trim()
-        .replace(/^[.\-]+/, "")
-        .replace(/[.\-]+$/, "")
-        .trim();
+        // Trim a mixed run together. Removing just the dash from "- .note"
+        // used to leave a hidden note the Files panel couldn't display.
+        .replace(/^[.\s-]+/, "")
+        .replace(/[.\s-]+$/, "");
     if (!cleaned) return "Untitled.md";
-    // A dot between characters is a name, not an extension: "my.notes" stays,
-    // only a MISSING extension gains ".md" (case-insensitive check).
-    return /\.(md|html?)$/i.test(cleaned) ? cleaned : `${cleaned}.md`;
+    // Keep all supported extensions in sync with the open and drop flows.
+    return isDocumentPath(cleaned) ? cleaned : `${cleaned}.md`;
 }
 
 /**
  * Join a notes directory and a normalized file name into the save target.
- * Uses `/` — Android app-data paths are POSIX, and the backend treats both
- * separators equivalently. Guards the obvious hazards anyway (the backend
- * re-validates; defense in depth).
+ * MOB-08. Copy path uses the exact save target retained by the tab. Keep
+ * the directory's separator even when storage accepts mixed separators.
  */
 export function joinNotesPath(notesDir: string, fileName: string): string | null {
     const name = normalizeMarkdownFileName(fileName);
     const dir = (notesDir || "").trim();
     if (!dir) return null;
-    const sep = dir.endsWith("/") ? "" : "/";
-    return `${dir}${sep}${name}`;
+    return joinPath(dir, name);
 }
 
 /** Whether this session should offer the mobile save-as modal instead of the OS dialog. */

@@ -1,7 +1,6 @@
-// Zen-mode top bar (ZEN-02): hover-reveal panel with the Normal exit button
-// and the three window controls. Hidden by default (invisible, not merely
-// transparent, so the buttons leave the tab order until revealed). On touch
-// it renders in flow, always visible, exit chip only (MOBILE-ZEN).
+// Zen-mode top bar (ZEN-02): hover-reveal panel with an explicit exit action.
+// Hidden visually after peeking, revealed on hover or keyboard focus.
+// On touch it renders in flow, always visible (MOBILE-ZEN).
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, cleanup, fireEvent, act } from "@testing-library/react";
 
@@ -10,6 +9,7 @@ import { render, screen, cleanup, fireEvent, act } from "@testing-library/react"
 const win = vi.hoisted(() => ({
     minimize: async () => {},
     toggleMaximize: async () => {},
+    isMaximized: vi.fn(async () => false),
     startDragging: vi.fn(async () => {}),
     close: async () => {},
 }));
@@ -31,10 +31,13 @@ import { ZenTopBar, ZEN_PEEK_MS } from "./ZenTopBar";
 
 afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     platform.IS_MOBILE = false;
     platform.IS_TOUCH = false;
     platform.MAC_WINDOW = false;
     win.startDragging.mockClear();
+    win.isMaximized.mockReset();
+    win.isMaximized.mockResolvedValue(false);
 });
 
 const renderBar = (props: Partial<Parameters<typeof ZenTopBar>[0]> = {}) =>
@@ -49,37 +52,48 @@ describe("ZenTopBar", () => {
             expect(bar).toHaveClass("visible");
             expect(bar).not.toHaveClass("invisible");
             act(() => { vi.advanceTimersByTime(ZEN_PEEK_MS); });
-            expect(bar).toHaveClass("invisible");
+            expect(bar).toHaveClass("opacity-0");
         } finally {
             vi.useRealTimers();
         }
     });
 
-    it("then stays hidden until hovered (out of the tab order while hidden)", () => {
+    it("remains reachable by keyboard after the initial peek", () => {
         vi.useFakeTimers();
         renderBar();
         act(() => { vi.advanceTimersByTime(ZEN_PEEK_MS); });
         vi.useRealTimers();
         const bar = screen.getByRole("toolbar", { name: "Zen mode top bar" });
-        expect(bar).toHaveClass("invisible");
+        expect(bar).not.toHaveClass("invisible");
         expect(bar).toHaveClass("opacity-0");
-        expect(bar).toHaveClass("group-hover/zenbar:visible");
+        screen.getByRole("button", { name: "Exit Zen mode" }).focus();
+        expect(bar).toContainElement(document.activeElement as HTMLElement);
+        expect(bar).toHaveClass("group-focus-within/zenbar:opacity-100");
         expect(bar).toHaveClass("group-hover/zenbar:opacity-100");
     });
 
-    it("offers Normal plus minimize, maximize, and close", () => {
+    it("offers Exit Zen mode, minimize, maximize, and close", () => {
         renderBar();
-        expect(screen.getByRole("button", { name: "Exit Zen mode" })).toHaveTextContent("Normal");
+        expect(screen.getByRole("button", { name: "Exit Zen mode" })).toHaveTextContent("Exit Zen mode");
         expect(screen.getByRole("button", { name: "Minimize" })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "Maximize" })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
     });
 
-    it("exits zen when Normal is clicked", () => {
+    it("calls the exit action when clicked", () => {
         const onExitZen = vi.fn();
         renderBar({ onExitZen });
         fireEvent.click(screen.getByRole("button", { name: "Exit Zen mode" }));
         expect(onExitZen).toHaveBeenCalledTimes(1);
+    });
+
+    it("names the window action Restore if the system maximized it", async () => {
+        win.isMaximized.mockResolvedValue(true);
+        renderBar();
+        expect(await screen.findByRole("button", { name: "Restore window" })).toBeInTheDocument();
+        win.isMaximized.mockResolvedValue(false);
+        fireEvent(window, new Event("resize"));
+        expect(await screen.findByRole("button", { name: "Maximize" })).toBeInTheDocument();
     });
 
     it("labels the maximize button as exit-fullscreen while fullscreen", () => {
@@ -100,7 +114,7 @@ describe("ZenTopBar on touch (MOBILE-ZEN)", () => {
         expect(bar).toHaveClass("relative");
     });
 
-    it("offers only the Normal exit on a phone — no window controls", () => {
+    it("offers the exit action on a phone without window controls", () => {
         platform.IS_MOBILE = true;
         renderBar();
         expect(screen.getByRole("button", { name: "Exit Zen mode" })).toBeInTheDocument();
@@ -109,7 +123,7 @@ describe("ZenTopBar on touch (MOBILE-ZEN)", () => {
         expect(screen.queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
     });
 
-    it("still exits zen when Normal is tapped", () => {
+    it("exits Zen on tap", () => {
         platform.IS_TOUCH = true;
         const onExitZen = vi.fn();
         renderBar({ onExitZen });

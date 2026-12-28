@@ -1,13 +1,5 @@
 import { useEffect, type RefObject } from "react";
-import { attachFocusTrap } from "../utils/focusTrap";
-
-// Mirrors focusTrap's notion of "focusable", minus links (menus here are all
-// buttons/inputs) so Arrow navigation lands only on actionable items.
-const FOCUSABLE = [
-    "button:not([disabled])",
-    "input:not([disabled])",
-    '[tabindex]:not([tabindex="-1"])',
-].join(",");
+import { attachFocusTrap, tabStops } from "../utils/focusTrap";
 
 /**
  * Keyboard support for a custom dropdown/menu panel. When it opens, focus moves
@@ -31,27 +23,31 @@ export function useDropdownKeyboard<T extends HTMLElement>(
         const detach = attachFocusTrap(panel);
         // Land on the first item so Arrow keys have a starting point and screen
         // readers announce the menu contents immediately.
-        panel.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+        tabStops(panel)[0]?.focus();
         return detach;
     }, [isOpen, panelRef]);
 
     return (e: React.KeyboardEvent) => {
+        if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === "Escape") {
             e.preventDefault();
+            e.stopPropagation();
             onClose();
             return;
         }
         if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") {
             return;
         }
-        // A list box needs its own arrow keys: the font could not be changed
-        // from the keyboard. KEY-02.
-        if ((e.target as HTMLElement).tagName === "SELECT") return;
+        // Native selects, datalist inputs and editable text need their own
+        // arrow/Home/End navigation. Moving focus here lost the caret.
+        if ((e.target as HTMLElement).closest('select,input,textarea,[contenteditable="true"]')) return;
+        if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
         const panel = panelRef.current;
         if (!panel) return;
-        const items = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE));
+        const items = tabStops(panel);
         if (items.length === 0) return;
         e.preventDefault();
+        e.stopPropagation();
         const current = items.indexOf(document.activeElement as HTMLElement);
         let next: number;
         if (e.key === "Home") next = 0;

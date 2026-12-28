@@ -4,6 +4,8 @@ import { useI18n } from "../i18n";
 
 interface StatusBarProps {
     isSaved: boolean;
+    /** An unchanged untitled buffer or guide still needs its first save. */
+    hasPath?: boolean;
     lineNumber: number;
     columnNumber: number;
     mode?: "preview" | "code" | "split";
@@ -32,7 +34,7 @@ interface StatusBarProps {
 // The wording (and the inflections) live in the dictionary: Chinese does not
 // pluralise, so "min read" cannot be assembled from parts here.
 const formatReadingTime = (min: number, t: ReturnType<typeof useI18n>["t"]): string =>
-    t("statusBar.readingTime", { min });
+    t("statusBar.readingTime", { min: min < 1 ? min : Math.round(min) });
 
 /** One of the panel switches at the left end. The name never changes with the
  *  state: aria-pressed already says whether the panel is open. */
@@ -40,6 +42,7 @@ function PanelToggle({ icon, label, title, active, onClick }: { icon: string; la
     return (
         <button
             onClick={onClick}
+            disabled={!onClick}
             title={title}
             aria-label={label}
             aria-pressed={active}
@@ -56,6 +59,7 @@ function PanelToggle({ icon, label, title, active, onClick }: { icon: string; la
 
 function StatusBarImpl({
     isSaved,
+    hasPath = true,
     lineNumber,
     columnNumber,
     mode = "preview",
@@ -76,6 +80,11 @@ function StatusBarImpl({
 }: StatusBarProps) {
     const { t } = useI18n();
     const hasSelection = selectionLength > 0;
+    const saved = hasPath && isSaved;
+    const status = !hasPath && isSaved ? t("statusBar.notSaved") : saved ? t("statusBar.saved") : t("statusBar.unsaved");
+    // Put the visible status first, even when translated words do not
+    // have space boundaries. Keep the separate icon-only phone label.
+    const saveLabel = saved ? status : `${status} — ${!hasPath ? t("statusBar.firstSave") : t("common.save")}`;
     const filesShortcut = formatShortcut("toggleFileExplorer");
     const tocShortcut = formatShortcut("toggleTOC");
     return (
@@ -100,30 +109,33 @@ function StatusBarImpl({
                 <button
                     type="button"
                     data-tour="save"
-                    // key: a new pulse remounts the element so the animation replays.
-                    key={savePulse}
-                    // "Unsaved" was a label with nothing to click; it is now the
-                    // most direct way to save for someone who doesn't use Ctrl+S.
-                    onClick={isSaved ? undefined : onSave}
-                    disabled={isSaved || !onSave}
-                    title={isSaved ? undefined : t("statusBar.clickToSave")}
-                    className={`flex items-center gap-1.5 rounded px-1 -mx-1 ${savePulse > 0 ? "save-pulse" : ""} ${isSaved || !onSave ? "cursor-default" : "hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}
-                    aria-label={isSaved ? t("statusBar.fileSaved") : t("statusBar.fileUnsavedSaveNow")}
+                    // Native disabled drops keyboard focus when a save finishes.
+                    // Keep focus and block activation until the next edit.
+                    onClick={saved ? undefined : onSave}
+                    aria-disabled={saved || !onSave}
+                    title={!hasPath ? t("statusBar.firstSave") : saved ? undefined : t("statusBar.clickToSave")}
+                    className={`inline-flex shrink-0 h-6 items-center gap-1.5 rounded px-1 focus-visible:-outline-offset-3 ${saved || !onSave ? "cursor-default" : "hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"}`}
+                    aria-label={saveLabel}
                 >
                     <span
+                        key={savePulse}
+                        aria-hidden="true"
                         data-dot=""
-                        className={`w-2 h-2 rounded-full transition-all ${isSaved
+                        className={`w-2 h-2 rounded-full transition-all ${savePulse > 0 && saved ? "save-pulse" : ""} ${saved
                             ? "bg-[var(--status-saved)] shadow-[0_0_4px_rgba(80,250,123,0.4)]"
                             : "bg-[var(--status-unsaved)] shadow-[0_0_4px_rgba(255,184,108,0.4)] status-dot-unsaved"
                             }`}
                     ></span>
-                    <span className="transition-colors" role="status" aria-live="polite">{isSaved ? t("statusBar.saved") : t("statusBar.unsaved")}</span>
+                    <span className="transition-colors" aria-hidden="true">{status}</span>
                 </button>
+                {/* A button's descendants can be flattened by assistive technology.
+                    This live region stays mounted across Save pulses. */}
+                <span className="sr-only" role="status" aria-live="polite">{status}</span>
                 {(mode === "code" || mode === "split") && (
                     // Tabular digits (footer) plus a minimum width: Ln/Col and
                     // the counts no longer nudge their neighbours sideways as
                     // they grow while typing. RLL-05.
-                    <div className="min-w-[6.5rem] text-right hover:text-[var(--text-primary)] cursor-default transition-colors">
+                    <div className="shrink-0 min-w-[6.5rem] text-right hover:text-[var(--text-primary)] cursor-default transition-colors">
                         {t("statusBar.lineCol", { line: lineNumber, column: columnNumber })}
                     </div>
                 )}
@@ -138,7 +150,7 @@ function StatusBarImpl({
                 )}
                 {wordCount !== undefined && (
                     <div
-                        className={`flex items-center gap-1 cursor-default transition-colors ${hasSelection ? "text-[var(--accent-ink)]" : "hover:text-[var(--text-primary)]"}`}
+                        className={`shrink-0 flex items-center gap-1 cursor-default transition-colors ${hasSelection ? "text-[var(--accent-ink)]" : "hover:text-[var(--text-primary)]"}`}
                         // The visible text is a WORD count, so the accessible
                         // name must say words too — the character detail stays
                         // as a hover title only (it used to leak into the

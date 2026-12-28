@@ -3,16 +3,18 @@ name: Release
 # Releases are cut MANUALLY (Actions tab → Release → Run workflow), not on
 # every push. Pushes to main only run CI. This lets us batch several fixes
 # into one release so users aren't hit with frequent update prompts. The
-# version-bump / changelog-roll logic below still runs on manual dispatch.
+# version and release notes must have passed review before dispatch.
 #
 # A run only ever builds a DRAFT. Nobody sees it and the in-app updater does
 # not offer it until it is published by hand:
 #   1. Merge the version bump and changelog to main, then run this workflow.
 #   2. Wait for "Check the draft": every file is there and latest.json is right.
-#   3. Download and try those exact files:
+#   3. Run Verify draft on main with the numeric draft ID from this run.
+#      Check the results and try the same files for manual verification:
 #        gh release download vX.Y.Z -R Razee4315/Paperling -D <folder>
 #   4. Publish, which also creates the tag on the commit that was built:
 #        gh release edit vX.Y.Z -R Razee4315/Paperling --draft=false --latest
+#   5. Dispatch Deploy docs to Pages on main once this tag is latest.
 # To replace a bad draft, push the fix to main and run the workflow again: it
 # deletes the old draft first. A published release is never touched.
 on:
@@ -27,98 +29,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # ─── Job 1: Version check + bump + empty draft ────────────
-  check-and-bump:
+  # ─── Job 1: Verify the selected commit and create its draft ────────────
+  prepare:
     runs-on: ubuntu-latest
     outputs:
-      should_release: ${{ steps.bump.outputs.should_release }}
-      version: ${{ steps.bump.outputs.version }}
+      version: ${{ steps.version.outputs.version }}
       notes: ${{ steps.notes.outputs.notes }}
       sha: ${{ steps.draft.outputs.sha }}
       release_id: ${{ steps.draft.outputs.release_id }}
     steps:
       - name: Refuse to release from any other branch
-        if: github.ref != 'refs/heads/main'
         run: |
-          echo "::error::Releases are built from main. Start the workflow with main selected."
-          exit 1
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Releases are built from main. Start the workflow with main selected."
+            exit 1
+          fi
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Check for changes and bump version
-        id: bump
+      # REL-05. An automatic patch bump used to create a new commit on
+      # main with CI skipped. Only package the reviewed checkout.
+      - name: Check the prepared release version
+        id: version
         run: |
-          # Get current version from tauri.conf.json
-          CURRENT_VERSION=$(jq -r '.version' src-tauri/tauri.conf.json)
-          echo "Current version: $CURRENT_VERSION"
-
-          # Check if tag for current version exists
-          if git tag -l "v$CURRENT_VERSION" | grep -q "v$CURRENT_VERSION"; then
-            echo "Tag v$CURRENT_VERSION already exists"
-
-            # Check if there are commits since the last tag
-            COMMITS_SINCE=$(git rev-list "v$CURRENT_VERSION"..HEAD --count 2>/dev/null || echo "0")
-            echo "Commits since v$CURRENT_VERSION: $COMMITS_SINCE"
-
-            if [ "$COMMITS_SINCE" -eq "0" ]; then
-              echo "No new commits since last release — skipping"
-              echo "should_release=false" >> $GITHUB_OUTPUT
-              echo "version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
-              exit 0
-            fi
-
-            # Auto-bump patch version
-            IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION"
-            NEW_PATCH=$((PATCH + 1))
-            NEW_VERSION="$MAJOR.$MINOR.$NEW_PATCH"
-            echo "Bumping version: $CURRENT_VERSION → $NEW_VERSION"
-
-            # Update tauri.conf.json
-            jq --arg v "$NEW_VERSION" '.version = $v' src-tauri/tauri.conf.json > tmp.json && mv tmp.json src-tauri/tauri.conf.json
-
-            # Update package.json
-            jq --arg v "$NEW_VERSION" '.version = $v' package.json > tmp.json && mv tmp.json package.json
-
-            # Update Cargo.toml version
-            sed -i "s/^version = \"$CURRENT_VERSION\"/version = \"$NEW_VERSION\"/" src-tauri/Cargo.toml
-            # The lockfile names our own version too; a --locked build fails without it.
-            sed -i "/^name = \"paperling\"$/{n;s/^version = .*/version = \"$NEW_VERSION\"/}" src-tauri/Cargo.lock
-
-            # Roll the changelog: close [Unreleased] into a dated section for
-            # this version and open a fresh, empty [Unreleased] above it. This
-            # is what keeps each release's "What's new" scoped to just its own
-            # changes instead of the whole accumulated history.
-            RELEASE_DATE=$(date -u +%Y-%m-%d)
-            sed -i "0,/^## \[Unreleased\]/s//## [Unreleased]\n\n## [$NEW_VERSION] - $RELEASE_DATE/" CHANGELOG.md
-
-            # Commit the version bump
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add src-tauri/tauri.conf.json package.json src-tauri/Cargo.toml src-tauri/Cargo.lock CHANGELOG.md
-            git commit -m "chore: bump version to $NEW_VERSION [skip ci]"
-            git push
-
-            echo "should_release=true" >> $GITHUB_OUTPUT
-            echo "version=$NEW_VERSION" >> $GITHUB_OUTPUT
-          else
-            echo "Tag v$CURRENT_VERSION does not exist — first release"
-            echo "should_release=true" >> $GITHUB_OUTPUT
-            echo "version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
-          fi
+          VERSION="$(python3 -I scripts/release_version.py)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       # Build the release body from the top CHANGELOG section so the updater's
       # "What's new" popup shows the actual changes (the in-app dialog strips
-      # the Installation block; the GitHub release page keeps it). Falls back to
-      # the generic blurb if the section comes out empty.
+      # the Installation block; the GitHub release page keeps it).
       - name: Extract release notes from CHANGELOG
         id: notes
         # The version goes through `env` instead of direct interpolation so a
         # crafted value in tauri.conf.json can never become shell code here.
         env:
-          VERSION: ${{ steps.bump.outputs.version }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           # Print only THIS version's section — the lines between its
           # "## [VERSION]" heading and the next "## [" heading — so the release
@@ -129,7 +78,8 @@ jobs:
             f { print }
           ' CHANGELOG.md)
           if [ -z "$(echo "$CHANGES" | tr -d '[:space:]')" ]; then
-            CHANGES="A new version of Paperling is available."
+            echo "::error::Add release notes for $VERSION to CHANGELOG.md before dispatch."
+            exit 1
           fi
           {
             echo "notes<<__PAPERLING_NOTES__"
@@ -145,10 +95,11 @@ jobs:
             echo "### Installation"
             echo "- **Windows (almost every PC, Intel or AMD):** \`Paperling_${VERSION}_x64-setup.exe\`"
             echo "- **Windows on ARM only (such as Snapdragon laptops):** \`Paperling_${VERSION}_arm64-setup.exe\`. Not sure? Settings → System → About → System type: \"x64-based\" means use x64."
-            echo "- **Windows, already installed from the \`.msi\`, or managed PCs:** \`Paperling_${VERSION}_x64_en-US.msi\`. Use one installer type, not both."
-            echo "- **Linux:** \`.deb\` or \`.AppImage\`"
+            echo "- **Windows MSI installations:** Use \`Paperling_${VERSION}_x64_en-US.msi\` on Intel or AMD, or \`Paperling_${VERSION}_arm64_en-US.msi\` on ARM. Stick with the installer type you already use."
+            echo "- **Portable Windows (x64):** Extract \`Paperling_${VERSION}_x64-portable.zip\` into a new folder. For a Scoop installation, run \`scoop update paperling\` once the bucket lists this version."
+            echo "- **Linux (x86-64):** \`.deb\`, \`.rpm\` or \`.AppImage\`"
             echo "- **macOS:** \`.dmg\` (Apple Silicon + Intel, universal)"
-            echo "- **Android:** \`Paperling_${VERSION}_aarch64.apk\` attached below (arm64-v8a; allow \"install unknown apps\" once)"
+            echo "- **Android (ARM64):** \`Paperling_${VERSION}_aarch64.apk\`. On 1.0.50, back up private notes and edits to device files. Verify every copy before uninstalling. See the full notes. On newer versions, update in place."
             echo ""
             echo "See the [CHANGELOG](https://github.com/Razee4315/Paperling/blob/main/CHANGELOG.md) for the full history."
             echo "__PAPERLING_NOTES__"
@@ -163,10 +114,9 @@ jobs:
       # finds in an existing latest.json even when it replaces the macOS file.
       - name: Create an empty draft release
         id: draft
-        if: steps.bump.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.bump.outputs.version }}
+          VERSION: ${{ steps.version.outputs.version }}
           NOTES: ${{ steps.notes.outputs.notes }}
         run: |
           TAG="v$VERSION"
@@ -195,8 +145,7 @@ jobs:
 
   # ─── Job 2: Build + add to the draft ───────────────────────
   release:
-    needs: check-and-bump
-    if: needs.check-and-bump.outputs.should_release == 'true'
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -222,7 +171,7 @@ jobs:
       - name: Checkout the commit being released
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.check-and-bump.outputs.sha }}
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -266,24 +215,16 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           tauriScript: bun run tauri
-          releaseId: ${{ needs.check-and-bump.outputs.release_id }}
-          # Must be the real tag, not v__VERSION__: with releaseId set the
-          # action does not fill in the placeholder, and it needs the tag to
-          # write /download/vX.Y.Z/ links in latest.json (a draft's own links
-          # contain a temporary "untagged-" name that stops working).
-          tagName: v${{ needs.check-and-bump.outputs.version }}
-          releaseName: 'Paperling v${{ needs.check-and-bump.outputs.version }}'
-          releaseBody: ${{ needs.check-and-bump.outputs.notes }}
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          tagName: v${{ needs.prepare.outputs.version }}
+          releaseName: 'Paperling v${{ needs.prepare.outputs.version }}'
+          releaseBody: ${{ needs.prepare.outputs.notes }}
           args: ${{ matrix.args }}
           releaseDraft: true
           prerelease: false
-          includeUpdaterJson: true
-          # INST-02: installed copies get their own kind of update (the
-          # windows-x86_64-msi and -nsis entries). This only sets the plain
-          # windows-x86_64 entry, which the portable .exe falls back to. The
-          # setup.exe notices an installed .msi and replaces it; the .msi
-          # does not notice a setup.exe install and would sit next to it.
-          updaterJsonPreferNsis: true
+          # REL-04: all platforms still upload the signed installers. Only
+          # check-draft writes latest.json once every signature is available.
+          includeUpdaterJson: false
 
       - name: Package portable zip (Scoop)
         # Portable zip of the unpacked app for Scoop and direct download
@@ -291,7 +232,7 @@ jobs:
         if: matrix.args == '--target x86_64-pc-windows-msvc'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.check-and-bump.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         shell: pwsh
         run: |
           pwsh scripts/make-portable-zip.ps1 `
@@ -302,23 +243,19 @@ jobs:
   # ─── Job 3: Android APK ─────────────────────────────────────
   # Launch build for the Android port (arm64-v8a). The draft already exists,
   # so this runs alongside the desktop builds.
-  # Same recipe as android-build.yml, with one difference: the APK is signed
-  # with the release keystore from repo secrets (ANDROID_KEYSTORE_BASE64 /
-  # ANDROID_KEYSTORE_PASSWORD) instead of the debug key, and its signature is
-  # checked against the pinned certificate before upload, so every release
-  # APK updates in place over the previous one. See ANDR-SIGN-01/02 below.
+  # Use the release keystore and verify the staged APK and pinned signer.
+  # In-place upgrades also depend on the package ID and version code.
   android:
-    needs: check-and-bump
-    if: needs.check-and-bump.outputs.should_release == 'true'
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      VERSION: ${{ needs.check-and-bump.outputs.version }}
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - name: Checkout the commit being released
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.check-and-bump.outputs.sha }}
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -426,58 +363,53 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p dist-apk
-          APK="$(find src-tauri/gen/android/app/build/outputs/apk -name "*release*.apk" | head -1)"
-          if [ -z "$APK" ]; then
-            echo "::error::Build succeeded but no release APK was found"
-            find src-tauri/gen/android/app/build/outputs/apk -name "*.apk"
-            exit 1
-          fi
-          # ANDR-SIGN-02: never publish an APK signed with any other key. The
-          # expected value is the public certificate's SHA-256 (not a secret).
-          EXPECTED="3ad2ec64ee2a6d395919732b45d34ff070aeadf7238ebf15b0835e52f1cb3737"
-          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          APKSIGNER="$(ls -d "$SDK"/build-tools/*/ | sort -V | tail -1)apksigner"
-          "$APKSIGNER" verify --verbose "$APK" | head -5
-          DIGEST="$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 'certificate SHA-256 digest' | awk '{print $NF}')"
-          if [ "$DIGEST" != "$EXPECTED" ]; then
-            echo "::error::APK is signed with $DIGEST, expected $EXPECTED. Not publishing."
-            exit 1
-          fi
-          echo "APK signature verified: $DIGEST"
-          cp "$APK" "dist-apk/Paperling_${VERSION}_aarch64.apk"
+          # ANDR-SIGN-03 checks the exact staged bytes and the pinned public
+          # certificate. Any SDK or verifier failure must stop this upload.
+          env -u GH_TOKEN python3 -I scripts/android/verify.py release || exit 1
           gh release upload "v${VERSION}" "dist-apk/Paperling_${VERSION}_aarch64.apk" --clobber
 
   # ─── Job 4: Check the draft ─────────────────────────────────
-  # REL-02: the four desktop jobs each download, extend and re-upload
-  # latest.json. Two finishing in the same few seconds can drop each other's
-  # entries, and those users would silently stop getting updates. This fails
-  # the run if a file, an updater entry, a link or a signature is wrong.
+  # REL-02/04: four concurrent read-modify-writes could lose a platform.
+  # Build the manifest once and check the actual download independently.
   check-draft:
     name: Check the draft
-    needs: [check-and-bump, release, android]
+    needs: [prepare, release, android]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the commit being released
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.check-and-bump.outputs.sha }}
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - name: Assemble the updater manifest from the signed packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ needs.prepare.outputs.release_id }}
+          RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: node scripts/write-updater.mjs "$VERSION"
 
       - name: Check every file and the updater manifest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.check-and-bump.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: node scripts/check-release.mjs "$VERSION"
 
       - name: Say what to do next
         env:
-          VERSION: ${{ needs.check-and-bump.outputs.version }}
+          DRAFT_ID: ${{ needs.prepare.outputs.release_id }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           {
             echo "## Draft v$VERSION is ready to test"
-            echo "It is not public yet. Download the files, try them, then publish:"
+            echo "Run Verify draft on main for draft $DRAFT_ID. Check the results and actual downloads before publishing."
             echo '```'
+            echo "gh workflow run verify-draft.yml --ref main -R $GITHUB_REPOSITORY -f draft_id=$DRAFT_ID"
             echo "gh release download v$VERSION -R $GITHUB_REPOSITORY -D paperling-$VERSION"
+            echo '```'
+            echo "Only after verification succeeds, publish and roll out the matching website."
+            echo '```'
             echo "gh release edit v$VERSION -R $GITHUB_REPOSITORY --draft=false --latest"
+            echo "gh workflow run deploy-docs.yml --ref main -R $GITHUB_REPOSITORY"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

@@ -2,7 +2,7 @@
 import Base from "../layouts/Base.astro";
 import Faq from "../components/Faq.astro";
 import Aside from "../components/Aside.astro";
-import { faqs } from "../lib/site";
+import { faqs, SITE, url } from "../lib/site";
 const schema = [
   {
     "@type": "FAQPage",
@@ -32,7 +32,15 @@ const schema = [
       <p>A few things to know before making yourself at home.</p>
     </header>
     <div class="article-layout">
-      <Faq />
+      <div>
+        <Faq />
+        <p class="prose">
+          Check the <a href={url("privacy/")}>privacy policy</a> for details
+          on recovery, AI and network connections. For help,{" "}
+          <a href={SITE.repo + "/issues"}>search public issues</a> or{" "}
+          <a href={SITE.repo + "/security"}>report a vulnerability privately</a>.
+        </p>
+      </div>
       <Aside />
     </div>
   </div>

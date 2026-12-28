@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { TextCommandId } from "../utils/textCommands";
 import { useI18n, type TKey } from "../i18n";
 
@@ -44,6 +44,7 @@ export interface SlashMenuPosition {
 }
 
 interface SlashMenuProps {
+    ownerRef: RefObject<HTMLElement | null>;
     isOpen: boolean;
     position: SlashMenuPosition | null;
     query: string;
@@ -51,7 +52,7 @@ interface SlashMenuProps {
     onClose: () => void;
 }
 
-export const SlashMenu = memo(function SlashMenu({ isOpen, position, query, onSelect, onClose }: SlashMenuProps) {
+export const SlashMenu = memo(function SlashMenu({ ownerRef, isOpen, position, query, onSelect, onClose }: SlashMenuProps) {
     const { t } = useI18n();
     const [activeIdx, setActiveIdx] = useState(0);
     const listRef = useRef<HTMLUListElement>(null);
@@ -80,7 +81,41 @@ export const SlashMenu = memo(function SlashMenu({ isOpen, position, query, onSe
               .map((r) => r.c)
         : commands;
 
-    useEffect(() => { setActiveIdx(0); }, [query, isOpen]);
+    useLayoutEffect(() => { setActiveIdx(0); }, [query, isOpen]);
+
+    // Keep the list in the visible portion of the editor as the software
+    // keyboard opens or resizes. Fit the actual result list where possible.
+    useLayoutEffect(() => {
+        const menu = menuRef.current;
+        if (!isOpen || !position || !menu) return;
+        const viewport = window.visualViewport;
+        const place = () => {
+            const left = (viewport?.offsetLeft ?? 0) + 8;
+            const top = (viewport?.offsetTop ?? 0) + 8;
+            const width = Math.max(0, (viewport?.width ?? window.innerWidth) - 16);
+            const height = Math.max(0, (viewport?.height ?? window.innerHeight) - 16);
+            menu.style.maxWidth = `${width}px`;
+            const menuWidth = Math.min(menu.offsetWidth || 288, width);
+            const desired = Math.min(menu.scrollHeight + 2, 288);
+            const below = top + height - position.y;
+            const above = position.y - 28 - top;
+            const flip = desired > below && above > below;
+            const maxHeight = Math.min(288, height, Math.max(48, flip ? above : below));
+            const y = flip ? position.y - 28 - Math.min(desired, maxHeight) : position.y;
+            menu.style.maxHeight = `${maxHeight}px`;
+            menu.style.left = `${Math.max(left, Math.min(position.x, left + width - menuWidth))}px`;
+            menu.style.top = `${Math.max(top, Math.min(y, top + height - maxHeight))}px`;
+        };
+        place();
+        window.addEventListener("resize", place);
+        viewport?.addEventListener("resize", place);
+        viewport?.addEventListener("scroll", place);
+        return () => {
+            window.removeEventListener("resize", place);
+            viewport?.removeEventListener("resize", place);
+            viewport?.removeEventListener("scroll", place);
+        };
+    }, [isOpen, position, query, filtered.length]);
 
     useEffect(() => {
         const list = listRef.current;
@@ -89,14 +124,26 @@ export const SlashMenu = memo(function SlashMenu({ isOpen, position, query, onSe
     }, [activeIdx, isOpen, query]);
 
     useEffect(() => {
-        if (!isOpen || !position || filtered.length === 0) return;
+        if (!isOpen || !position) return;
+        // File history also mounts a focusable CodeMirror. Scope keyboard
+        // selection and focus dismissal to this note's editor. SLASH-04.
+        const ownsInput = (target: EventTarget | null) => {
+            const content = target instanceof Element ? target.closest(".cm-content") : null;
+            return !!content && !!ownerRef.current?.contains(content);
+        };
         const handler = (e: KeyboardEvent) => {
-            if (e.isComposing || e.keyCode === 229) return;
+            if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
             // Only keys typed into the note. The menu stays up while the command
             // palette or a search is open, and Enter there also turned the "/"
             // into a heading. SLASH-03.
-            if (e.ctrlKey || e.altKey || e.metaKey) return;
-            if (e.target instanceof Element && !e.target.closest(".cm-content")) return;
+            if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+            if (!filtered.length || !ownsInput(e.target)) return;
+            if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                onClose();
+                return;
+            }
             if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setActiveIdx((i) => (i + 1) % filtered.length);
@@ -108,38 +155,38 @@ export const SlashMenu = memo(function SlashMenu({ isOpen, position, query, onSe
                     e.preventDefault();
                     onSelect(filtered[activeIdx]);
                 }
-            } else if (e.key === "Escape") {
-                e.preventDefault();
-                onClose();
             }
         };
         const onFocus = (e: FocusEvent) => {
-            if (e.target instanceof Element && !e.target.closest(".cm-content")) onClose();
+            if (e.target instanceof Element && !menuRef.current?.contains(e.target) && !ownsInput(e.target)) onClose();
         };
+        const onPointer = (e: PointerEvent) => {
+            if (e.target instanceof Node && !menuRef.current?.contains(e.target)) onClose();
+        };
+        const onBack = (event: Event) => {
+            // A slash token can remain active with no matching menu on screen.
+            if (event.defaultPrevented || !menuRef.current) return;
+            event.preventDefault();
+            onClose();
+        };
+        window.addEventListener("paperling:overlay-back", onBack, true);
+        document.addEventListener("pointerdown", onPointer, true);
         document.addEventListener("keydown", handler, true);
         document.addEventListener("focusin", onFocus);
         return () => {
+            window.removeEventListener("paperling:overlay-back", onBack, true);
+            document.removeEventListener("pointerdown", onPointer, true);
             document.removeEventListener("keydown", handler, true);
             document.removeEventListener("focusin", onFocus);
         };
-    }, [isOpen, position, activeIdx, filtered, onSelect, onClose]);
+    }, [ownerRef, isOpen, position, activeIdx, filtered, onSelect, onClose]);
 
     if (!isOpen || !position || filtered.length === 0) return null;
-
-    const menuWidth = 288;
-    const menuMaxHeight = 288;
-    const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
-    const vh = typeof window !== "undefined" ? window.innerHeight : 768;
-    const left = Math.max(8, Math.min(position.x, vw - menuWidth - 8));
-    const top = position.y + menuMaxHeight + 8 > vh
-        ? Math.max(8, position.y - menuMaxHeight - 28)
-        : Math.max(8, position.y);
 
     return (
         <div
             ref={menuRef}
             className="fixed z-[80] w-72 max-h-72 overflow-y-auto bg-[var(--bg-secondary)] border border-[var(--border)] rounded-[var(--radius-md)] shadow-2xl animate-fade-in"
-            style={{ left, top }}
         >
             {/* Focus stays in the text, so a screen reader is told about the
                 highlighted item here. A11Y-04. */}
@@ -160,7 +207,7 @@ export const SlashMenu = memo(function SlashMenu({ isOpen, position, query, onSe
                                 onMouseDown={(e) => e.preventDefault()}
                                 onClick={() => onSelect(cmd)}
                                 onMouseEnter={() => setActiveIdx(i)}
-                                className={`w-full flex items-center gap-3 px-3 py-2 text-left transition-colors ${active ? "bg-[var(--bg-hover)]" : ""}`}
+                                className={`w-full min-h-11 flex items-center gap-3 px-3 py-2 text-left transition-colors ${active ? "bg-[var(--bg-hover)]" : ""}`}
                             >
                                 <span aria-hidden="true" className={`material-symbols-outlined text-[18px] shrink-0 ${active ? "text-[var(--accent-ink)]" : "text-[var(--text-secondary)]"}`}>
                                     {cmd.icon}

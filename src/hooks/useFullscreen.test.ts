@@ -136,4 +136,46 @@ describe("useFullscreen on a frameless window (Windows, Linux)", () => {
         expect(calls).toEqual(["setFullscreen(true)"]);
         expect(hook.result.current.isFullscreen).toBe(true);
     });
+
+    it("restores a maximized window when entering fullscreen fails", async () => {
+        vi.useFakeTimers();
+        const { hook, win, state, notify } = await setup(false);
+        state.maximized = true;
+        win.setFullscreen = async () => { throw new Error("failure"); };
+        await act(async () => {
+            const done = hook.result.current.toggleFullscreen();
+            await vi.advanceTimersByTimeAsync(500);
+            await done;
+        });
+        expect(state.maximized).toBe(true);
+        expect(hook.result.current.isFullscreen).toBe(false);
+        expect(hook.result.current.fsTransition).toBe(false);
+        expect(notify).toHaveBeenCalledTimes(1);
+    });
+
+    it("remembers a successful exit even if re-maximizing fails", async () => {
+        vi.useFakeTimers();
+        const { hook, win, state } = await setup(false);
+        state.maximized = true;
+        win.maximize = async () => { throw new Error("failure"); };
+        for (let i = 0; i < 2; i++) {
+            await act(async () => {
+                const done = hook.result.current.toggleFullscreen();
+                await vi.advanceTimersByTimeAsync(500);
+                await done;
+            });
+        }
+        expect(state.full).toBe(false);
+        expect(hook.result.current.isFullscreen).toBe(false);
+    });
+
+    it("settles a pending request if unmounted during the fade-in", async () => {
+        vi.useFakeTimers();
+        const { hook, calls } = await setup(false);
+        let done: Promise<void>;
+        act(() => { done = hook.result.current.toggleFullscreen(); });
+        hook.unmount();
+        await done!;
+        expect(calls).toEqual([]);
+    });
 });

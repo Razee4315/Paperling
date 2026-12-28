@@ -10,7 +10,7 @@ const themes = {
     "#ebe5d8",
     "#e0d9cc",
     "#3d3d3d",
-    "#675e4e",
+    "#645c4d",
     "#5c4033",
     "#d4cfc2",
   ],
@@ -19,7 +19,7 @@ const themes = {
     "#faf9f7",
     "#f4f2ee",
     "#171717",
-    "#6e6e6e",
+    "#6a6a6a",
     "#171717",
     "#e8e4de",
   ],
@@ -28,7 +28,7 @@ const themes = {
     "#141414",
     "#0a0a0a",
     "#ffffff",
-    "#858585",
+    "#878787",
     "#ffffff",
     "#262626",
   ],
@@ -46,7 +46,7 @@ const themes = {
     "#3b4252",
     "#2e3440",
     "#eceff4",
-    "#a5b1c5",
+    "#b3bdce",
     "#88c0d0",
     "#434c5e",
   ],
@@ -55,7 +55,7 @@ const themes = {
     "#1e293b",
     "#0f172a",
     "#e2e8f0",
-    "#8c9db5",
+    "#8d9eb6",
     "#38bdf8",
     "#334155",
   ],
@@ -64,7 +64,7 @@ const themes = {
     "#343746",
     "#21222c",
     "#f8f8f2",
-    "#9da9cf",
+    "#adb7d5",
     "#bd93f9",
     "#44475a",
   ],
@@ -75,10 +75,10 @@ const style = (colors: string[]) =>
 const modes = ["Reader", "Split", "Edit"];
 ---
 
-<section class="try" id="editor" data-field="#fffbf2">
+<section class="try" id="editor" tabindex="-1" aria-labelledby="editor-title" data-field="#fffbf2">
   <div class="inside">
     <header>
-      <h2>Your turn.</h2>
+      <h2 id="editor-title">Your turn.</h2>
       <div class="themes" id="themes" role="group" aria-label="Theme">
         {Object.entries(themes).map(([name, colors], i) => (
           <button
@@ -96,7 +96,7 @@ const modes = ["Reader", "Split", "Edit"];
         </span>
       </div>
     </header>
-    <div class="app" id="demo" data-mode="Split" style={style(themes.Paper)}>
+    <div class="app" id="demo" tabindex="-1" role="group" aria-label="Markdown demo" data-mode="Split" style={style(themes.Paper)}>
       <div class="bar">
         <span>paper-planes.md</span>
         <button id="reset" type="button">
@@ -111,10 +111,11 @@ const modes = ["Reader", "Split", "Edit"];
           </label>
           <textarea
             id="note"
+            readonly
             spellcheck="false"
             maxlength="5000"
             autocomplete="off"
-            aria-describedby="local"
+            aria-describedby="local demo-count demo-warning"
             placeholder="Write some Markdown…"
           >{sample}</textarea>
         </div>
@@ -137,6 +138,7 @@ const modes = ["Reader", "Split", "Edit"];
           <button
             type="button"
             data-mode={mode}
+            aria-controls="note preview"
             aria-pressed={mode === "Split" ? "true" : "false"}
           >
             {mode}
@@ -144,30 +146,73 @@ const modes = ["Reader", "Split", "Edit"];
         ))}
       </div>
     </div>
-    <p class="fine" id="local">
-      This is a small copy of the app. What you type stays in your browser and
-      clears when you reload.
-    </p>
+    <div class="fine demo-info">
+      <p id="local" role="status">
+        This browser demo shows basic Markdown. Links and images stay inactive.
+        Copy your text before leaving the page.
+      </p>
+      <span id="demo-count">{sample.length.toLocaleString("en-US")} / 5,000 characters</span>
+    </div>
+    <p id="demo-warning" role="status"></p>
   </div>
 </section>
 <script>
-  import { renderNote, sample } from "../lib/note";
-  import { calm } from "../scripts/motion";
+  import { preference } from "../scripts/motion";
 
+  const editor = document.querySelector<HTMLElement>("#editor")!;
   const app = document.querySelector<HTMLElement>("#demo")!;
   const note = document.querySelector<HTMLTextAreaElement>("#note")!;
-  const preview = document.querySelector("#preview")!;
+  const sample = note.defaultValue;
+  const preview = document.querySelector<HTMLElement>("#preview")!;
   const reset = document.querySelector<HTMLButtonElement>("#reset")!;
   const resetLabel = reset.querySelector("span")!;
+  const count = document.querySelector<HTMLElement>("#demo-count")!;
+  const warning = document.querySelector<HTMLElement>("#demo-warning")!;
   let previous: string | undefined;
+  let renderNote: typeof import("../lib/note").renderNote | undefined;
+
+  // WEB-42. Editing, reset and navigation work even before the Markdown
+  // parser arrives. replaceChildren treats a string as plain text.
+  function showPreview() {
+    preview.replaceChildren(renderNote ? renderNote(document, note.value) : note.value);
+    preview.toggleAttribute("data-plain", !renderNote);
+  }
 
   function update() {
-    preview.replaceChildren(renderNote(document, note.value));
+    showPreview();
     resetLabel.textContent = previous === undefined ? "Reset" : "Undo reset";
+    reset.disabled = previous === undefined && note.value === sample;
+    count.textContent =
+      note.value.length.toLocaleString("en-US") + " / 5,000 characters";
+    warning.textContent =
+      previous !== undefined
+        ? "You can undo this reset until you edit the example."
+        : note.value.length >= note.maxLength
+          ? "The demo is full. Remove some text to keep typing."
+          : "";
   }
   note.addEventListener("input", () => {
     previous = undefined;
     update();
+  });
+  // Do not let maxlength silently paste half a note.
+  note.addEventListener("paste", (event) => {
+    const text = event.clipboardData?.getData("text/plain");
+    if (!text) return;
+    const remaining =
+      note.maxLength - note.value.length + note.selectionEnd - note.selectionStart;
+    if (text.replace(/\r\n?/g, "\n").length <= remaining) return;
+    event.preventDefault();
+    if (remaining <= 0) {
+      warning.textContent =
+        "Nothing was pasted. The demo is full. Remove some text or select text to replace.";
+      return;
+    }
+    const unit = remaining === 1 ? "character" : "characters";
+    warning.textContent =
+      "Nothing was pasted. The demo has room for " +
+      remaining.toLocaleString("en-US") +
+      " more " + unit + ". Try a shorter excerpt.";
   });
   reset.addEventListener("click", () => {
     if (previous !== undefined) {
@@ -180,42 +225,78 @@ const modes = ["Reader", "Split", "Edit"];
     update();
     if (app.dataset.mode !== "Reader") note.focus({ preventScroll: true });
   });
-  update();
-
   const modes = app.querySelectorAll<HTMLButtonElement>(".modes button");
   for (const button of modes)
     button.addEventListener("click", () => {
-      app.dataset.mode = button.dataset.mode;
+      const mode = button.dataset.mode!;
+      app.dataset.mode = mode;
+      note.inert = mode === "Reader";
+      preview.inert = mode === "Edit";
+      // Remove the collapsing pane from Tab order immediately, even
+      // on browsers without inert, before visibility changes.
+      note.tabIndex = mode === "Reader" ? -1 : 0;
+      preview.tabIndex = mode === "Edit" ? -1 : 0;
+      if (mode === "Edit") note.focus({ preventScroll: true });
       for (const other of modes)
         other.setAttribute("aria-pressed", String(other === button));
     });
 
   const themes = document.querySelectorAll<HTMLButtonElement>("#themes button");
   const label = document.querySelector("#theme-name")!;
+  const root = document.documentElement;
+  let selected = themes[0]!;
+  let paintSequence = 0;
+  let activeTransition: ViewTransition | undefined;
+  let spread: Animation | undefined;
+
+  function paint() {
+    app.style.cssText = selected.dataset.style!;
+    label.textContent = selected.dataset.theme!;
+    for (const other of themes)
+      other.setAttribute("aria-pressed", String(other === selected));
+  }
+  function finishTransition() {
+    if (!activeTransition) return;
+    // A skipped transition's update callback can still run later. Invalidate
+    // it and remove both the snapshot and the circular reveal immediately.
+    ++paintSequence;
+    spread?.cancel();
+    activeTransition.skipTransition();
+    activeTransition = undefined;
+    spread = undefined;
+    root.classList.remove("repaint");
+    paint();
+  }
+  preference.addEventListener("change", () => {
+    if (preference.matches) finishTransition();
+  });
+  app.addEventListener("focusin", finishTransition);
+  app.addEventListener("pointerdown", finishTransition);
+  app.addEventListener("input", finishTransition);
   for (const button of themes)
     button.addEventListener("click", async (event) => {
-      const paint = () => {
-        app.style.cssText = button.dataset.style!;
-        label.textContent = button.dataset.theme!;
-        for (const other of themes)
-          other.setAttribute("aria-pressed", String(other === button));
-      };
-      if (calm || !document.startViewTransition) return paint();
+      finishTransition();
+      selected = button;
+      const sequence = ++paintSequence;
+      if (preference.matches || event.detail === 0 || !document.startViewTransition)
+        return paint();
       // WEB-36: the new theme spreads from the swatch that was pressed.
       const box = app.getBoundingClientRect();
       const dot = button.getBoundingClientRect();
       const x = (event.clientX || dot.left + dot.width / 2) - box.left;
       const y = (event.clientY || dot.top + dot.height / 2) - box.top;
-      const root = document.documentElement;
       root.classList.add("repaint");
       app.style.viewTransitionName = "app";
-      const change = document.startViewTransition(() => {
-        paint();
-        app.style.viewTransitionName = "app";
-      });
       try {
+        const change = document.startViewTransition(() => {
+          if (sequence !== paintSequence) return;
+          paint();
+          app.style.viewTransitionName = "app";
+        });
+        activeTransition = change;
         await change.ready;
-        root.animate(
+        if (sequence !== paintSequence || preference.matches) return;
+        spread = root.animate(
           {
             clipPath: [
               `circle(0 at ${x}px ${y}px)`,
@@ -230,11 +311,61 @@ const modes = ["Reader", "Split", "Edit"];
         );
         await change.finished;
       } catch {
-        // Skipped because another swatch was pressed. The colours are already set.
+        // An interrupted transition must still apply the last selection.
+        if (sequence === paintSequence) paint();
+      } finally {
+        if (sequence === paintSequence) {
+          activeTransition = undefined;
+          spread = undefined;
+          app.style.viewTransitionName = "";
+          root.classList.remove("repaint");
+        }
       }
-      app.style.viewTransitionName = "";
-      root.classList.remove("repaint");
     });
+
+  update();
+  note.readOnly = false;
+  editor.setAttribute("data-ready", "");
+
+  // Fetch once as the demo approaches or as soon as a visitor heads
+  // straight to it. Never replace edits or paste warnings made in flight.
+  const waiting = new AbortController();
+  const { signal } = waiting;
+  let nearby: IntersectionObserver | undefined;
+  async function loadPreview() {
+    if (signal.aborted) return;
+    waiting.abort();
+    nearby?.disconnect();
+    preview.setAttribute("aria-busy", "true");
+    try {
+      renderNote = (await import("../lib/note")).renderNote;
+      showPreview();
+    } catch {
+      document.querySelector("#local")!.textContent =
+        "The formatted preview couldn't load. Both panes show plain text. Copy your text before leaving the page.";
+    } finally {
+      preview.removeAttribute("aria-busy");
+    }
+  }
+  function checkTarget() {
+    if (editor.contains(document.getElementById(location.hash.slice(1)))) void loadPreview();
+  }
+  for (const event of ["focusin", "pointerdown", "input"])
+    editor.addEventListener(event, loadPreview, { signal });
+  for (const link of document.querySelectorAll('a[href="#editor"], a[href="#demo"]')) {
+    for (const event of ["focus", "pointerdown", "click"])
+      link.addEventListener(event, loadPreview, { signal });
+  }
+  window.addEventListener("hashchange", checkTarget, { signal });
+  if (typeof IntersectionObserver === "undefined" || editor.contains(document.activeElement)) {
+    void loadPreview();
+  } else {
+    nearby = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) void loadPreview();
+    }, { rootMargin: "480px 0px" });
+    nearby.observe(editor);
+    checkTarget();
+  }
 </script>
 <style is:global>
   .repaint::view-transition-old(app),
@@ -270,13 +401,15 @@ const modes = ["Reader", "Split", "Edit"];
   .themes {
     display: flex;
     align-items: center;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 2px;
   }
   .themes button {
     display: grid;
     place-items: center;
-    width: 34px;
-    height: 34px;
+    flex: none;
+    width: 44px;
+    height: 44px;
     border-radius: 50%;
   }
   .themes button::before {
@@ -316,8 +449,11 @@ const modes = ["Reader", "Split", "Edit"];
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 50px;
-    padding: 0 22px;
+    min-height: 50px;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 4px 22px;
+    overflow-wrap: anywhere;
     background: var(--bar);
     border-bottom: 1px solid var(--edge);
     font-weight: 600;
@@ -327,7 +463,7 @@ const modes = ["Reader", "Split", "Edit"];
     display: flex;
     align-items: center;
     gap: 7px;
-    min-height: 40px;
+    min-height: 44px;
     color: var(--quiet);
     font-size: 14px;
   }
@@ -340,6 +476,7 @@ const modes = ["Reader", "Split", "Edit"];
   .panes {
     display: grid;
     grid-template-columns: 1fr 1fr;
+    height: clamp(380px, 56vh, 540px);
     height: clamp(380px, 56svh, 540px);
     transition: grid-template-columns 0.6s var(--out);
   }
@@ -353,11 +490,13 @@ const modes = ["Reader", "Split", "Edit"];
     min-width: 0;
     min-height: 0;
     overflow: hidden;
-    transition: visibility 0.6s;
   }
   .app[data-mode="Reader"] .source,
   .app[data-mode="Edit"] .pane:not(.source) {
     visibility: hidden;
+    /* Hide after collapse, but show immediately so Reader → Edit can focus
+       the textarea in the same keyboard event. */
+    transition: visibility 0s linear 0.6s;
   }
   .source {
     background: var(--side);
@@ -370,6 +509,7 @@ const modes = ["Reader", "Split", "Edit"];
     width: 100%;
     height: 100%;
     padding: 34px 38px 80px;
+    scroll-padding-bottom: 80px;
     overflow: auto;
     outline-offset: -5px;
   }
@@ -388,6 +528,10 @@ const modes = ["Reader", "Split", "Edit"];
   }
   #preview {
     font-size: 18px;
+  }
+  #preview[data-plain] {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   #preview :global(:is(h2, h3)) {
     color: var(--accent);
@@ -410,8 +554,10 @@ const modes = ["Reader", "Split", "Edit"];
   .modes {
     position: absolute;
     right: 18px;
-    bottom: 18px;
+    bottom: 16px;
     display: flex;
+    flex-wrap: wrap;
+    max-width: calc(100% - 36px);
     gap: 2px;
     padding: 5px;
     border: 1px solid var(--edge);
@@ -419,7 +565,7 @@ const modes = ["Reader", "Split", "Edit"];
     background: var(--side);
   }
   .modes button {
-    min-height: 36px;
+    min-height: 44px;
     padding: 0 17px;
     border-radius: 99px;
     font-weight: 600;
@@ -432,19 +578,38 @@ const modes = ["Reader", "Split", "Edit"];
   .modes button:hover {
     color: var(--text);
   }
+  .modes button:focus-visible {
+    outline-color: currentColor;
+    outline-offset: -5px;
+  }
   .modes [aria-pressed="true"],
   .modes [aria-pressed="true"]:hover {
     background: var(--accent);
     color: var(--bg);
   }
-  .try .fine {
+  .demo-info {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 16px;
     margin-top: 18px;
   }
+  #demo-count {
+    font-variant-numeric: tabular-nums;
+  }
+  #demo-warning:not(:empty) {
+    margin-top: 8px;
+    font-size: 15px;
+    font-weight: 650;
+  }
+  .bar button:disabled {
+    cursor: default;
+    color: var(--quiet);
+  }
+  .try:not([data-ready]) :is(.themes, .modes, #reset, #demo-count) {
+    display: none;
+  }
   @media (max-width: 760px) {
-    .themes {
-      flex-wrap: wrap;
-      gap: 2px;
-    }
     #theme-name {
       min-width: 0;
       margin-left: 8px;
@@ -456,7 +621,8 @@ const modes = ["Reader", "Split", "Edit"];
     .panes {
       grid-template-columns: 100%;
       grid-template-rows: 1fr 1fr;
-      height: 560px;
+      height: clamp(340px, 62vh, 560px);
+      height: clamp(340px, 62svh, 560px);
       transition: grid-template-rows 0.6s var(--out);
     }
     .app[data-mode="Reader"] .panes {
@@ -470,9 +636,19 @@ const modes = ["Reader", "Split", "Edit"];
     textarea,
     #preview {
       padding: 18px 20px 24px;
+      scroll-padding-bottom: 24px;
+    }
+    .modes {
+      position: static;
+      max-width: 100%;
+      justify-content: center;
+      border-radius: 0;
+      border-width: 1px 0 0;
+    }
+    .modes button {
+      padding: 0 clamp(8px, 3.4vw, 17px);
     }
     #preview {
-      padding-bottom: 70px;
       font-size: 16px;
     }
     #preview :global(h2) {
@@ -480,6 +656,17 @@ const modes = ["Reader", "Split", "Edit"];
     }
     .bar {
       padding: 0 16px;
+    }
+  }
+  @media (max-width: 760px) and (orientation: landscape) and (max-height: 520px) {
+    .panes {
+      height: clamp(190px, calc(100vh - var(--nav-h) - 124px), 360px);
+      height: clamp(190px, calc(100svh - var(--nav-h) - 124px), 360px);
+    }
+    textarea,
+    #preview {
+      padding: 12px 18px 16px;
+      scroll-padding-bottom: 16px;
     }
   }
 </style>

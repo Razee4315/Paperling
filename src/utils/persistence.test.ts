@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
     getRecentFiles, addRecentFile, removeRecentFile, clearRecentFiles,
     pinRecentFile, unpinRecentFile,
     getSplitRatio, setSplitRatio,
-    getAIConfig, setAIConfig,
+    getAIConfig, setAIConfig, getAIEnabled, getSavedViewMode, getCustomCss,
     getWordWrap,
+    setAIEnabled, getRemoteImages, getSession, setChatSessions,
     migrateLegacyKeys, getLastFile,
     getOpenInReader, setOpenInReader,
     getAutoSave, getToolbarEnabled, getSpellCheck, pinLegacyDefaults,
@@ -47,6 +48,15 @@ describe("recent files", () => {
         addRecentFile("/a.md", "a"); // re-open a -> moves to front
         const list = getRecentFiles();
         expect(list.map((f) => f.path)).toEqual(["/a.md", "/b.md"]);
+    });
+
+    it("repairs metadata on recoverable path-only recents", () => {
+        localStorage.setItem("paperling:recentFiles", JSON.stringify([
+            null, { path: "" }, { path: "C:\\notes\\kept.md", pinned: true, name: 2 }, { path: "/old.md", pinned: "false" },
+        ]));
+        expect(getRecentFiles()).toMatchObject([
+            { name: "kept.md", pinned: true, openedAt: 0 }, { name: "old.md", pinned: false },
+        ]);
     });
 
     it("caps the list at 25 entries", () => {
@@ -110,6 +120,25 @@ describe("pinned recent files", () => {
         addRecentFile("/a.md", "a");
         expect(getRecentFiles()[0].path).toBe("/a.md");
         expect(getRecentFiles()[0].pinned).toBe(true);
+    });
+
+    it("retains opening order across a pin, a new note, a removal and an unpin", () => {
+        addRecentFile("/old.md", "old");
+        addRecentFile("/middle.md", "middle");
+        addRecentFile("/new.md", "new");
+        pinRecentFile("/old.md");
+        addRecentFile("/latest.md", "latest");
+        expect(removeRecentFile("/middle.md")?.map((file) => file.name)).toEqual(["old", "latest", "new"]);
+        unpinRecentFile("/old.md");
+        expect(getRecentFiles().map((file) => file.name)).toEqual(["latest", "new", "old"]);
+    });
+
+    it.each(["{invalid", "null", "{}"])("does not overwrite unreadable recent files (%s)", (raw) => {
+        localStorage.setItem("paperling:recentFiles", raw);
+        expect(removeRecentFile("/a.md")).toBeNull();
+        expect(pinRecentFile("/a.md")).toBeNull();
+        addRecentFile("/new.md", "new");
+        expect(localStorage.getItem("paperling:recentFiles")).toBe(raw);
     });
 
     it("removeRecentFile drops a pinned entry too", () => {
@@ -176,6 +205,12 @@ describe("split ratio", () => {
     it("defaults to 0.5", () => {
         expect(getSplitRatio()).toBe(0.5);
     });
+    it.each([[0.16, 0.2], [0.2, 0.2], [0.75, 0.75], [0.8, 0.8], [0.84, 0.8]])(
+        "uses the divider limits for a saved ratio of %s", (saved, expected) => {
+            localStorage.setItem("paperling:splitRatio", JSON.stringify(saved));
+            expect(getSplitRatio()).toBe(expected);
+        },
+    );
     it("persists a valid value and rejects out-of-range", () => {
         setSplitRatio(0.3);
         expect(getSplitRatio()).toBe(0.3);
@@ -195,7 +230,7 @@ describe("AI config", () => {
         // The key is keychain-backed (SECURITY-01); setAIConfig updates a sync
         // cache that getAIConfig reads, so the value is available immediately
         // even though the keychain write happens asynchronously.
-        setAIConfig({ endpoint: "e", model: "m", apiKey: "secret" });
+        setAIConfig({ endpoint: "https://service.test/v1", model: "m", apiKey: "secret" });
         expect(getAIConfig().apiKey).toBe("secret");
     });
     it("reports empty endpoint/model when unset", () => {
@@ -203,6 +238,56 @@ describe("AI config", () => {
         const cfg = getAIConfig();
         expect(cfg.endpoint).toBe("");
         expect(cfg.model).toBe("");
+    });
+});
+
+describe("malformed but parseable preferences", () => {
+    it("keeps a usable view and rejects non-string CSS and truthy AI flags", () => {
+        localStorage.setItem("paperling:viewMode", JSON.stringify("gone"));
+        localStorage.setItem("paperling:customCss", "{}");
+        localStorage.setItem("paperling:aiEnabled", JSON.stringify("false"));
+        expect(getSavedViewMode()).toBe("preview");
+        expect(getCustomCss()).toBe("");
+        expect(getAIEnabled()).toBe(false);
+    });
+
+    it("keeps the right tab selected after dropping invalid earlier entries", () => {
+        localStorage.setItem("paperling:session", JSON.stringify({
+            tabs: [null, { path: "/selected", misses: -1, cursorLine: "1" }, { path: "/later" }],
+            activeIndex: 1,
+        }));
+        expect(getSession()).toEqual({ tabs: [{ path: "/selected" }, { path: "/later" }], activeIndex: 0 });
+    });
+
+    it("does not load external images when the preference is corrupt", () => {
+        expect(getRemoteImages()).toBe(true);
+        for (const malformed of ["not json", '"false"', "null"]) {
+            localStorage.setItem("paperling:remoteImages", malformed);
+            expect(getRemoteImages()).toBe(false);
+        }
+    });
+
+    it("can revoke the AI opt-in even when storage is full", () => {
+        setAIEnabled(true);
+        const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+        try {
+            setAIEnabled(false);
+            expect(getAIEnabled()).toBe(false);
+        } finally { write.mockRestore(); }
+    });
+
+    it("does not evict all existing history for an oversized new chat", () => {
+        localStorage.setItem("paperling:aiChatSessions", "[]");
+        expect(setChatSessions([{ id: "large", title: "question", updatedAt: 1,
+            messages: [{ role: "user", content: "x".repeat(200_001) }] }])).toBe(false);
+        expect(localStorage.getItem("paperling:aiChatSessions")).toBe("[]");
+    });
+
+    it.each(["{broken", "null", "{}", "[{}]"])("preserves unreadable chat data on ordinary writes (%s)", (raw) => {
+        localStorage.setItem("paperling:aiChatSessions", raw);
+        expect(setChatSessions([{ id: "small", title: "question", updatedAt: 2,
+            messages: [{ role: "user", content: "text" }] }])).toBe(false);
+        expect(localStorage.getItem("paperling:aiChatSessions")).toBe(raw);
     });
 });
 

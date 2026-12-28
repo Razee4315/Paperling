@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { IS_MOBILE } from "../utils/platform";
 import { useI18n } from "../i18n";
@@ -26,8 +27,12 @@ export interface FindOpts {
 export interface FindResult {
     /** Number of matches found. */
     count: number;
+    /** More matches exist than are painted. Replace All still covers all of them. */
+    capped?: boolean;
     /** Which match to emphasise first (e.g. the one at/after the caret), or -1. */
     activeIndex: number;
+    /** Recognize the one prop echo of an already searched literal edit. */
+    matchesRevision?: (revision: unknown) => boolean;
 }
 
 export interface FindController {
@@ -88,59 +93,29 @@ export function findSeedFromSelection(text: string | null | undefined): string |
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// Find state survives bar open/close and app restarts, like VS Code's panel —
-// retyping the same query (or re-toggling case/regex) on every open was pure
-// friction (FIND-05). localStorage keeps this component self-contained.
+// FIND-16. The search text can be a selection copied from a private note.
+// Keep both text fields while the bar is mounted. Only preferences should
+// survive a restart, including when upgrading an older stored state.
 const FIND_STATE_KEY = "paperling.find.state";
-interface PersistedFindState { query: string; replacement: string; caseSensitive: boolean; regex: boolean; showReplace: boolean }
-const loadFindState = (): PersistedFindState => {
+interface FindState { query: string; replacement: string; caseSensitive: boolean; regex: boolean; showReplace: boolean }
+const loadFindState = (): FindState => {
+    const initial = { query: "", replacement: "", caseSensitive: false, regex: false, showReplace: false };
     try {
-        const raw = localStorage.getItem(FIND_STATE_KEY);
-        if (raw) return { query: "", replacement: "", caseSensitive: false, regex: false, showReplace: false, ...JSON.parse(raw) };
-    } catch { /* private mode, corrupted entry — defaults are fine */ }
-    return { query: "", replacement: "", caseSensitive: false, regex: false, showReplace: false };
+        const raw = JSON.parse(localStorage.getItem(FIND_STATE_KEY) || "{}") as Partial<FindState> | null;
+        return { ...initial, caseSensitive: raw?.caseSensitive === true, regex: raw?.regex === true, showReplace: raw?.showReplace === true };
+    } catch { return initial; }
 };
-const persistFindState = (s: PersistedFindState) => {
-    try { localStorage.setItem(FIND_STATE_KEY, JSON.stringify(s)); } catch { /* ignore */ }
-};
-
-const FIND_PERSIST_DEBOUNCE_MS = 300;
 
 export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", controller, revision, onClose, openRequest }: FindBarProps) {
     const { t } = useI18n();
-    const [findState, setFindState] = useState<PersistedFindState>(loadFindState);
-    const findStateRef = useRef(findState);
-    findStateRef.current = findState;
-    const persistMountedRef = useRef(false);
-    const persistDirtyRef = useRef(false);
-    const persistTimerRef = useRef<number | null>(null);
-    const flushPersist = useCallback(() => {
-        if (persistTimerRef.current !== null) {
-            window.clearTimeout(persistTimerRef.current);
-            persistTimerRef.current = null;
-        }
-        if (persistDirtyRef.current) {
-            persistDirtyRef.current = false;
-            persistFindState(findStateRef.current);
-        }
-    }, []);
+    const [findState, setFindState] = useState<FindState>(loadFindState);
+    const showReplacePreference = findState.showReplace;
     useEffect(() => {
-        if (!persistMountedRef.current) {
-            persistMountedRef.current = true;
-            return;
-        }
-        persistDirtyRef.current = true;
-        if (persistTimerRef.current !== null) window.clearTimeout(persistTimerRef.current);
-        persistTimerRef.current = window.setTimeout(() => {
-            persistTimerRef.current = null;
-            persistDirtyRef.current = false;
-            persistFindState(findStateRef.current);
-        }, FIND_PERSIST_DEBOUNCE_MS);
-    }, [findState]);
-    useEffect(() => {
-        if (!isOpen) flushPersist();
-    }, [isOpen, flushPersist]);
-    useEffect(() => () => flushPersist(), [flushPersist]);
+        try {
+            const prefs = { caseSensitive: findState.caseSensitive, regex: findState.regex, showReplace: showReplacePreference };
+            localStorage.setItem(FIND_STATE_KEY, JSON.stringify(prefs));
+        } catch { /* Private mode or unavailable local storage. */ }
+    }, [findState.caseSensitive, findState.regex, showReplacePreference]);
     const { query, replacement, caseSensitive, regex } = findState;
     const showReplace = findState.showReplace && controller.supportsReplace;
     const [activeIdx, setActiveIdx] = useState(-1);
@@ -148,6 +123,7 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
     const [searchVersion, setSearchVersion] = useState(0);
     const [invalid, setInvalid] = useState<false | "pattern" | "slow">(false);
     const inputRef = useRef<HTMLInputElement>(null);
+    const replacementRef = useRef<HTMLInputElement>(null);
     const shouldRevealRef = useRef(true);
 
     const useRegex = regex && controller.supportsRegex;
@@ -170,7 +146,7 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
 
     // An open request (possibly on an already-open bar) seeds the query from
     // the selection and puts the caret back in the field. FIND-06/07.
-    const lastRequestRef = useRef(openRequest?.nonce);
+    const lastRequestRef = useRef<number | undefined>(undefined);
     useEffect(() => {
         if (!openRequest || openRequest.nonce === lastRequestRef.current) return;
         lastRequestRef.current = openRequest.nonce;
@@ -184,10 +160,11 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
             }));
         }
         // After the render that applies the seed, so select() covers it.
-        requestAnimationFrame(() => {
+        const frame = requestAnimationFrame(() => {
             inputRef.current?.focus();
             inputRef.current?.select();
         });
+        return () => cancelAnimationFrame(frame);
     }, [openRequest, initialMode, controller, setFindState]);
 
     // Clear the previous highlights the instant the query (or its options)
@@ -202,8 +179,26 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
     // changes. Editor keystrokes bump `revision`, so matches track live edits.
     const lastSearchKeyRef = useRef("");
     const searchKey = `${query}\u0000${caseSensitive}\u0000${useRegex}`;
+    // FIND-17. A result belongs to a query *and* a document revision.
+    // A single pending frame must not permit stale navigation or replacement.
+    const [settled, setSettled] = useState<{
+        key: string; revision: unknown; controller: FindController;
+        capped?: boolean; matchesRevision?: FindResult["matchesRevision"];
+    } | null>(null);
+    const ready = settled !== null && settled.key === searchKey && settled.controller === controller
+        && (Object.is(settled.revision, revision) || (!useRegex && settled.matchesRevision?.(revision) === true));
     useEffect(() => {
-        if (!isOpen) return;
+        // FIND-19. The controlled editor just echoed our own replacement.
+        // Keep its fresh result usable on the next Enter and drop the old
+        // snapshot. Regex edits always need a new safety probe.
+        if (isOpen && ready) {
+            setSettled((current) => current?.matchesRevision && !Object.is(current.revision, revision)
+                ? { ...current, revision, matchesRevision: undefined } : current);
+            return;
+        }
+        setSettled(null);
+        setInvalid(false);
+        if (!isOpen) { lastSearchKeyRef.current = ""; return; }
         const q = query;
         const opts: FindOpts = { caseSensitive, regex: useRegex };
         if (!q) {
@@ -227,7 +222,7 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
         let superseded = false;
         const id = window.setTimeout(async () => {
             if (useRegex && controller.isTooSlow) {
-                const slow = await controller.isTooSlow(q, opts);
+                const slow = await controller.isTooSlow(q, opts).catch(() => true);
                 if (superseded) return;
                 if (slow) {
                     controller.clear();
@@ -239,7 +234,8 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
             }
             lastSearchKeyRef.current = key;
             shouldRevealRef.current = !passiveRevision;
-            const { count: n, activeIndex } = controller.search(q, opts);
+            const { count: n, activeIndex, capped } = controller.search(q, opts);
+            setSettled({ key, revision, controller, capped });
             setInvalid(false);
             setCount(n);
             setActiveIdx(n > 0 ? activeIndex : -1);
@@ -250,18 +246,18 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
             superseded = true;
             window.clearTimeout(id);
         };
-    }, [isOpen, query, caseSensitive, regex, useRegex, revision, controller]);
+    }, [isOpen, query, caseSensitive, regex, useRegex, revision, controller, ready]);
 
     // Emphasise + optionally reveal the active match whenever it (or the result
     // set) changes. Passive revision refreshes pass reveal=false so typing in
     // the editor never yanks selection/scroll away from the user.
     useEffect(() => {
-        if (activeIdx >= 0 && activeIdx < count) {
+        if (ready && activeIdx >= 0 && activeIdx < count) {
             const reveal = shouldRevealRef.current;
             shouldRevealRef.current = true;
             controller.setActive(activeIdx, reveal);
         }
-    }, [activeIdx, count, searchVersion, controller]);
+    }, [activeIdx, count, searchVersion, controller, ready]);
 
     // Drop every highlight when the bar closes or unmounts.
     useEffect(() => {
@@ -269,40 +265,40 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
     }, [isOpen, controller]);
     useEffect(() => () => controller.clear(), [controller]);
 
-    const next = useCallback(() => {
+    const move = (step: 1 | -1) => {
+        if (!ready || !count) return;
         shouldRevealRef.current = true;
-        setActiveIdx((i) => (count === 0 ? -1 : (i + 1) % count));
-    }, [count]);
-    const prev = useCallback(() => {
-        shouldRevealRef.current = true;
-        setActiveIdx((i) => (count === 0 ? -1 : (i - 1 + count) % count));
-    }, [count]);
+        // FIND-20. After scrolling away, a sole result still needs to be
+        // revealed. React otherwise ignores the unchanged index.
+        if (count === 1) setSearchVersion((version) => version + 1);
+        setActiveIdx((i) => (i + step + count) % count);
+    };
+    const next = () => move(1);
+    const prev = () => move(-1);
+
+    const adoptReplacement = useCallback((fresh: FindResult | void) => {
+        if (!fresh || useRegex) return;
+        setSettled({ key: searchKey, revision, controller, capped: fresh.capped, matchesRevision: fresh.matchesRevision });
+        setCount(fresh.count);
+        setActiveIdx(fresh.count > 0 ? fresh.activeIndex : -1);
+        setSearchVersion((v) => v + 1);
+    }, [searchKey, revision, controller, useRegex]);
 
     const replaceCurrent = useCallback(() => {
         // The matches on screen still belong to the previous search text, and a new
         // pattern may be one that never ends. FIND-11.
-        if (activeIdx < 0 || !controller.replaceActive || lastSearchKeyRef.current !== searchKey) return;
+        if (!ready || !showReplace || activeIdx < 0 || !controller.replaceActive || lastSearchKeyRef.current !== searchKey) return;
         shouldRevealRef.current = true;
         // Adopt the fresh result: the active index lands on the next match
         // (the caret was just advanced past the replacement), so repeated
         // Replace presses walk the list like VS Code (FIND-03).
-        const fresh = controller.replaceActive(activeIdx, replacement, query, { caseSensitive, regex: useRegex });
-        if (fresh) {
-            setCount(fresh.count);
-            setActiveIdx(fresh.count > 0 ? fresh.activeIndex : -1);
-            setSearchVersion((v) => v + 1);
-        }
-    }, [activeIdx, controller, replacement, query, caseSensitive, useRegex, searchKey]);
+        adoptReplacement(controller.replaceActive(activeIdx, replacement, query, { caseSensitive, regex: useRegex }));
+    }, [activeIdx, controller, replacement, query, caseSensitive, useRegex, searchKey, ready, showReplace, adoptReplacement]);
     const replaceAll = useCallback(() => {
-        if (count === 0 || !controller.replaceAll || lastSearchKeyRef.current !== searchKey) return;
+        if (!ready || !showReplace || count === 0 || !controller.replaceAll || lastSearchKeyRef.current !== searchKey) return;
         shouldRevealRef.current = true;
-        const fresh = controller.replaceAll(replacement, query, { caseSensitive, regex: useRegex });
-        if (fresh) {
-            setCount(fresh.count);
-            setActiveIdx(fresh.count > 0 ? fresh.activeIndex : -1);
-            setSearchVersion((v) => v + 1);
-        }
-    }, [count, controller, replacement, query, caseSensitive, useRegex, searchKey]);
+        adoptReplacement(controller.replaceAll(replacement, query, { caseSensitive, regex: useRegex }));
+    }, [count, controller, replacement, query, caseSensitive, useRegex, searchKey, ready, showReplace, adoptReplacement]);
 
     const handleKey = (e: React.KeyboardEvent) => {
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -336,29 +332,29 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
 
     const totalLabel = invalid
         ? t(invalid === "slow" ? "findBar.slowPattern" : "findBar.invalidPattern")
-        : count === 0
-            ? (query.trim() ? t("findBar.noResults") : "")
-            : t("findBar.matchOf", { current: activeIdx + 1, total: count });
+        : !query ? ""
+            : !ready ? t("search.searching")
+                : count === 0 ? t("findBar.noResults")
+                    : t("findBar.matchOf", { current: activeIdx + 1, total: count });
 
-    // Two desktop/mobile shapes from one component. The desktop single row
-    // (input + count + prev/next + toggles + close) needs ~420px; on a phone
-    // the row used to overflow the viewport and pushed the close button (and
-    // the whole Replace row) off-screen — the bar became impossible to close.
-    // Mobile therefore wraps the controls onto their own second row and every
-    // input gets min-w-0 so flex can actually shrink it.
+    // FIND-22. Keep the live count with the navigation controls. On a phone
+    // these follow Close in the tab order and can wrap to the next row.
     const navButtons = (
         <>
-            <button onClick={prev} title={t("findBar.prevTitle")} aria-label={t("findBar.prevAria")} className="w-6 h-6 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
+            <span role="status" className={`tabular-nums [overflow-wrap:anywhere] ${IS_MOBILE ? "flex-1 min-w-0 text-xs" : "w-20 min-w-0 text-right text-[11px]"} ${invalid ? "text-[var(--danger)]" : "text-[var(--text-secondary)]"}`}>
+                {totalLabel}
+            </span>
+            <button disabled={!ready || !count} onClick={prev} title={t("findBar.prevTitle")} aria-label={t("findBar.prevAria")} className="w-6 h-6 rounded disabled:opacity-40 enabled:hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
                 <span className="material-symbols-outlined text-[16px]" aria-hidden="true">keyboard_arrow_up</span>
             </button>
-            <button onClick={next} title={t("findBar.nextTitle")} aria-label={t("findBar.nextAria")} className="w-6 h-6 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
+            <button disabled={!ready || !count} onClick={next} title={t("findBar.nextTitle")} aria-label={t("findBar.nextAria")} className="w-6 h-6 rounded disabled:opacity-40 enabled:hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
                 <span className="material-symbols-outlined text-[16px]" aria-hidden="true">keyboard_arrow_down</span>
             </button>
             <button
                 onClick={() => setFindState((s) => ({ ...s, caseSensitive: !s.caseSensitive }))}
                 aria-pressed={caseSensitive}
                 title={t("findBar.matchCase")}
-                aria-label={t("findBar.matchCase")}
+                aria-label={`${t("findBar.matchCase")} (Aa)`}
                 className={`w-6 h-6 rounded text-[12px] font-bold flex items-center justify-center ${caseSensitive ? "bg-[var(--accent)] text-[var(--accent-text)]" : "hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"}`}
             >
                 Aa
@@ -381,18 +377,28 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
         <div
             role="dialog"
             aria-label={controller.supportsReplace ? t("findBar.dialogReplaceAria") : t("findBar.dialogFindAria")}
-            className="find-bar absolute top-2 right-4 z-40 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-lg shadow-xl px-2 py-2 flex flex-col gap-2 animate-fade-in-down"
+            className="find-bar absolute top-2 right-2 z-40 max-h-[calc(100%-1rem)] overflow-y-auto bg-[var(--bg-secondary)] border border-[var(--border)] rounded-lg shadow-xl px-2 py-2 flex flex-col gap-2 animate-fade-in-down"
             // Never wider than its pane: at the smallest window in Split view the
             // close button was cut off. RLL-12.
-            style={{ minWidth: `min(${controller.supportsReplace ? 360 : 300}px, calc(100% - 1.5rem))`, maxWidth: "calc(100% - 1.5rem)" }}
+            style={IS_MOBILE ? undefined : { width: controller.supportsReplace ? 432 : 360, maxWidth: "calc(100% - 1rem)" }}
             onKeyDown={handleKey}
+            // FIND-23. Keep the field and IME in place between taps on the
+            // controls. Leave text selection and keyboard navigation alone.
+            onMouseDown={IS_MOBILE ? (event) => {
+                if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest("button")) return;
+                const active = event.currentTarget.ownerDocument.activeElement;
+                if (active === inputRef.current || active === replacementRef.current) event.preventDefault();
+            } : undefined}
         >
-            {/* In a narrow pane the buttons wrap; the field keeps room to type. */}
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <div className={`find-entry flex items-center gap-x-2 gap-y-1 ${IS_MOBILE ? "" : "flex-wrap"}`}>
                 {controller.supportsReplace && (
                     <button
                         type="button"
-                        onClick={() => setFindState((s) => ({ ...s, showReplace: !s.showReplace }))}
+                        onClick={() => {
+                            if (IS_MOBILE && showReplace && replacementRef.current?.matches(":focus")) inputRef.current?.focus();
+                            setFindState((s) => ({ ...s, showReplace: !s.showReplace }));
+                        }}
+                        aria-expanded={showReplace}
                         aria-label={showReplace ? t("findBar.hideReplace") : t("findBar.showReplace")}
                         className="flex items-center justify-center w-6 h-6 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
                     >
@@ -408,53 +414,55 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder={t("findBar.placeholder")}
                     enterKeyHint="search"
-                    className="flex-1 min-w-[7rem] px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    className={`flex-1 ${IS_MOBILE ? "min-w-0" : "min-w-[7rem]"} px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded text-[var(--text-primary)] outline-none focus:border-[var(--accent)]`}
                     aria-label={t("findBar.findTextAria")}
                 />
-                {/* Read out as it changes: "3 of 12" was visible only. A11Y-04. */}
-                <span role="status" className={`text-[11px] tabular-nums whitespace-nowrap min-w-[80px] text-right ${invalid ? "text-[var(--danger)]" : "text-[var(--text-secondary)]"}`}>
-                    {totalLabel}
-                </span>
-                {/* Keep close beside the input on mobile — navigation/toggles
-                    wrap to the row below (see FindNavRow). */}
-                {!IS_MOBILE && navButtons}
-                <button onClick={onClose} title={t("findBar.closeTitle")} aria-label={t("findBar.closeAria")} className="w-6 h-6 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
-                    <span className="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
+                {!IS_MOBILE && <div className="find-tools flex items-center gap-2">{navButtons}</div>}
+                <button onClick={onClose} title={t("findBar.closeTitle")} aria-label={t("findBar.closeAria")} className="panel-close w-6 h-6 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
+                    <CloseIcon size={16} />
                 </button>
             </div>
 
             {IS_MOBILE && (
-                <div className="flex items-center gap-2">
+                <div className="find-tools flex flex-wrap items-center gap-1">
                     {navButtons}
+                </div>
+            )}
+            {ready && settled?.capped && (
+                <div role="note" className="text-xs text-[var(--text-secondary)] max-w-prose">
+                    {controller.supportsReplace ? t("findBar.capped", { count }) : `${count}+`}
                 </div>
             )}
 
             {controller.supportsReplace && showReplace && (
-                <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${IS_MOBILE ? "" : "pl-8"}`}>
+                <div className={`find-replacement flex flex-wrap items-center gap-y-1 ${IS_MOBILE ? "pl-[calc(44px+0.5rem)] gap-x-1" : "pl-8 gap-x-2"}`}>
                     <input
+                        ref={replacementRef}
                         type="text"
                         value={replacement}
                         onChange={(e) => setReplacement(e.target.value)}
                         onKeyDown={handleReplaceKey}
                         placeholder={t("findBar.replacePlaceholder")}
                         enterKeyHint="done"
-                        className="flex-1 min-w-[7rem] px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                        className={`flex-1 ${IS_MOBILE ? "min-w-[min(9rem,100%)]" : "min-w-[7rem]"} px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded text-[var(--text-primary)] outline-none focus:border-[var(--accent)]`}
                         aria-label={t("findBar.replaceAria")}
                     />
-                    <button
-                        onClick={replaceCurrent}
-                        disabled={activeIdx < 0}
-                        className="px-2 py-1 text-xs rounded bg-[var(--bg-input)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
-                    >
-                        {t("findBar.replace")}
-                    </button>
-                    <button
-                        onClick={replaceAll}
-                        disabled={count === 0}
-                        className="px-2 py-1 text-xs rounded bg-[var(--bg-input)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
-                    >
-                        {t("findBar.replaceAll")}
-                    </button>
+                    <div className={`flex flex-wrap items-center max-w-full gap-y-1 ${IS_MOBILE ? "gap-x-1 [&>button]:px-1.5" : "gap-x-2"}`}>
+                        <button
+                            onClick={replaceCurrent}
+                            disabled={!ready || activeIdx < 0}
+                            className="px-2 py-1 text-xs rounded bg-[var(--bg-input)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] disabled:opacity-40 disabled:cursor-not-allowed max-w-full [overflow-wrap:anywhere]"
+                        >
+                            {t("findBar.replace")}
+                        </button>
+                        <button
+                            onClick={replaceAll}
+                            disabled={!ready || count === 0}
+                            className="px-2 py-1 text-xs rounded bg-[var(--bg-input)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] disabled:opacity-40 disabled:cursor-not-allowed max-w-full [overflow-wrap:anywhere]"
+                        >
+                            {t("findBar.replaceAll")}
+                        </button>
+                    </div>
                 </div>
             )}
         </div>

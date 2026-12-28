@@ -11,6 +11,7 @@
   },
   "bundle": {
     "createUpdaterArtifacts": false,
+    "fileAssociations": [],
     "android": {
       "minSdkVersion": 24
     }

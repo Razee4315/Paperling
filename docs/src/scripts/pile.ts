@@ -1,5 +1,5 @@
 import type { Body, Constraint } from "matter-js";
-import { gsap } from "gsap";
+import { gsap, preference } from "./motion";
 import { marks, type MarkName } from "../lib/symbols";
 
 export type Tone = "cream" | "cyan" | "ember";
@@ -91,7 +91,7 @@ export async function createPile(host: HTMLElement) {
     if (!held && pieces.every(({ body }) => body.isSleeping)) stop();
   }
   function start() {
-    if (running) return;
+    if (running || preference.matches || !pieces.length) return;
     running = true;
     spare = 0;
     gsap.ticker.add(tick);
@@ -185,6 +185,7 @@ export async function createPile(host: HTMLElement) {
     });
   }
   addEventListener("pointermove", (e) => {
+    if (preference.matches) return;
     if (held) {
       held.pointA = local(e);
       return;
@@ -212,6 +213,13 @@ export async function createPile(host: HTMLElement) {
   };
   addEventListener("pointerup", release);
   addEventListener("pointercancel", release);
+  // The physics loop is on the ticker, independent of the paused timeline.
+  preference.addEventListener("change", () => {
+    if (preference.matches) {
+      release();
+      stop();
+    } else start();
+  });
 
   new ResizeObserver(() => {
     const wide = host.clientWidth;

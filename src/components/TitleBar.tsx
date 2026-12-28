@@ -1,13 +1,17 @@
+import { CloseIcon } from "./CloseIcon";
 import { memo, useEffect, useState } from "react";
 import type { MouseEvent } from "react";
+import { WindowSizeIcon } from "./WindowSizeIcon";
 import { Window } from "@tauri-apps/api/window";
 import { SettingsMenu } from "./SettingsMenu";
 import { ExportMenu } from "./ExportMenu";
 import { MoreMenu } from "./MoreMenu";
-import { formatShortcut } from "../config/keybindings";
+import { useShortcutLabel } from "../hooks/useGlobalShortcuts";
 import { getAIIconAnimation } from "../utils/persistence";
 import { MAC_LIGHTS_INSET, MAC_WINDOW } from "../utils/platform";
 import { useI18n } from "../i18n";
+import { pathSeparators } from "../utils/tabsModel";
+import { useWindowMaximized } from "../hooks/useFullscreen";
 
 interface TitleBarProps {
     fileName?: string;
@@ -38,13 +42,30 @@ interface TitleBarProps {
     onPrint?: () => void;
     onFileHistory?: () => void;
     onAllCommands?: () => void;
+    backTarget?: string;
+    forwardTarget?: string;
+    onNavigateBack?: () => void;
+    onNavigateForward?: () => void;
 }
 
-function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, onOpenRecent, onNewFile, getExportHtml, canExport = true, onCopyDocument, onExportSuccess, onExportError, onToggleAI, aiActive, isFullscreen, onToggleFullscreen, onFind, onReplace, onFindInFiles, onSave, onSaveAs, onPrint, onFileHistory, onAllCommands }: TitleBarProps) {
+function hint(label: string, shortcut: string, target?: string) {
+    const action = shortcut ? `${label} (${shortcut})` : label;
+    // A right-to-left filename must not reorder the shortcut.
+    return target ? `${action} · \u2068${target}\u2069` : action;
+}
+
+function TitleBarImpl({
+    fileName, isDirty, filePath, onOpenFile, onOpenFolder, onOpenRecent, onNewFile,
+    getExportHtml, canExport = true, onCopyDocument, onExportSuccess, onExportError,
+    onToggleAI, aiActive, isFullscreen, onToggleFullscreen, onFind, onReplace, onFindInFiles,
+    onSave, onSaveAs, onPrint, onFileHistory, onAllCommands,
+    backTarget, forwardTarget, onNavigateBack, onNavigateForward,
+}: TitleBarProps) {
     const { t } = useI18n();
-    // Whether the AI button's icon shimmers. Some users prefer it plain (#111).
-    // Held locally and refreshed from the Settings event rather than threaded
-    // down from App, since nothing else on the way needs to know about it.
+    const { maximized, refresh } = useWindowMaximized(!MAC_WINDOW && !isFullscreen);
+    const sizeAction = maximized ? t("titleBar.restore") : t("titleBar.maximize");
+    // Explicit opt-ins get a single emphasis when the panel opens.
+    // Keep the localized label still and readable while idle.
     const [aiIconAnimated, setAiIconAnimated] = useState(getAIIconAnimation);
     useEffect(() => {
         const onToggle = (e: Event) => setAiIconAnimated(!!(e as CustomEvent).detail?.enabled);
@@ -73,6 +94,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
         try {
             const appWindow = Window.getCurrent();
             await appWindow.toggleMaximize();
+            refresh();
         } catch (e) {
             console.error("Maximize failed:", e);
         }
@@ -81,10 +103,14 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
     const handleTitleBarMouseDown = async (event: MouseEvent<HTMLElement>) => {
         const target = event.target;
 
+        // CHROME-13. Quick Settings is a dialog inside the header. A
+        // press on a section label must not start a window drag (or
+        // maximize on double-click). Portal events bubble in React too.
         if (
             event.button !== 0 ||
-            (target instanceof Element &&
-                target.closest("button, a, input, textarea, select, [role='button'], [role='menu'], [role='menuitem']"))
+            !(target instanceof Element) ||
+            !event.currentTarget.contains(target) ||
+            target.closest("button, a, input, textarea, select, [role='button'], [role='menu'], [role='menuitem'], [role='dialog'], [role='alertdialog']")
         ) {
             return;
         }
@@ -95,8 +121,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
             // counts clicks within the double-click interval. While fullscreen
             // a double-click exits it (same reason as the maximize button).
             if (event.detail === 2) {
-                if (isFullscreen) onToggleFullscreen?.();
-                else await appWindow.toggleMaximize();
+                await handleMaximize();
             } else {
                 await appWindow.startDragging();
             }
@@ -120,7 +145,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
     // Extract parent folder from path for breadcrumb
     const getPathBreadcrumb = () => {
         if (!filePath) return null;
-        const parts = filePath.replace(/\\/g, "/").split("/");
+        const parts = pathSeparators(filePath).split("/");
         if (parts.length >= 2) {
             return parts.slice(-2, -1)[0];
         }
@@ -129,92 +154,109 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
 
     const parentFolder = getPathBreadcrumb();
     const hasFile = !!fileName;
-    const openShortcut = formatShortcut("openFile");
-    const newShortcut = formatShortcut("newFile");
-    const saveShortcut = formatShortcut("save");
-    const fullscreenShortcut = formatShortcut("fullscreen");
+    const canSave = isDirty || !filePath;
+    const openShortcut = useShortcutLabel("openFile");
+    const newShortcut = useShortcutLabel("newFile");
+    const saveShortcut = useShortcutLabel("save");
+    const fullscreenShortcut = useShortcutLabel("fullscreen");
+    const findShortcut = useShortcutLabel("find");
+    const backShortcut = useShortcutLabel("navBack");
+    const forwardShortcut = useShortcutLabel("navForward");
+    const history = [
+        { icon: "arrow_back", label: t("shortcuts.item.navBack"), shortcut: backShortcut, target: backTarget, run: onNavigateBack },
+        { icon: "arrow_forward", label: t("shortcuts.item.navForward"), shortcut: forwardShortcut, target: forwardTarget, run: onNavigateForward },
+    ];
 
     return (
         <>
             <header
                 onMouseDown={handleTitleBarMouseDown}
-                className="h-12 shrink-0 flex items-center justify-between px-4 bg-[var(--bg-titlebar)] border-b border-[var(--border)] no-select drag-region transition-colors"
+                className="app-titlebar no-select drag-region"
                 // macOS draws its window buttons over the left end of this bar;
                 // a fullscreen window has none to make room for. CHROME-05.
                 style={MAC_WINDOW && !isFullscreen ? { paddingLeft: MAC_LIGHTS_INSET } : undefined}
             >
-                {/* Left: Icon & Title */}
-                <div className="flex flex-1 min-w-0 items-center gap-1 sm:gap-3 no-drag">
-                    <div className="flex shrink-0 items-center justify-center w-5 h-5">
-                        <img src="/icon.svg" alt="Paperling" className="w-full h-full" />
-                    </div>
-                    <div className="flex flex-1 items-center gap-2 text-sm text-[var(--text-secondary)] min-w-0">
+                <div className="title-main no-drag">
+                    <img className="title-brand" src="/icon.svg" alt={fileName ? "Paperling" : ""} draggable={false} />
+                    {hasFile && history.map(({ icon, label, shortcut, target, run }) => run && (
+                        <button
+                            key={icon}
+                            type="button"
+                            className="chrome-btn title-history"
+                            aria-label={label}
+                            aria-description={target}
+                            aria-disabled={!target}
+                            title={hint(label, shortcut, target)}
+                            onClick={target ? run : undefined}
+                        >
+                            <span className="material-symbols-outlined" aria-hidden="true">{icon}</span>
+                        </button>
+                    ))}
+                    {/* Keep the title draggable. Editing and saving never move a control. */}
+                    <div className="title-document">
                         {parentFolder && (
-                            <span className="hidden md:flex shrink-[4] min-w-0 gap-1" title={filePath}>
-                                <span className="truncate max-w-[16vw]">{parentFolder}</span>
-                                <span>/</span>
+                            <span className="title-folder" title={filePath}>
+                                <bdi dir="auto">{parentFolder}</bdi>
+                                <span aria-hidden="true">/</span>
                             </span>
                         )}
-                        <span className="text-[var(--text-primary)] font-semibold tracking-tight truncate max-w-[28vw]">
+                        <bdi dir="auto" className="title-name" title={filePath || fileName}>
                             {fileName || "Paperling"}
-                        </span>
+                        </bdi>
                         {!fileName && openShortcut && (
-                            <span className="text-[var(--text-muted)] text-xs ml-1 hidden min-[860px]:inline">{t("titleBar.dropHint")}{openShortcut}</span>
+                            <span className="title-hint">{t("titleBar.dropHint")}{openShortcut}</span>
                         )}
-                        {/* Always laid out, only shown when dirty: appearing
-                            and disappearing it pushed the whole toolbar
-                            (New / Open / Save / Export / More) ~60px sideways on the
-                            first keystroke and back on every save. TITLE-02. */}
                         {fileName && (
-                            <span
-                                aria-hidden={!isDirty}
-                                // Narrow windows leave this to the tab's dot: the slot
-                                // it reserves had cut the note's name to "W…".
-                                className={`hidden min-[860px]:inline text-[color-mix(in_srgb,var(--status-unsaved)_45%,var(--text-primary))] ml-1 italic text-xs whitespace-nowrap ${isDirty ? "" : "invisible"}`}
-                            >
-                                {t("titleBar.edited")}
-                            </span>
+                            <span className="title-edited" aria-hidden={!isDirty}>{t("titleBar.edited")}</span>
                         )}
                     </div>
 
-                    {/* CHROME-04: four everyday actions as buttons, the rest
-                        under More. Shown once a note is open; the welcome
-                        screen has its own Open / New / Open folder. */}
+                    {hasFile && onFind && (
+                        <button
+                            type="button"
+                            onClick={onFind}
+                            className="chrome-btn title-find"
+                            aria-label={t("moreMenu.find")}
+                            title={hint(t("moreMenu.find"), findShortcut)}
+                        >
+                            <span className="material-symbols-outlined" aria-hidden="true">search</span>
+                        </button>
+                    )}
                     {hasFile && onOpenFile && (
                         <>
-                            <div className="w-[1px] h-4 bg-[var(--border)] mx-1"></div>
+                            <div className="title-rule" aria-hidden="true" />
                             {onNewFile && (
                                 <button
                                     onClick={onNewFile}
                                     aria-label={t("titleBar.newFile")}
-                                    className="chrome-btn flex items-center gap-1 px-2 h-8 text-xs"
+                                    className="chrome-btn title-action"
                                     title={newShortcut ? t("titleBar.newFileTitle", { shortcut: newShortcut }) : t("titleBar.newFile")}
                                 >
                                     <span className="material-symbols-outlined text-[18px]" aria-hidden="true">edit_note</span>
-                                    <span className="hidden min-[860px]:inline">{t("titleBar.newLabel")}</span>
+                                    <span className="title-action-name">{t("titleBar.newLabel")}</span>
                                 </button>
                             )}
                             <button
                                 onClick={onOpenFile}
                                 aria-label={t("titleBar.openFile")}
-                                className="chrome-btn flex items-center gap-1 px-2 h-8 text-xs"
+                                className="chrome-btn title-action"
                                 title={openShortcut ? t("titleBar.openFileTitle", { shortcut: openShortcut }) : t("titleBar.openFile")}
                             >
                                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">folder_open</span>
-                                <span className="hidden min-[860px]:inline">{t("titleBar.openLabel")}</span>
+                                <span className="title-action-name">{t("titleBar.openLabel")}</span>
                             </button>
                             {onSave && (
                                 // Stays in the layout and only dims when there is
                                 // nothing to save, so the row never shifts (TITLE-02).
                                 <button
-                                    onClick={onSave}
-                                    disabled={!isDirty}
+                                    onClick={canSave ? onSave : undefined}
+                                    aria-disabled={!canSave}
                                     aria-label={t("titleBar.saveLabel")}
-                                    className={`chrome-btn flex items-center gap-1 px-2 h-8 text-xs ${isDirty ? "!text-[var(--text-primary)]" : "!text-[var(--text-muted)] cursor-default"}`}
-                                    title={isDirty ? (saveShortcut ? t("titleBar.saveTitle", { shortcut: saveShortcut }) : t("titleBar.saveLabel")) : t("titleBar.allSaved")}
+                                    className="chrome-btn title-action title-save"
+                                    title={!filePath ? t("statusBar.firstSave") : canSave ? (saveShortcut ? t("titleBar.saveTitle", { shortcut: saveShortcut }) : t("titleBar.saveLabel")) : t("titleBar.allSaved")}
                                 >
                                     <span className="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>
-                                    <span className="hidden min-[860px]:inline">{t("titleBar.saveLabel")}</span>
+                                    <span className="title-action-name">{t("titleBar.saveLabel")}</span>
                                 </button>
                             )}
                             {canExport && (
@@ -227,18 +269,22 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                                 />
                             )}
                             {onFind && onReplace && onFindInFiles && (
-                                <MoreMenu onOpenFolder={onOpenFolder} onOpenRecent={onOpenRecent} onFind={onFind} onReplace={onReplace} onFindInFiles={onFindInFiles} onSaveAs={onSaveAs} onPrint={onPrint} onFileHistory={onFileHistory} onAllCommands={onAllCommands} />
+                                <MoreMenu
+                                    onOpenFolder={onOpenFolder} onOpenRecent={onOpenRecent}
+                                    onFind={onFind} onReplace={onReplace} onFindInFiles={onFindInFiles}
+                                    onSaveAs={onSaveAs} onPrint={onPrint} onFileHistory={onFileHistory}
+                                    onAllCommands={onAllCommands} history={history}
+                                />
                             )}
                             {onToggleAI && (
                                 <button
                                     onClick={onToggleAI}
                                     aria-label={t("titleBar.aiAssistant")}
-                                    aria-pressed={aiActive}
+                                    aria-pressed={!!aiActive}
                                     title={t("titleBar.aiAssistant")}
-                                    className={`chrome-btn flex items-center gap-1 px-2.5 h-8 text-xs font-semibold tracking-wide ${aiActive ? "chrome-btn-on !text-[var(--accent-ink)]" : ""}`}
+                                    className={`chrome-btn title-ai${aiActive ? " chrome-btn-on" : ""}`}
                                 >
-                                    <span className={`material-symbols-outlined text-[18px]${aiIconAnimated ? " ai-shimmer" : ""}`} aria-hidden="true">auto_awesome</span>
-                                    <span>AI</span>
+                                    <span className={aiIconAnimated ? "ai-emphasis" : undefined}>{t("settings.sectionAi")}</span>
                                 </button>
                             )}
                         </>
@@ -248,7 +294,7 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                 {/* Right: Settings & Window Controls */}
                 {/* RLL-09 (#241): chrome always owns its width; the note name
                     yields first so a narrow desktop never loses Close. */}
-                <div className="flex shrink-0 items-center gap-1 no-drag">
+                <div className={`title-system no-drag${MAC_WINDOW ? "" : " title-frameless"}`}>
                     <SettingsMenu />
                     {/* The frameless window (Windows, Linux) gets its buttons
                         from us. On macOS the system draws its own at the left,
@@ -256,28 +302,30 @@ function TitleBarImpl({ fileName, isDirty, filePath, onOpenFile, onOpenFolder, o
                         green button, so no way into fullscreen. CHROME-05 (#262). */}
                     {!MAC_WINDOW && (
                         <>
-                            <div className="w-[1px] h-4 bg-[var(--border)] mx-1"></div>
+                            <div className="title-rule" aria-hidden="true" />
                             <button
                                 onClick={handleMinimize}
                                 aria-label={t("titleBar.minimize")}
-                                className="chrome-btn flex items-center justify-center w-9 h-8"
+                                title={t("titleBar.minimize")}
+                                className="chrome-btn title-window"
                             >
-                                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">remove</span>
+                                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8h10" stroke="currentColor" strokeWidth="1.25" /></svg>
                             </button>
                             <button
                                 onClick={handleMaximize}
-                                aria-label={isFullscreen ? t("titleBar.exitFullscreen") : t("titleBar.maximize")}
-                                title={isFullscreen ? (fullscreenShortcut ? t("titleBar.exitFullscreenTitle", { shortcut: fullscreenShortcut }) : t("titleBar.exitFullscreen")) : t("titleBar.maximize")}
-                                className="chrome-btn flex items-center justify-center w-9 h-8"
+                                aria-label={isFullscreen ? t("titleBar.exitFullscreen") : sizeAction}
+                                title={isFullscreen ? (fullscreenShortcut ? t("titleBar.exitFullscreenTitle", { shortcut: fullscreenShortcut }) : t("titleBar.exitFullscreen")) : sizeAction}
+                                className="chrome-btn title-window"
                             >
-                                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">{isFullscreen ? "fullscreen_exit" : "crop_square"}</span>
+                                <WindowSizeIcon fullscreen={!!isFullscreen} maximized={maximized} />
                             </button>
                             <button
                                 onClick={handleCloseClick}
                                 aria-label={t("titleBar.close")}
-                                className="chrome-btn chrome-btn-danger flex items-center justify-center w-9 h-8"
+                                title={t("titleBar.close")}
+                                className="chrome-btn title-window chrome-btn-danger"
                             >
-                                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                                <CloseIcon size={16} />
                             </button>
                         </>
                     )}

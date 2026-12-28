@@ -1,9 +1,9 @@
 THIRD-PARTY SOFTWARE IN PAPERLING
 
 Paperling is licensed under the Apache License 2.0. It contains the software and
-fonts listed here. Each keeps its own licence. Where a package offers a choice
-("OR"), Paperling uses the most permissive one. The full licence texts follow
-the lists.
+fonts listed here. Each keeps its own licence. The entries show the alternatives
+offered by each package. Paperling uses the MIT option for jszip, linux-raw-sys
+and rustix. The licence texts follow the lists.
 
 Source code of packages under the Mozilla Public License 2.0 and the Eclipse
 Public License 2.0, used unmodified, is available from the address of that
@@ -299,14 +299,14 @@ dequal 2.0.3 (MIT)
     Copyright (c) Luke Edwards <luke.edwards05@gmail.com> (lukeed.com)
 devlop 1.1.0 (MIT)
     Copyright (c) 2023 Titus Wormer <tituswormer@gmail.com>
-dom-serializer 2.0.0 (MIT)
-    Copyright (c) 2014 The cheeriojs contributors
-domelementtype 2.3.0 (BSD-2-Clause)
+dom-serializer 3.2.0 (MIT)
+    Copyright © 2022 The Cheerio contributors
+domelementtype 3.0.0 (BSD-2-Clause)
     Copyright (c) Felix Böhm
-domhandler 5.0.3 (BSD-2-Clause)
+domhandler 6.0.1 (BSD-2-Clause)
     Copyright (c) Felix Böhm
 dompurify 3.5.0 ((MPL-2.0 OR Apache-2.0))
-domutils 3.2.2 (BSD-2-Clause)
+domutils 4.1.2 (BSD-2-Clause)
     Copyright (c) Felix Böhm
 dot-case 3.0.4 (MIT)
     Copyright (c) 2014 Blake Embrey (hello@blakeembrey.com)
@@ -315,9 +315,7 @@ dunder-proto 1.0.1 (MIT)
 elkjs 0.9.3 (EPL-2.0)
 entities 4.5.0 (BSD-2-Clause)
     Copyright (c) Felix Böhm
-entities 4.5.0 (BSD-2-Clause)
-    Copyright (c) Felix Böhm
-entities 7.0.1 (BSD-2-Clause)
+entities 8.1.0 (BSD-2-Clause)
     Copyright (c) Felix Böhm
 entities 9.0.0 (BSD-2-Clause)
     Copyright (c) Felix Böhm
@@ -412,7 +410,7 @@ html-url-attributes 3.0.1 (MIT)
     Copyright (c) Titus Wormer
 html-void-elements 3.0.0 (MIT)
     Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
-htmlparser2 10.1.0 (MIT)
+htmlparser2 12.0.0 (MIT)
     Copyright 2010, 2011, Chris Winberry <chris@winberry.net>. All rights reserved.
 https-proxy-agent 5.0.1 (MIT)
 iconv-lite 0.4.24 (MIT)
@@ -443,7 +441,7 @@ isarray 1.0.0 (MIT)
 jszip 3.10.1 ((MIT OR GPL-3.0-or-later))
     Copyright (c) 2009-2016 Stuart Knightley, David Duponchel, Franz Buchinger, António Afonso
     Copyright (C) 2007 Free Software Foundation, Inc. <http://fsf.org/>
-katex 0.16.47 (MIT)
+katex 0.18.2 (MIT)
     Copyright (c) 2013-2020 Khan Academy and other contributors
 khroma 2.1.0 (MIT)
     Copyright (c) 2019-present Fabio Spampinato, Andrew Maney
@@ -978,7 +976,7 @@ fastrand 2.4.1 (Apache-2.0 OR MIT)
     Authors: Stjepan Glavina
 fdeflate 0.3.7 (MIT OR Apache-2.0)
     Authors: The image-rs Developers
-field-offset 0.3.6 (MIT OR Apache-2.0)
+field-offset 0.3.8 (MIT OR Apache-2.0)
     Copyright (c) 2016-2021 Diggory Blake, and other contributors.
 filetime 0.2.29 (MIT OR Apache-2.0)
     Copyright (c) 2014 Alex Crichton
@@ -1292,7 +1290,7 @@ phf 0.14.0 (MIT)
     Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
 phf_shared 0.14.0 (MIT)
     Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
-pin-project-lite 0.2.17 (Apache-2.0 OR MIT)
+pin-project-lite 0.2.19 (Apache-2.0 OR MIT)
 piper 0.2.5 (MIT OR Apache-2.0)
     Authors: Stjepan Glavina, John Nunley
 plist 1.10.0 (MIT)
@@ -1465,7 +1463,7 @@ subtle 2.6.1 (BSD-3-Clause)
 swift-rs 1.0.9 (MIT OR Apache-2.0)
     Copyright 2023 The swift-rs developers
     Copyright (c) 2023 The swift-rs Developers
-syn 2.0.117 (MIT OR Apache-2.0)
+syn 3.0.3 (MIT OR Apache-2.0)
     Authors: David Tolnay
 sync_wrapper 1.0.2 (Apache-2.0)
     Authors: Actyx AG
@@ -1632,8 +1630,6 @@ windows-strings 0.5.1 (MIT OR Apache-2.0)
     Copyright (c) Microsoft Corporation.
 windows-sys 0.52.0 (MIT OR Apache-2.0)
     Copyright (c) Microsoft Corporation.
-windows-sys 0.59.0 (MIT OR Apache-2.0)
-    Copyright (c) Microsoft Corporation.
 windows-sys 0.60.2 (MIT OR Apache-2.0)
     Copyright (c) Microsoft Corporation.
 windows-sys 0.61.2 (MIT OR Apache-2.0)
@@ -1663,12 +1659,14 @@ yoke 0.8.3 (Unicode-3.0)
     Copyright © 2020-2024 Unicode, Inc.
 zbus 4.4.0 (MIT)
     Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
-zbus 5.16.0 (MIT)
+zbus 5.19.1 (MIT)
     Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 zbus_names 3.0.0 (MIT)
     Authors: Zeeshan Ali Khan
-zbus_names 4.3.2 (MIT)
+zbus_names 4.3.5 (MIT)
     Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
+zcheapstr 1.4.0 (MIT)
+    Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors
 zerocopy 0.8.52 (BSD-2-Clause OR Apache-2.0 OR MIT)
     Copyright 2023 The Fuchsia Authors
     Copyright 2019 The Fuchsia Authors.
@@ -1690,9 +1688,9 @@ zune-jpeg 0.5.15 (MIT OR Apache-2.0 OR Zlib)
     Copyright (c) zune-image developers
 zvariant 4.2.0 (MIT)
     Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
-zvariant 5.12.0 (MIT)
+zvariant 5.15.1 (MIT)
     Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
-zvariant_utils 3.4.0 (MIT)
+zvariant_utils 4.2.0 (MIT)
     Authors: Zeeshan Ali Khan, turbocooler
 
 LICENCE TEXTS
@@ -1841,6 +1839,32 @@ authorization of the copyright holder.
 
 ========================================================================
 MIT
+========================================================================
+
+MIT License
+
+Copyright (c) Meta Platforms, Inc. and affiliates.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+========================================================================
+MIT-0
 ========================================================================
 
 MIT No Attribution (MIT-0)

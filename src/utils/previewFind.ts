@@ -83,7 +83,7 @@ export function createPreviewFindController(
                 reg.delete(HIGHLIGHT_ACTIVE);
             }
             if (!root || !ranges.length) return { count: 0, activeIndex: -1 };
-            const pane = (root.closest("main") ?? root).getBoundingClientRect();
+            const pane = (root.closest("[data-preview-pane]") ?? root.closest("main") ?? root).getBoundingClientRect();
             const from = current?.isConnected ? current : null;
             const seen = from?.getBoundingClientRect();
             const activeIndex = from && seen && seen.bottom > pane.top && seen.top < pane.bottom

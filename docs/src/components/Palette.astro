@@ -1,15 +1,31 @@
 ---
 import { Image } from "astro:assets";
 import { toolkit } from "../lib/art";
-import { SITE } from "../lib/site";
+import { SITE, url } from "../lib/site";
 
 // WEB-10: "what's in the box" is a working command palette, like the app's
 // own. Type to filter; the list is plain content, so without JS every item
 // is simply listed.
+const destinations: Record<string, string> = {
+  "Reader, Split, Edit": "features/live-preview/",
+  "Slash commands": "shortcuts/",
+  "Command palette": "shortcuts/",
+  "Mermaid diagrams": "features/math-and-diagrams/",
+  "Table tools": "features/focused-writing/",
+  "Wikilinks & backlinks": "features/local-files/",
+  "File history": "features/local-files/",
+  "Folder search": "features/local-files/",
+  "Seven themes": "features/focused-writing/",
+  "Zen mode": "features/focused-writing/",
+  "Careful saves": "features/local-files/",
+  Export: "features/export/",
+  "Optional Vim mode": "features/focused-writing/",
+  "No account": "privacy/",
+};
 ---
 
 <div class="palette" data-palette>
-  <label class="bar">
+  <label class="bar" hidden>
     <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18">
       <circle
         cx="11"
@@ -33,16 +49,22 @@ import { SITE } from "../lib/site";
       autocomplete="off"
       spellcheck="false"
       aria-controls="toolkit-list"
+      aria-describedby="toolkit-help"
       data-palette-input
     />
     <kbd aria-hidden="true">/</kbd>
   </label>
+  <span id="toolkit-help" class="sr">
+    Use the arrow keys to browse matches and Enter to open the related guide.
+    Press Escape to clear the filter.
+  </span>
+  <span class="sr" role="status" data-active></span>
   <ul class="list" id="toolkit-list">
     {toolkit.map((t) => (
       <li data-item data-search={(t.name + " " + t.text).toLowerCase()}>
         <Image src={t.icon} alt="" widths={[64, 128]} sizes="44px" />
         <div>
-          <h3 data-name>{t.name}</h3>
+          <h3><a data-name href={url(destinations[t.name] ?? "guide/")}>{t.name}</a></h3>
           <p>{t.text}</p>
         </div>
       </li>
@@ -58,8 +80,8 @@ import { SITE } from "../lib/site";
     <span data-count aria-live="polite">
       {toolkit.length} things
     </span>
-    <span class="hint" aria-hidden="true">
-      <kbd>/</kbd> to search · <kbd>Esc</kbd> to clear
+    <span class="hint" aria-hidden="true" hidden>
+      <kbd>↑</kbd> <kbd>↓</kbd> browse · <kbd>Enter</kbd> open · <kbd>Esc</kbd> clear
     </span>
   </div>
 </div>
@@ -74,7 +96,7 @@ import { SITE } from "../lib/site";
     box-shadow: 0 40px 80px -50px #10172250;
     overflow: hidden;
   }
-  .bar {
+  .bar:not([hidden]) {
     display: flex;
     align-items: center;
     gap: 14px;
@@ -94,9 +116,6 @@ import { SITE } from "../lib/site";
   }
   .bar input::placeholder {
     color: var(--muted);
-  }
-  .bar input::-webkit-search-cancel-button {
-    display: none;
   }
   .bar:focus-within {
     color: var(--green);
@@ -120,6 +139,7 @@ import { SITE } from "../lib/site";
     gap: 2px 10px;
   }
   .list li {
+    position: relative;
     display: flex;
     gap: 14px;
     align-items: center;
@@ -129,6 +149,7 @@ import { SITE } from "../lib/site";
     animation: pop 0.35s cubic-bezier(0.34, 1.4, 0.64, 1) both;
   }
   .list li:hover,
+  .list li:focus-within,
   .list li.active {
     background: var(--sage);
   }
@@ -145,6 +166,21 @@ import { SITE } from "../lib/site";
   .list li:hover img,
   .list li.active img {
     transform: rotate(-8deg) scale(1.12);
+  }
+  .list a::after {
+    position: absolute;
+    inset: 0;
+    content: "";
+  }
+  .list li:focus-within {
+    outline: 2px solid var(--ink);
+    outline-offset: -2px;
+  }
+  .list li:hover a,
+  .list li:focus-within a,
+  .list li.active a {
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   .list h3 {
     margin: 0;
@@ -219,21 +255,23 @@ import { SITE } from "../lib/site";
     const items = [...root.querySelectorAll<HTMLElement>("[data-item]")];
     const empty = root.querySelector<HTMLElement>("[data-empty]")!;
     const count = root.querySelector<HTMLElement>("[data-count]")!;
+    const activeName = root.querySelector<HTMLElement>("[data-active]")!;
+    root.querySelector(".bar")?.removeAttribute("hidden");
+    root.querySelector(".hint")?.removeAttribute("hidden");
     const names = items.map((li) =>
       li.querySelector<HTMLElement>("[data-name]")!,
     );
     const labels = names.map((n) => n.textContent ?? "");
-    const escape = (s: string) =>
-      s.replace(
-        /[&<>"]/g,
-        (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!,
-      );
     let active = -1;
 
     const setActive = (i: number) => {
       items.forEach((li) => li.classList.remove("active"));
       active = i;
-      if (i >= 0) items[i].classList.add("active");
+      activeName.textContent = "";
+      if (i >= 0) {
+        items[i].classList.add("active");
+        activeName.textContent = labels[i];
+      }
     };
     const filter = () => {
       const q = input.value.trim().toLowerCase();
@@ -244,14 +282,16 @@ import { SITE } from "../lib/site";
         if (hit) shown++;
         const label = labels[i];
         const at = q ? label.toLowerCase().indexOf(q) : -1;
-        names[i].innerHTML =
-          at < 0
-            ? escape(label)
-            : escape(label.slice(0, at)) +
-              "<mark>" +
-              escape(label.slice(at, at + q.length)) +
-              "</mark>" +
-              escape(label.slice(at + q.length));
+        if (at < 0) names[i].textContent = label;
+        else {
+          const mark = document.createElement("mark");
+          mark.textContent = label.slice(at, at + q.length);
+          names[i].replaceChildren(
+            label.slice(0, at),
+            mark,
+            label.slice(at + q.length),
+          );
+        }
       });
       empty.hidden = shown > 0;
       empty.querySelector("[data-query]")!.textContent = input.value.trim();
@@ -263,12 +303,18 @@ import { SITE } from "../lib/site";
     };
     input.addEventListener("input", filter);
     input.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey)
+        return;
       const visible = items
         .map((li, i) => (li.hidden ? -1 : i))
         .filter((i) => i >= 0);
       if (e.key === "Escape") {
+        e.preventDefault();
         input.value = "";
         filter();
+      } else if (e.key === "Enter" && active >= 0 && !items[active].hidden) {
+        e.preventDefault();
+        names[active].click();
       } else if (
         (e.key === "ArrowDown" || e.key === "ArrowUp") &&
         visible.length
@@ -276,23 +322,29 @@ import { SITE } from "../lib/site";
         e.preventDefault();
         const pos = visible.indexOf(active);
         const step = e.key === "ArrowDown" ? 1 : -1;
-        const next = visible[(pos + step + visible.length) % visible.length];
+        const next =
+          pos < 0
+            ? visible[step > 0 ? 0 : visible.length - 1]
+            : visible[(pos + step + visible.length) % visible.length];
         setActive(next);
         items[next].scrollIntoView({ block: "nearest" });
       }
     });
 
-    // "/" jumps into the palette while it's on screen, like the app's shortcut.
-    let onScreen = false;
-    new IntersectionObserver(([e]) => (onScreen = e.isIntersecting)).observe(
-      root,
-    );
-    document.addEventListener("keydown", (e) => {
-      const t = e.target as HTMLElement;
+    // Keep the single-key shortcut local to this component. Slash while
+    // typing elsewhere, composing text or using a browser shortcut is untouched.
+    root.addEventListener("keydown", (e) => {
       if (
         e.key !== "/" ||
-        !onScreen ||
-        t.closest("input, textarea, [contenteditable]")
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.shiftKey ||
+        !(e.target instanceof Element) ||
+        e.target.closest("input, textarea, [contenteditable]")
       )
         return;
       e.preventDefault();

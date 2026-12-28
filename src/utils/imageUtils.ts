@@ -40,6 +40,9 @@ function getExtensionFromMime(mimeType: string): string {
         'image/gif': 'gif',
         'image/webp': 'webp',
         'image/bmp': 'bmp',
+        'image/avif': 'avif',
+        'image/x-icon': 'ico',
+        'image/vnd.microsoft.icon': 'ico',
         'image/svg+xml': 'svg',
     };
     return mimeToExt[mimeType] || 'png';

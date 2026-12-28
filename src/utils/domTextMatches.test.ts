@@ -25,6 +25,11 @@ describe("collectDomMatches", () => {
         expect(collectDomMatches(root("<p>Milk</p>"), "milk", true)).toHaveLength(0);
     });
 
+    it("keeps live DOM offsets on the original text when case conversion expands a character", () => {
+        const hits = collectDomMatches(root("<p>İfoo</p>"), "FOO", false);
+        expect(hits.map((hit) => [hit.startOffset, hit.endOffset, hit.toString()])).toEqual([[1, 4, "foo"]]);
+    });
+
     it("returns nothing for an empty query", () => {
         expect(collectDomMatches(root("<p>anything</p>"), "", false)).toEqual([]);
     });
@@ -111,10 +116,14 @@ describe("collectStaticDomMatches across formatting (FIND-11)", () => {
     it("never joins two blocks, or text around skipped controls' labels", () => {
         expect(found("<p>paper</p><p>planes</p><ul><li>paper<ul><li>planes</li></ul></li></ul>", "paperplanes")).toEqual([]);
         expect(found("<h2><span>Title</span><button>link</button></h2>", "titlelink")).toEqual([]);
+        expect(found("<p>foo<button>skip</button>bar</p>", "foobar")).toEqual([]);
+        expect(found("<p>foo<br>bar</p>", "foobar")).toEqual([]);
+        expect(collectStaticDomMatches(root("<p>foo<br>bar</p>"), "foobar", true)).toHaveLength(0);
     });
 
     it("keeps offsets right after a letter that grows in lower case", () => {
         expect(found("<p>İstanbul <b>pa</b>per</p>", "paper")).toEqual(["paper"]);
+        expect(found("<p>İ𞤀</p>", "𞤢")).toEqual(["𞤀"]);
     });
 
     it("respects case when asked", () => {

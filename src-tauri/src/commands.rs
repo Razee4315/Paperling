@@ -1,3 +1,4 @@
+use crate::file_commit::{StagedFile, file_revision, move_exclusive, publish, read_bounded, read_error, revision, writable_target};
 use crate::text_encoding::{decode_text, encode_text, first_newline_is_crlf, TextEncoding};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -19,13 +20,17 @@ const MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
 /// refused — prevents a malicious caller from writing an arbitrary `.exe` /
 /// `.dll` / `.lnk` into the user's documents folder under the cover of an
 /// image-paste flow.
-const ALLOWED_IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+const ALLOWED_IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico"];
 
 /// Error type for file operation commands
 #[derive(Debug, Error)]
 pub enum CommandError {
     #[error("File not found: {0}")]
     FileNotFound(String),
+    #[error("File already exists: {0}")]
+    AlreadyExists(String),
+    #[error("File changed: {0}")]
+    Changed(String),
     #[error("Failed to read file: {0}")]
     ReadError(String),
     #[error("Failed to write file: {0}")]
@@ -37,6 +42,8 @@ pub enum CommandError {
     /// converting. ENC-04.
     #[error("Unrepresentable text: {0} cannot store U+{1:04X}")]
     Unrepresentable(&'static str, u32),
+    #[error("Ambiguous encoding: {0}")]
+    AmbiguousEncoding(&'static str),
 }
 
 impl Serialize for CommandError {
@@ -61,6 +68,8 @@ pub struct FileData {
     pub modified: u64,
     /// How the file is stored; a save hands this back to keep it. ENC-03.
     pub encoding: TextEncoding,
+    /// Digest of the bytes we actually decoded (including the BOM and EOL).
+    pub revision: String,
 }
 
 /// Line-ending convention of a file.
@@ -68,43 +77,18 @@ pub struct FileData {
 enum Eol {
     Lf,
     Crlf,
+    Cr,
 }
 
-/// Detect a file's dominant line ending by reading just its first chunk and
-/// inspecting the first newline. `\r\n` → Crlf, a bare `\n` → Lf, and a file with
-/// no newline at all (or that can't be read) falls back to Lf. Cheap: we never
-/// read more than the first 64 KB regardless of file size. EOL-01.
-async fn detect_file_eol(path: &str) -> Eol {
-    use tokio::io::AsyncReadExt;
-    let mut file = match tokio::fs::File::open(path).await {
-        Ok(f) => f,
-        Err(_) => return Eol::Lf,
-    };
-    let mut buf = vec![0u8; 64 * 1024];
-    let n = match file.read(&mut buf).await {
-        Ok(n) => n,
-        Err(_) => return Eol::Lf,
-    };
-    if first_newline_is_crlf(&buf[..n]) {
+// A first line longer than 64 KiB (e.g. an embedded screenshot) used
+// to turn the rest of a Windows file into LF. EOL-02.
+fn detect_eol(bytes: &[u8]) -> Eol {
+    if first_newline_is_crlf(bytes) {
         Eol::Crlf
+    } else if crate::text_encoding::only_cr_breaks(bytes) {
+        Eol::Cr
     } else {
         Eol::Lf
-    }
-}
-
-/// A file's encoding as stored on disk, for a save whose caller never read it.
-/// A file that won't decode was not readable as text anyway, so it stays plain
-/// UTF-8, which is what every save did before encodings were tracked. ENC-03.
-async fn detect_file_encoding(path: &str) -> TextEncoding {
-    if tokio::fs::metadata(path)
-        .await
-        .is_ok_and(|meta| meta.len() > MAX_TEXT_FILE_BYTES)
-    {
-        return TextEncoding::Utf8;
-    }
-    match tokio::fs::read(path).await {
-        Ok(bytes) => decode_text(bytes).map_or(TextEncoding::Utf8, |(_, encoding)| encoding),
-        Err(_) => TextEncoding::Utf8,
     }
 }
 
@@ -119,6 +103,7 @@ fn apply_eol(content: &str, eol: Eol) -> String {
     match eol {
         Eol::Lf => normalized,
         Eol::Crlf => normalized.replace('\n', "\r\n"),
+        Eol::Cr => normalized.replace('\n', "\r"),
     }
 }
 
@@ -150,11 +135,19 @@ fn unique_temp_path(path: &str, tag: &str) -> String {
 /// Create the temp file for an atomic write. It must not exist yet: opening one
 /// that does would empty it, and through a link planted under that name in a
 /// shared folder even a document somewhere else. SAVE-12.
-async fn create_temp(path: &str, tag: &str) -> Result<(String, tokio::fs::File), CommandError> {
+fn create_temp(path: &str, tag: &str) -> Result<(String, std::fs::File), CommandError> {
     let mut tries = 0;
     loop {
         let tmp = unique_temp_path(path, tag);
-        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).await {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // A private note must also be private during the write.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&tmp) {
             Ok(file) => return Ok((tmp, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => tries += 1,
             Err(e) => return Err(CommandError::WriteError(e.to_string())),
@@ -165,31 +158,19 @@ async fn create_temp(path: &str, tag: &str) -> Result<(String, tokio::fs::File),
 /// The file a save should actually replace. If `path` is a symlink, the
 /// atomic temp+rename would replace the LINK with a regular file (breaking
 /// dotfile/stow setups and notes linked into several folders), so the write
-/// goes to the link's target instead. A dangling link falls back to `path`.
-/// SAVE-04.
-async fn resolve_save_target(path: &str) -> String {
+/// goes to the link's target instead. Never replace a dangling link. SAVE-04.
+pub(crate) async fn resolve_save_target(path: &str) -> Result<String, CommandError> {
     match tokio::fs::symlink_metadata(path).await {
-        Ok(meta) if meta.file_type().is_symlink() => match tokio::fs::canonicalize(path).await {
-            Ok(real) => real.to_string_lossy().into_owned(),
-            Err(_) => path.to_string(),
-        },
-        _ => path.to_string(),
+        Ok(meta) if meta.file_type().is_symlink() => tokio::fs::canonicalize(path)
+            .await
+            .map_err(|e| CommandError::WriteError(e.to_string()))?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| CommandError::WriteError("Invalid symlink target".into())),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(CommandError::WriteError(e.to_string())),
+        _ => Ok(path.to_string()),
     }
 }
-
-/// Carry the replaced file's permissions over to the temp file before the
-/// rename, so a 0600 note doesn't come back 0644 after a save. Unix only: on
-/// Windows the only "permission" is read-only, and a read-only temp file
-/// couldn't be cleaned up if the rename failed. SAVE-04.
-#[cfg(unix)]
-async fn copy_permissions(from: &str, to: &str) {
-    if let Ok(meta) = tokio::fs::metadata(from).await {
-        let _ = tokio::fs::set_permissions(to, meta.permissions()).await;
-    }
-}
-
-#[cfg(not(unix))]
-async fn copy_permissions(_from: &str, _to: &str) {}
 
 /// Last-modified time in ms since the Unix epoch (0 when unavailable).
 fn mtime_ms(metadata: &std::fs::Metadata) -> u64 {
@@ -215,6 +196,17 @@ fn mtime_ms(metadata: &std::fs::Metadata) -> u64 {
 // Canonicalization resolves symlinks before the containment check, so a
 // symlink planted inside the notes folder can't smuggle a path out either.
 
+/// OS storage parents may be aliases. The immediate app-owned child must
+/// itself be a real directory, so redirecting it cannot redefine our root.
+fn private_child(base: &std::path::Path, name: &str) -> Result<PathBuf, String> {
+    let child = base.canonicalize().map_err(|e| e.to_string())?.join(name);
+    let meta = std::fs::symlink_metadata(&child).map_err(|e| e.to_string())?;
+    if !meta.is_dir() || child.canonicalize().map_err(|e| e.to_string())? != child {
+        return Err("Invalid app-private directory".into());
+    }
+    Ok(child)
+}
+
 /// The canonical form of `path`, when it resolves inside one of the app's
 /// private roots; an error string describing the violation otherwise.
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -226,7 +218,7 @@ fn ensure_mobile_path_allowed(
 
     // Resolve the deepest ancestor that exists: the file itself when present,
     // otherwise its parent directory (save targets are commonly new files).
-    let resolved = if path.exists() {
+    let resolved = if path.try_exists().map_err(|e| e.to_string())? {
         std::fs::canonicalize(path)
     } else {
         let parent = path.parent().ok_or("Invalid path")?;
@@ -235,10 +227,11 @@ fn ensure_mobile_path_allowed(
     }
     .map_err(|e| e.to_string())?;
 
-    for root in [app.path().app_data_dir(), app.path().app_cache_dir()] {
-        let root = root.map_err(|e| e.to_string())?;
-        if let Ok(canon_root) = std::fs::canonicalize(&root) {
-            if resolved.starts_with(&canon_root) {
+    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    for (base, name) in [(data, "notes"), (cache, "open")] {
+        if let Ok(root) = private_child(&base, name) {
+            if resolved.starts_with(&root) {
                 return Ok(resolved);
             }
         }
@@ -246,34 +239,74 @@ fn ensure_mobile_path_allowed(
     Err("Path is outside the app's private storage".to_string())
 }
 
+// Files manages Notes only. A rename inside the picker cache would move
+// bytes without moving the provider's URI, and reusing the old name could
+// then overwrite the wrong original. ANDR-03.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn ensure_note_path(app: &tauri::AppHandle, path: &str, allow_root: bool) -> Result<(), CommandError> {
+    use tauri::Manager;
+    let resolved = ensure_mobile_path_allowed(app, std::path::Path::new(path))
+        .map_err(CommandError::WriteError)?;
+    let data = app.path().app_data_dir().map_err(|e| CommandError::WriteError(e.to_string()))?;
+    let notes = private_child(&data, "notes").map_err(CommandError::WriteError)?;
+    if !resolved.starts_with(&notes) || (!allow_root && resolved == notes) {
+        return Err(CommandError::WriteError("Use Save As to create a copy in Notes".into()));
+    }
+    Ok(())
+}
+
 /// Upper bound on a single export write. An HTML export with embedded images
 /// or an image-heavy DOCX can legitimately reach tens of MB, so this is set
 /// well above the document limit — it only exists so a future bug can't turn
 /// the export path into an unbounded disk fill.
-const MAX_EXPORT_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_EXPORT_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Write export output (standalone HTML text, or DOCX/PDF bytes) to the exact
-/// path the user picked in a save dialog. This command replaces the webview's
-/// blanket `fs:scope **` write grant (issue #91, item 1): the capability file
-/// now grants the fs plugin NOTHING, so a compromised renderer cannot read,
-/// enumerate, rename, or delete files — the only export surface left is this
-/// one create-or-overwrite write of dialog-chosen paths.
+/// Keep creation, writing and sync on one worker. If the command is cancelled,
+/// the worker finishes owning the file and its unclaimed result cleans up.
+pub(crate) async fn stage_bytes(
+    destination: &str,
+    tag: &'static str,
+    bytes: impl AsRef<[u8]> + Send + 'static,
+) -> Result<StagedFile, CommandError> {
+    let destination = destination.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let (tmp, file) = create_temp(&destination, tag)?;
+        StagedFile::write(tmp, file, bytes.as_ref())
+    }).await.map_err(|err| CommandError::WriteError(err.to_string()))?
+}
+
+/// Export the rendered document. The frontend obtains a destination through
+/// the native dialog and captures its revision before converting the document.
+/// No expected revision means the destination must be new. EXPORT-14.
 #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(unused_variables))]
 #[tauri::command]
 pub async fn write_export_file(
     app: tauri::AppHandle,
     path: String,
     data: Vec<u8>,
+    expected_revision: Option<String>,
 ) -> Result<(), CommandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    ensure_mobile_path_allowed(&app, std::path::Path::new(&path))
-        .map_err(CommandError::WriteError)?;
-    write_export_file_inner(path, data).await
+    ensure_note_path(&app, &path, false)?;
+    write_export_file_inner(path, data, expected_revision.as_deref()).await
+}
+
+fn validate_export_length(length: u64) -> Result<(), CommandError> {
+    if length > MAX_EXPORT_BYTES {
+        return Err(CommandError::TooLarge(format!(
+            "Export is {} MB; maximum is {} MB",
+            length / (1024 * 1024),
+            MAX_EXPORT_BYTES / (1024 * 1024),
+        )));
+    }
+    Ok(())
 }
 
 /// The write_export_file body, app-handle-free so the unit tests can drive it
 /// without a Tauri harness.
-async fn write_export_file_inner(path: String, data: Vec<u8>) -> Result<(), CommandError> {
+async fn write_export_file_inner(
+    path: String, data: Vec<u8>, expected_revision: Option<&str>,
+) -> Result<(), CommandError> {
     // A dialog-produced path is never empty and never contains NUL; refuse
     // anything else instead of reinterpreting it.
     if path.is_empty() {
@@ -284,88 +317,60 @@ async fn write_export_file_inner(path: String, data: Vec<u8>) -> Result<(), Comm
             "Export path contains NUL bytes".into(),
         ));
     }
-    if data.len() as u64 > MAX_EXPORT_BYTES {
-        return Err(CommandError::TooLarge(format!(
-            "Export is {} MB; maximum is {} MB",
-            data.len() / (1024 * 1024),
-            MAX_EXPORT_BYTES / (1024 * 1024),
-        )));
-    }
+    validate_export_length(data.len() as u64)?;
 
-    let path = resolve_save_target(&path).await;
-    #[cfg(unix)]
-    let target_exists = PathBuf::from(&path).exists();
+    let path = if expected_revision.is_some() { resolve_save_target(&path).await? } else { path };
 
     // Atomic write, same scheme as `save_file`: temp file in the target's
     // directory (so the rename never crosses a filesystem boundary), fsync
     // before the rename, no temp left behind on failure. A crash mid-export
     // can leave a `.paperling-export-tmp` file, never a truncated export.
-    let (tmp, mut f) = create_temp(&path, "paperling-export-tmp").await?;
-    {
-        use tokio::io::AsyncWriteExt;
-        if let Err(e) = f.write_all(&data).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(CommandError::WriteError(e.to_string()));
-        }
-        if let Err(e) = f.sync_all().await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(CommandError::WriteError(e.to_string()));
-        }
-    }
-    drop(f);
-    #[cfg(unix)]
-    if target_exists {
-        copy_permissions(&path, &tmp).await;
-    }
-    if let Err(e) = tokio::fs::rename(&tmp, &path).await {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(CommandError::WriteError(e.to_string()));
-    }
-    Ok(())
+    let staged = stage_bytes(&path, "paperling-export-tmp", data).await?;
+    publish(staged, &path, expected_revision, MAX_EXPORT_BYTES).await
 }
 
 /// Read a markdown file from disk. Mobile builds first confine `path` to the
 /// app's private storage (SECURITY-02); desktop accepts any path (by design).
 #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(unused_variables))]
 #[tauri::command]
-pub async fn read_file(app: tauri::AppHandle, path: String) -> Result<FileData, CommandError> {
+pub async fn read_file(
+    app: tauri::AppHandle,
+    path: String,
+    stylesheet_root: Option<String>,
+) -> Result<FileData, CommandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     ensure_mobile_path_allowed(&app, std::path::Path::new(&path)).map_err(CommandError::ReadError)?;
+    if let Some(root) = stylesheet_root {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        ensure_mobile_path_allowed(&app, std::path::Path::new(&root)).map_err(CommandError::ReadError)?;
+        return read_stylesheet(&root, &path).await;
+    }
     read_file_inner(path).await
 }
 
 /// The read_file body, app-handle-free so the unit tests can drive it without
 /// a Tauri harness.
 async fn read_file_inner(path: String) -> Result<FileData, CommandError> {
+    read_file_limited(path, MAX_TEXT_FILE_BYTES).await
+}
+
+// HTML notes can ask the preview to load stylesheets. Resolve links in
+// both paths, just as for images, and bound each asset before allocation.
+async fn read_stylesheet(root: &str, path: &str) -> Result<FileData, CommandError> {
+    let folder = tokio::fs::canonicalize(root).await.map_err(|e| read_error(root, e))?;
+    let css = tokio::fs::canonicalize(path).await.map_err(|e| read_error(path, e))?;
+    if !css.starts_with(&folder) || !css.extension().is_some_and(|e| e.eq_ignore_ascii_case("css")) {
+        return Err(CommandError::ReadError("Stylesheet outside the document folder or not CSS".into()));
+    }
+    let css = css.into_os_string().into_string().map_err(|_| CommandError::ReadError("Invalid CSS path".into()))?;
+    read_file_limited(css, 1024 * 1024).await
+}
+
+async fn read_file_limited(path: String, limit: u64) -> Result<FileData, CommandError> {
     let file_path = PathBuf::from(&path);
 
-    if !file_path.exists() {
-        return Err(CommandError::FileNotFound(path));
-    }
-
-    // Stat first so we can refuse oversized files before pulling them into
-    // memory. Without this, opening a multi-GB log accidentally renamed `.md`
-    // would freeze the UI thread for tens of seconds.
-    let metadata = tokio::fs::metadata(&file_path)
-        .await
-        .map_err(|e| CommandError::ReadError(e.to_string()))?;
-
-    // A device or pipe behind a harmless name has no size and never ends.
-    if !metadata.is_file() {
-        return Err(CommandError::ReadError("not a regular file".into()));
-    }
-
-    if metadata.len() > MAX_TEXT_FILE_BYTES {
-        return Err(CommandError::TooLarge(format!(
-            "File is {} MB; maximum is {} MB",
-            metadata.len() / (1024 * 1024),
-            MAX_TEXT_FILE_BYTES / (1024 * 1024),
-        )));
-    }
-
-    let bytes = tokio::fs::read(&file_path)
-        .await
-        .map_err(|e| CommandError::ReadError(e.to_string()))?;
+    let (bytes, metadata) = read_bounded(&path, limit).await?;
+    let revision = revision(&bytes);
     let (raw, encoding) = decode_text(bytes).map_err(CommandError::ReadError)?;
 
     // Hand the frontend LF-only content. CodeMirror normalises every line
@@ -391,11 +396,19 @@ async fn read_file_inner(path: String) -> Result<FileData, CommandError> {
         line_count,
         modified: mtime_ms(&metadata),
         encoding,
+        revision,
     })
 }
 
-/// Save content to a file. Returns the new last-modified time (ms since epoch)
-/// so the frontend can track external changes without a second stat call.
+#[derive(Debug, Serialize)]
+pub struct SaveReceipt {
+    pub modified: u64,
+    pub revision: String,
+    pub encoding: TextEncoding,
+}
+
+/// Return the version of the bytes we wrote, never a digest of whatever a
+/// different writer might have put there just after us.
 ///
 /// The write is ATOMIC: content goes to a temp file in the same directory,
 /// which is then renamed over the target. A crash or power loss mid-write can
@@ -415,11 +428,24 @@ pub async fn save_file(
     path: String,
     content: String,
     encoding: Option<TextEncoding>,
-) -> Result<u64, CommandError> {
+    create_only: Option<bool>,
+    expected_revision: Option<String>,
+) -> Result<SaveReceipt, CommandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    ensure_mobile_path_allowed(&app, std::path::Path::new(&path))
-        .map_err(CommandError::WriteError)?;
-    save_file_inner(path, content, encoding).await
+    {
+        if create_only.unwrap_or(false) {
+            ensure_note_path(&app, &path, false)?;
+        } else {
+            ensure_mobile_path_allowed(&app, std::path::Path::new(&path)).map_err(CommandError::WriteError)?;
+        }
+    }
+    // IPC must supply a baseline for every replacement. A missing version
+    // (old shell, unadopted read) cannot authorize a blind overwrite.
+    let create = create_only.unwrap_or(false);
+    if !create && expected_revision.is_none() {
+        return Err(CommandError::Changed(path));
+    }
+    save_checked(path, content, encoding, create, expected_revision.as_deref()).await
 }
 
 /// The exact bytes a save writes for `path`: its line endings and encoding kept,
@@ -428,23 +454,34 @@ async fn document_bytes(
     path: &str,
     content: String,
     encoding: Option<TextEncoding>,
-    file_exists: bool,
-) -> Result<Vec<u8>, CommandError> {
-    let content = if file_exists {
-        apply_eol(&content, detect_file_eol(path).await)
+    expected_revision: Option<&str>,
+) -> Result<(Vec<u8>, TextEncoding), CommandError> {
+    let (content, encoding) = if let Some(expected) = expected_revision {
+        let (existing, _) = match read_bounded(path, MAX_TEXT_FILE_BYTES).await {
+            Err(CommandError::FileNotFound(_)) => return Err(CommandError::Changed(path.into())),
+            other => other?,
+        };
+        // Compare the exact bytes used for formatting. A separate stat or
+        // preflight read could observe a different revision from this one.
+        if revision(&existing) != expected {
+            return Err(CommandError::Changed(path.into()));
+        }
+        let eol = detect_eol(&existing);
+        let stored = match encoding {
+            Some(encoding) => encoding,
+            None => decode_text(existing).map_err(CommandError::ReadError)?.1,
+        };
+        (apply_eol(&content, eol), stored)
     } else {
-        content
-    };
-
-    let encoding = match encoding {
-        Some(encoding) => encoding,
-        None if file_exists => detect_file_encoding(path).await,
-        None => TextEncoding::Utf8,
+        (content, encoding.unwrap_or(TextEncoding::Utf8))
     };
     // Encode before touching the disk: a character the encoding can't store
     // stops the save here with the file exactly as it was. ENC-04.
     let bytes = encode_text(content, encoding)
         .map_err(|c| CommandError::Unrepresentable(encoding.name(), c as u32))?;
+    if crate::text_encoding::ambiguous_encoding(encoding, &bytes) {
+        return Err(CommandError::AmbiguousEncoding(encoding.name()));
+    }
 
     // Mirror the read-side limit. Refusing to write a >50 MB markdown file
     // protects the user from accidentally truncating something pasted from
@@ -458,7 +495,7 @@ async fn document_bytes(
             MAX_TEXT_FILE_BYTES / (1024 * 1024),
         )));
     }
-    Ok(bytes)
+    Ok((bytes, encoding))
 }
 
 /// Android writes the original document before the working copy. Without this it
@@ -472,99 +509,80 @@ pub async fn encode_document(
     path: String,
     content: String,
     encoding: Option<TextEncoding>,
+    expected_revision: Option<String>,
 ) -> Result<Option<Vec<u8>>, CommandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     ensure_mobile_path_allowed(&app, std::path::Path::new(&path))
         .map_err(CommandError::WriteError)?;
-    let file_exists = PathBuf::from(&path).exists();
-    let bytes = document_bytes(&path, content.clone(), encoding, file_exists).await?;
+    let expected = expected_revision.as_deref().ok_or_else(|| CommandError::Changed(path.clone()))?;
+    if writable_target(&path).await?.is_none() {
+        return Err(CommandError::Changed(path));
+    }
+    let (bytes, _) = document_bytes(&path, content.clone(), encoding, Some(expected)).await?;
     Ok((bytes != content.as_bytes()).then_some(bytes))
 }
 
-/// The save_file body, app-handle-free so the unit tests can drive it without
-/// a Tauri harness.
+#[cfg(test)]
 async fn save_file_inner(
     path: String,
     content: String,
     encoding: Option<TextEncoding>,
 ) -> Result<u64, CommandError> {
-    // Write through a symlink to its target instead of replacing the link.
-    // SAVE-04.
-    let path = resolve_save_target(&path).await;
+    let expected = file_revision(&path, MAX_TEXT_FILE_BYTES).await.ok().map(|(hash, _)| hash);
+    save_checked(path, content, encoding, false, expected.as_deref()).await.map(|receipt| receipt.modified)
+}
 
-    // Preserve the on-disk file's line ending. The editor hands us `\n`-only
-    // content; if the existing file uses CRLF we write CRLF back, so opening and
-    // saving a Windows file doesn't rewrite every line and produce a noisy diff.
-    // A brand-new file (save-as / new note) has no existing EOL, so we keep the
-    // editor's LF. EOL-01.
-    let file_exists = PathBuf::from(&path).exists();
-    // A rename needs permission on the FOLDER, not on the file, so on Linux and
-    // macOS a file its owner had made read-only was replaced all the same, by
-    // autosave without a word. Windows does refuse, with a bare "Access is
-    // denied". Say it here, before anything is written. SAVE-09.
-    if file_exists
-        && tokio::fs::metadata(&path)
-            .await
-            .is_ok_and(|meta| meta.permissions().readonly())
-    {
-        return Err(CommandError::WriteError("the file is read-only".into()));
+async fn save_checked(
+    path: String,
+    content: String,
+    encoding: Option<TextEncoding>,
+    create_only: bool,
+    expected_revision: Option<&str>,
+) -> Result<SaveReceipt, CommandError> {
+    // Never follow a link when the user asked for a new file. The exclusive
+    // move below also catches names created while we were writing the temp.
+    let path = if create_only { path } else { resolve_save_target(&path).await? };
+    if create_only && tokio::fs::symlink_metadata(&path).await.is_ok() {
+        return Err(CommandError::AlreadyExists(path));
     }
-    let bytes = document_bytes(&path, content, encoding, file_exists).await?;
-
-    // Same directory as the target so the rename never crosses a filesystem
-    // boundary (cross-device renames aren't atomic and can fail outright).
-    let (tmp, mut f) = create_temp(&path, "paperling-tmp").await?;
-
-    // Write, then fsync BEFORE the rename. Without the sync, a crash right after
-    // the rename can leave the (renamed) file present but empty/partial on disk,
-    // because the directory entry can reach disk before the data does. An editor
-    // whose whole job is not losing words should pay this cost. SAVE-02.
-    {
-        use tokio::io::AsyncWriteExt;
-        if let Err(e) = f.write_all(&bytes).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(CommandError::WriteError(e.to_string()));
-        }
-        if let Err(e) = f.sync_all().await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(CommandError::WriteError(e.to_string()));
-        }
+    let file_exists = !create_only && writable_target(&path).await?.is_some();
+    if file_exists != expected_revision.is_some() {
+        return Err(CommandError::Changed(path));
     }
-    drop(f);
-    if file_exists {
-        copy_permissions(&path, &tmp).await;
-    }
+    let (bytes, encoding) = document_bytes(&path, content, encoding, expected_revision).await?;
+    let revision = revision(&bytes);
 
-    if let Err(e) = tokio::fs::rename(&tmp, &path).await {
-        // Don't leave the temp file behind on failure.
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(CommandError::WriteError(e.to_string()));
-    }
-
-    let metadata = tokio::fs::metadata(&path)
-        .await
-        .map_err(|e| CommandError::ReadError(e.to_string()))?;
-    Ok(mtime_ms(&metadata))
+    // Same-directory staging and sync precede every rename. SAVE-02.
+    let staged = stage_bytes(&path, "paperling-tmp", bytes).await?;
+    let stamp = mtime_ms(staged.metadata());
+    publish(staged, &path, expected_revision, MAX_TEXT_FILE_BYTES).await?;
+    Ok(SaveReceipt { modified: stamp, revision, encoding })
 }
 
 /// Get just the file info without content (for status bar). Mobile builds
 /// confine `path` to the app's private storage (SECURITY-02).
 #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(unused_variables))]
 #[tauri::command]
-pub async fn get_file_info(app: tauri::AppHandle, path: String) -> Result<FileInfo, CommandError> {
+pub async fn get_file_info(
+    app: tauri::AppHandle,
+    path: String,
+    with_revision: Option<bool>,
+    for_export: Option<bool>,
+) -> Result<FileInfo, CommandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     ensure_mobile_path_allowed(&app, std::path::Path::new(&path))
         .map_err(CommandError::ReadError)?;
 
     let file_path = PathBuf::from(&path);
 
-    if !file_path.exists() {
-        return Err(CommandError::FileNotFound(path));
-    }
+    let (metadata, revision) = if with_revision.unwrap_or(false) {
+        let limit = if for_export == Some(true) { MAX_EXPORT_BYTES } else { MAX_TEXT_FILE_BYTES };
+        let (hash, metadata) = file_revision(&path, limit).await?;
+        (metadata, Some(hash))
+    } else {
+        (tokio::fs::metadata(&file_path).await.map_err(|e| read_error(&path, e))?, None)
+    };
 
-    let metadata = tokio::fs::metadata(&file_path)
-        .await
-        .map_err(|e| CommandError::ReadError(e.to_string()))?;
 
     let name = file_path
         .file_name()
@@ -578,6 +596,7 @@ pub async fn get_file_info(app: tauri::AppHandle, path: String) -> Result<FileIn
         size: metadata.len(),
         modified: mtime_ms(&metadata),
         is_dir: metadata.is_dir(),
+        revision,
     })
 }
 
@@ -589,6 +608,8 @@ pub struct FileInfo {
     /// Last-modified time, ms since the Unix epoch.
     pub modified: u64,
     pub is_dir: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 /// File entry for directory listing
@@ -608,8 +629,7 @@ pub async fn list_directory_files(
     directory: String,
 ) -> Result<Vec<FileEntry>, CommandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    ensure_mobile_path_allowed(&app, std::path::Path::new(&directory))
-        .map_err(CommandError::ReadError)?;
+    ensure_note_path(&app, &directory, true)?;
 
     let dir_path = PathBuf::from(&directory);
 
@@ -636,33 +656,19 @@ pub async fn list_directory_files(
     {
         let path = entry.path();
 
-        let entry_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|s| s.to_string())
-            .unwrap_or_default();
-
-        // Skip hidden files and directories (starting with a dot)
-        if entry_name.starts_with('.') {
+        // A lossy replacement character can turn an unrepresentable name
+        // into a different user's perfectly valid file. Never hand one out.
+        let (Some(full), Some(name)) = (path.to_str(), path.file_name().and_then(|n| n.to_str())) else {
             continue;
-        }
-
-        if path.is_dir() {
-            // Add directories
+        };
+        if name.starts_with('.') { continue; }
+        let kind = entry.file_type().await.map_err(|e| CommandError::ReadError(e.to_string()))?;
+        if kind.is_dir() || (kind.is_file() && is_note_file(&path)) {
             entries.push(FileEntry {
-                name: entry_name,
-                path: path.to_string_lossy().to_string(),
-                is_dir: true,
+                name: name.to_owned(),
+                path: full.to_owned(),
+                is_dir: kind.is_dir(),
             });
-        } else if path.is_file() {
-            // Notes only: markdown plus the plain-text files the app opens.
-            if is_note_file(&path) {
-                entries.push(FileEntry {
-                    name: entry_name,
-                    path: path.to_string_lossy().to_string(),
-                    is_dir: false,
-                });
-            }
         }
     }
 
@@ -676,10 +682,34 @@ pub async fn list_directory_files(
     Ok(entries)
 }
 
+/// Only a complete scan can establish that a note is missing. Older
+/// frontends expect a bare list. Updated callers request the coverage bit.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum ScanResult<T> {
+    Covered { files: Vec<T>, partial: bool },
+    Legacy(Vec<T>),
+}
+
+impl<T> ScanResult<T> {
+    fn output(files: Vec<T>, partial: bool, include: Option<bool>) -> Self {
+        if include.unwrap_or(false) {
+            Self::Covered { files, partial }
+        } else {
+            Self::Legacy(files)
+        }
+    }
+}
+
+fn list_workspace_notes_inner(root: &std::path::Path) -> Result<Vec<FileEntry>, CommandError> {
+    workspace_scan(root).map(|(files, _)| files)
+}
+
 /// Walk a workspace folder recursively for openable notes so Quick Switcher and
 /// workspace wikilinks work across subfolders (NAV-05 / WIKI-02). Hidden dirs,
 /// dependency caches, and symlinks are skipped, and depth/count are bounded.
-fn list_workspace_notes_inner(root: &std::path::Path) -> Result<Vec<FileEntry>, CommandError> {
+fn workspace_scan(root: &std::path::Path) -> Result<(Vec<FileEntry>, bool), CommandError> {
+    let mut partial = false;
     const MAX_DEPTH: usize = 8;
     const MAX_NOTES: usize = 2000;
 
@@ -699,16 +729,21 @@ fn list_workspace_notes_inner(root: &std::path::Path) -> Result<Vec<FileEntry>, 
 
     while let Some((dir, depth)) = stack.pop() {
         if entries.len() >= MAX_NOTES {
+            partial = true;
             break;
         }
         let Ok(read_dir) = std::fs::read_dir(&dir) else {
+            partial = true;
             continue;
         };
-        for entry in read_dir.flatten() {
+        for result in read_dir {
+            let Ok(entry) = result else { partial = true; continue };
             if entries.len() >= MAX_NOTES {
+                partial = true;
                 break;
             }
             let Ok(ft) = entry.file_type() else {
+                partial = true;
                 continue;
             };
             if ft.is_symlink() {
@@ -716,6 +751,7 @@ fn list_workspace_notes_inner(root: &std::path::Path) -> Result<Vec<FileEntry>, 
             }
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                partial = true;
                 continue;
             };
             if name.starts_with('.') || name == "node_modules" || name == "target" {
@@ -724,11 +760,14 @@ fn list_workspace_notes_inner(root: &std::path::Path) -> Result<Vec<FileEntry>, 
             if ft.is_dir() {
                 if depth < MAX_DEPTH {
                     stack.push((path, depth + 1));
+                } else {
+                    partial = true;
                 }
                 continue;
             }
             if ft.is_file() && is_note_file(&path) {
                 let Ok(rel) = path.strip_prefix(root) else {
+                    partial = true;
                     continue;
                 };
                 entries.push(FileEntry {
@@ -741,7 +780,7 @@ fn list_workspace_notes_inner(root: &std::path::Path) -> Result<Vec<FileEntry>, 
     }
 
     entries.sort_by_key(|a| a.name.to_lowercase());
-    Ok(entries)
+    Ok((entries, partial))
 }
 
 /// Recursive note listing for Quick Switcher and workspace wikilink lookup.
@@ -750,12 +789,15 @@ fn list_workspace_notes_inner(root: &std::path::Path) -> Result<Vec<FileEntry>, 
 pub async fn list_workspace_notes(
     app: tauri::AppHandle,
     root: String,
-) -> Result<Vec<FileEntry>, CommandError> {
+    include_coverage: Option<bool>,
+) -> Result<ScanResult<FileEntry>, CommandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    ensure_mobile_path_allowed(&app, std::path::Path::new(&root))
-        .map_err(CommandError::ReadError)?;
+    ensure_note_path(&app, &root, true)?;
 
-    tokio::task::spawn_blocking(move || list_workspace_notes_inner(std::path::Path::new(&root)))
+    tokio::task::spawn_blocking(move || {
+        let (files, partial) = workspace_scan(std::path::Path::new(&root))?;
+        Ok(ScanResult::output(files, partial, include_coverage))
+    })
         .await
         .map_err(|e| CommandError::ReadError(e.to_string()))?
 }
@@ -787,6 +829,17 @@ fn validate_entry_name(name: &str) -> Result<String, CommandError> {
     if trimmed.ends_with('.') {
         return Err(CommandError::WriteError("Names can't end with a dot".into()));
     }
+    if trimmed.starts_with('.') {
+        return Err(CommandError::WriteError("Names starting with a dot would be hidden".into()));
+    }
+    let stem = trimmed.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["LPT", "COM"].into_iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
+        })
+    {
+        return Err(CommandError::WriteError("Reserved file name".into()));
+    }
     Ok(trimmed.to_string())
 }
 
@@ -799,7 +852,7 @@ pub async fn create_folder(
     name: String,
 ) -> Result<String, CommandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    ensure_mobile_path_allowed(&app, std::path::Path::new(&parent)).map_err(CommandError::WriteError)?;
+    ensure_note_path(&app, &parent, true)?;
     create_folder_inner(parent, name).await
 }
 
@@ -829,7 +882,7 @@ pub async fn rename_path(
     new_name: String,
 ) -> Result<String, CommandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    ensure_mobile_path_allowed(&app, std::path::Path::new(&path)).map_err(CommandError::WriteError)?;
+    ensure_note_path(&app, &path, false)?;
     rename_path_inner(path, new_name).await
 }
 
@@ -852,28 +905,24 @@ async fn rename_path_inner(path: String, new_name: String) -> Result<String, Com
     if !same_entry && tokio::fs::symlink_metadata(&target).await.is_ok() {
         return Err(CommandError::WriteError(format!("\"{}\" already exists", new_name)));
     }
-    // Two-step temp swap when only casing changes so case-insensitive filesystems
-    // (Windows NTFS, macOS APFS) reliably update the directory entry casing. RUST-01.
-    let case_only = same_entry && source.file_name() != Some(std::ffi::OsStr::new(&new_name));
-    if case_only {
+    if source == target {
+        return Ok(path);
+    }
+    // A case-only rename needs a staging name on case-insensitive volumes.
+    // Every move, including restoration on failure, must be no-replace.
+    if same_entry && tokio::fs::symlink_metadata(&target).await.is_ok() {
         let stage = PathBuf::from(unique_temp_path(&path, "paperling-rename-tmp"));
-        tokio::fs::rename(&source, &stage)
-            .await
-            .map_err(|e| CommandError::WriteError(e.to_string()))?;
-        // With the source out of the way, whatever still answers to the new name is
-        // another file: Linux keeps Note.md and note.md apart. FILES-12.
-        if tokio::fs::symlink_metadata(&target).await.is_ok() {
-            let _ = tokio::fs::rename(&stage, &source).await;
-            return Err(CommandError::WriteError(format!("\"{}\" already exists", new_name)));
-        }
-        if let Err(e) = tokio::fs::rename(&stage, &target).await {
-            let _ = tokio::fs::rename(&stage, &source).await;
-            return Err(CommandError::WriteError(e.to_string()));
+        move_exclusive(&source, &stage).await?;
+        if let Err(error) = move_exclusive(&stage, &target).await {
+            if move_exclusive(&stage, &source).await.is_err() {
+                return Err(CommandError::WriteError(format!(
+                    "Rename failed. Your original is at {}", stage.display()
+                )));
+            }
+            return Err(error);
         }
     } else {
-        tokio::fs::rename(&source, &target)
-            .await
-            .map_err(|e| CommandError::WriteError(e.to_string()))?;
+        move_exclusive(&source, &target).await?;
     }
     Ok(target.to_string_lossy().into_owned())
 }
@@ -885,7 +934,7 @@ async fn rename_path_inner(path: String, new_name: String) -> Result<String, Com
 #[tauri::command]
 pub async fn trash_path(app: tauri::AppHandle, path: String) -> Result<String, CommandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    ensure_mobile_path_allowed(&app, std::path::Path::new(&path)).map_err(CommandError::WriteError)?;
+    ensure_note_path(&app, &path, false)?;
     trash_path_inner(path).await
 }
 
@@ -909,6 +958,9 @@ async fn trash_path_inner(path: String) -> Result<String, CommandError> {
     tokio::fs::create_dir_all(&trash)
         .await
         .map_err(|e| CommandError::WriteError(e.to_string()))?;
+    if !tokio::fs::symlink_metadata(&trash).await.is_ok_and(|m| m.is_dir()) {
+        return Err(CommandError::WriteError("The trash folder is not a local directory".into()));
+    }
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
         _ => (name.clone(), String::new()),
@@ -919,9 +971,7 @@ async fn trash_path_inner(path: String) -> Result<String, CommandError> {
         target = trash.join(format!("{} ({}){}", stem, n, ext));
         n += 1;
     }
-    tokio::fs::rename(&source, &target)
-        .await
-        .map_err(|e| CommandError::WriteError(e.to_string()))?;
+    move_exclusive(&source, &target).await?;
     Ok(target.to_string_lossy().into_owned())
 }
 
@@ -937,8 +987,8 @@ pub async fn restore_path(
 ) -> Result<(), CommandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        ensure_mobile_path_allowed(&app, std::path::Path::new(&trashed)).map_err(CommandError::WriteError)?;
-        ensure_mobile_path_allowed(&app, std::path::Path::new(&original)).map_err(CommandError::WriteError)?;
+        ensure_note_path(&app, &trashed, false)?;
+        ensure_note_path(&app, &original, false)?;
     }
     restore_path_inner(trashed, original).await
 }
@@ -957,9 +1007,10 @@ async fn restore_path_inner(trashed: String, original: String) -> Result<(), Com
     if tokio::fs::symlink_metadata(&target).await.is_ok() {
         return Err(CommandError::WriteError(format!("\"{}\" already exists", name.to_string_lossy())));
     }
-    tokio::fs::rename(&source, &target)
-        .await
-        .map_err(|e| CommandError::WriteError(e.to_string()))
+    if !trash.is_some_and(|dir| std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())) {
+        return Err(CommandError::WriteError("Invalid trash folder".into()));
+    }
+    move_exclusive(&source, &target).await
 }
 
 /// A single matching line within a file.
@@ -977,6 +1028,9 @@ pub struct FileSearchResult {
     pub path: String,
     pub name: String,
     pub matches: Vec<SearchMatch>,
+    pub revision: String,
+    pub match_count: usize,
+    pub truncated: bool,
 }
 
 // Bounds so a search over a huge or pathological folder stays responsive and
@@ -1019,17 +1073,17 @@ pub async fn search_files(
     case_sensitive: bool,
     // Optional so an older frontend (no toggle) keeps working. GS-05.
     whole_word: Option<bool>,
-) -> Result<Vec<FileSearchResult>, CommandError> {
+    include_coverage: Option<bool>,
+) -> Result<ScanResult<FileSearchResult>, CommandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    ensure_mobile_path_allowed(&app, std::path::Path::new(&directory))
-        .map_err(CommandError::ReadError)?;
+    ensure_note_path(&app, &directory, true)?;
     // Counted before anything waits, so a slow older request can't end this one.
     let latest = Latest::begin(&SEARCHES);
 
     // Only a blank query is refused. Spaces around a word are part of what was
     // asked for, and "Replace all" works from these results. GS-07.
     if query.trim().is_empty() {
-        return Ok(Vec::new());
+        return Ok(ScanResult::output(Vec::new(), false, include_coverage));
     }
     let q = query;
     let root = PathBuf::from(&directory);
@@ -1039,9 +1093,77 @@ pub async fn search_files(
 
     // The walk is blocking I/O; keep it off the async runtime's worker threads.
     let whole_word = whole_word.unwrap_or(false);
-    tokio::task::spawn_blocking(move || Ok(search_markdown_tree(root, &q, case_sensitive, whole_word, &|| latest.is_current())))
+    tokio::task::spawn_blocking(move || {
+        let (files, partial) = search_scan(root, &q, case_sensitive, whole_word, &|| latest.is_current());
+        Ok(ScanResult::output(files, partial, include_coverage))
+    })
         .await
         .map_err(|e| CommandError::ReadError(e.to_string()))?
+}
+
+/// A dirty tab can introduce a match that does not yet occur on disk.
+/// Apply the same traversal rules as search before offering it to Replace
+/// All. A lexical prefix alone would admit a linked directory. GS-16.
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(unused_variables))]
+#[tauri::command]
+pub async fn validate_search_paths(
+    app: tauri::AppHandle,
+    directory: String,
+    paths: Vec<String>,
+    for_undo: Option<bool>,
+) -> Result<Vec<String>, CommandError> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    ensure_note_path(&app, &directory, true)?;
+    let root = PathBuf::from(&directory);
+    let limit = if for_undo == Some(true) { MAX_TEXT_FILE_BYTES } else { SEARCH_MAX_FILE_BYTES };
+    tokio::task::spawn_blocking(move || {
+        let canonical = root.canonicalize().map_err(|e| read_error(&directory, e))?;
+        Ok(paths.into_iter().take(SEARCH_MAX_FILES)
+            .filter(|path| eligible_search_path(&root, &canonical, std::path::Path::new(path), limit))
+            .collect())
+    }).await.map_err(|e| CommandError::ReadError(e.to_string()))?
+}
+
+fn eligible_search_path(
+    root: &std::path::Path,
+    canonical_root: &std::path::Path,
+    path: &std::path::Path,
+    limit: u64,
+) -> bool {
+    use std::path::Component;
+    if !is_note_file(path) { return false; }
+    let mut parts = path.components();
+    // Windows folders can be opened with the drive or parent cased
+    // differently. The final canonical containment check still applies.
+    for expected in root.components() {
+        let Some(part) = parts.next() else { return false; };
+        if part != expected && !(cfg!(windows)
+            && part.as_os_str().as_encoded_bytes().eq_ignore_ascii_case(expected.as_os_str().as_encoded_bytes())) {
+            return false;
+        }
+    }
+    let mut here = root.to_owned();
+    let mut rest = parts.peekable();
+    while let Some(component) = rest.next() {
+        let Component::Normal(name) = component else { return false; };
+        let Some(name) = name.to_str() else { return false; };
+        if name.starts_with('.') || matches!(name, "node_modules" | "target") { return false; }
+        here.push(name);
+        let Ok(meta) = std::fs::symlink_metadata(&here) else { return false; };
+        if meta.file_type().is_symlink() { return false; }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            // This includes directory junctions.
+            if meta.file_attributes() & 0x400 != 0 { return false; }
+        }
+        if rest.peek().is_some() {
+            if !meta.is_dir() { return false; }
+        } else if !meta.is_file() || meta.len() > limit {
+            return false;
+        }
+    }
+    here != root && path.canonicalize().is_ok_and(|resolved| resolved.starts_with(canonical_root))
 }
 
 /// Find markdown files under `directory` that link to `target_file` using
@@ -1058,8 +1180,7 @@ pub async fn find_backlinks(
     target_file: String,
 ) -> Result<Vec<FileSearchResult>, CommandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    ensure_mobile_path_allowed(&app, std::path::Path::new(&directory))
-        .map_err(CommandError::ReadError)?;
+    ensure_note_path(&app, &directory, true)?;
     let latest = Latest::begin(&BACKLINK_SCANS);
 
     let root = tokio::fs::canonicalize(&directory)
@@ -1085,25 +1206,81 @@ pub async fn find_backlinks(
         .map_err(|e| CommandError::ReadError(e.to_string()))?
 }
 
-/// Synchronous, bounded recursive search used by `search_files`. Pulled out so
-/// it can be unit-tested without a Tauri/async harness. `query` is assumed
-/// not blank.
-/// Does `haystack` contain `needle` as a whole word (not inside a longer run
-/// of letters/digits/underscores)? Both are already case-folded the same way.
-fn contains_whole_word(haystack: &str, needle: &str) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    haystack.match_indices(needle).any(|(i, m)| {
-        let before = haystack[..i].chars().next_back();
-        let after = haystack[i + m.len()..].chars().next();
-        !before.is_some_and(is_word) && !after.is_some_and(is_word)
-    })
+// Same Unicode simple case folding as the editor's /iu replacement.
+// Escaping is unconditional: this is a literal search, including punctuation.
+fn literal_search(query: &str, case_sensitive: bool) -> Option<regex::Regex> {
+    if query.is_empty() {
+        return None;
+    }
+    regex::RegexBuilder::new(&regex::escape(query)).case_insensitive(!case_sensitive).build().ok()
 }
 
-/// A note's text for search and backlinks, decoded the way `read_file` decodes
-/// it, so a note that opens is also a note that can be found. ENC-02.
-fn read_note_text(path: &std::path::Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    decode_text(bytes).ok().map(|(text, _)| text)
+#[cfg(test)]
+fn matching_line(line: &str, needle: &regex::Regex, whole_word: bool) -> (usize, usize) {
+    scan_line(line, needle, whole_word, &|| true).unwrap()
+}
+
+fn scan_line(
+    line: &str,
+    needle: &regex::Regex,
+    whole_word: bool,
+    is_current: &dyn Fn() -> bool,
+) -> Option<(usize, usize)> {
+    static WORD: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{L}\p{N}_]").unwrap());
+    let is_word = |c: char| c == '_' || if c.is_ascii() {
+        c.is_ascii_alphanumeric()
+    } else {
+        WORD.is_match(c.encode_utf8(&mut [0; 4]))
+    };
+    let mut count = 0;
+    let mut first = 0;
+    let mut cursor = 0;
+    let mut attempts = 0usize;
+    while let Some(hit) = needle.find_at(line, cursor) {
+        if attempts.is_multiple_of(4096) && !is_current() { return None; }
+        attempts += 1;
+        if whole_word && (line[..hit.start()].chars().next_back().is_some_and(is_word)
+            || line[hit.end()..].chars().next().is_some_and(is_word))
+        {
+            // A later, overlapping occurrence may have valid boundaries.
+            cursor = hit.start() + hit.as_str().chars().next().unwrap().len_utf8();
+            continue;
+        }
+        if count == 0 { first = hit.start(); }
+        count += 1;
+        cursor = hit.end();
+    }
+    Some((count, first))
+}
+
+fn snippet(line: &str, first: usize) -> String {
+    let start = line[..first].char_indices().rev().nth(SEARCH_SNIPPET_CHARS / 3)
+        .map_or(0, |(i, _)| i);
+    let mut chars = line[start..].chars();
+    let mut text = if start > 0 { "…".to_string() } else { String::new() };
+    text.extend(chars.by_ref().take(SEARCH_SNIPPET_CHARS));
+    if chars.next().is_some() { text.push('…'); }
+    text.trim().to_string()
+}
+
+/// Decode and normalize exactly as read_file does, including CR-only notes.
+fn read_note_text(path: &std::path::Path) -> Option<(String, String)> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > SEARCH_MAX_FILE_BYTES { return None; }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(SEARCH_MAX_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 != meta.len() { return None; }
+    let hash = revision(&bytes);
+    let (text, _) = decode_text(bytes).ok()?;
+    let content = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    Some((apply_eol(content, Eol::Lf), hash))
+}
+
+fn result_name(root: &std::path::Path, path: &std::path::Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
 /// Text files the app opens (the Open dialog and drag-drop accept these), so
@@ -1119,6 +1296,7 @@ fn is_note_file(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(test)]
 fn search_markdown_tree(
     root: PathBuf,
     query: &str,
@@ -1126,30 +1304,44 @@ fn search_markdown_tree(
     whole_word: bool,
     is_current: &dyn Fn() -> bool,
 ) -> Vec<FileSearchResult> {
-    let needle = if case_sensitive {
-        query.to_string()
-    } else {
-        query.to_lowercase()
-    };
+    search_scan(root, query, case_sensitive, whole_word, is_current).0
+}
+
+fn search_scan(
+    root: PathBuf,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    is_current: &dyn Fn() -> bool,
+) -> (Vec<FileSearchResult>, bool) {
+    let mut partial = false;
+    let Some(needle) = literal_search(query, case_sensitive) else { return (Vec::new(), true) };
     let mut results: Vec<FileSearchResult> = Vec::new();
     let mut files_scanned = 0usize;
-    let mut stack = vec![root];
+    let mut stack = vec![root.clone()];
 
     while let Some(dir) = stack.pop() {
         if results.len() >= SEARCH_MAX_RESULTS || files_scanned >= SEARCH_MAX_FILES || !is_current() {
+            partial = true;
             break;
         }
         let read_dir = match std::fs::read_dir(&dir) {
             Ok(r) => r,
-            Err(_) => continue, // unreadable dir — skip, don't fail the whole search
+            Err(_) => { partial = true; continue }, // unreadable dir — skip, don't fail the whole search
         };
-        for entry in read_dir.flatten() {
+        for result in read_dir {
+            if !is_current() { return (Vec::new(), true); }
+            let Ok(entry) = result else { partial = true; continue };
             let path = entry.path();
             let file_type = match entry.file_type() {
                 Ok(t) => t,
-                Err(_) => continue,
+                Err(_) => { partial = true; continue },
             };
-            if file_type.is_symlink() {
+            // The UI sends this string back for open/replace. A lossy
+            // conversion could target a distinct, valid Unicode sibling.
+            if path.to_str().is_none() { partial = true; continue; }
+            if file_type.is_symlink() || entry.file_name().to_string_lossy().starts_with('.')
+                || (!file_type.is_dir() && !file_type.is_file()) {
                 continue;
             }
             if file_type.is_dir() {
@@ -1166,60 +1358,42 @@ fn search_markdown_tree(
             }
             files_scanned += 1;
             if files_scanned > SEARCH_MAX_FILES || !is_current() {
+                partial = true;
                 break;
             }
-            if let Ok(meta) = entry.metadata() {
-                if meta.len() > SEARCH_MAX_FILE_BYTES {
-                    continue;
-                }
+            if !entry.metadata().is_ok_and(|meta| meta.len() <= SEARCH_MAX_FILE_BYTES) {
+                partial = true;
+                continue;
             }
-            let Some(content) = read_note_text(&path) else {
-                continue; // binary — skip
-            };
+            let Some((content, revision)) = read_note_text(&path) else { partial = true; continue };
             let mut matches = Vec::new();
+            let mut match_count = 0;
+            let mut truncated = false;
             for (i, line) in content.lines().enumerate() {
-                let haystack = if case_sensitive {
-                    line.to_string()
-                } else {
-                    line.to_lowercase()
+                if i.is_multiple_of(256) && !is_current() { return (Vec::new(), true); }
+                let Some((count, first)) = scan_line(line, &needle, whole_word, is_current) else {
+                    return (Vec::new(), true);
                 };
-                let hit = if whole_word {
-                    contains_whole_word(&haystack, &needle)
+                if count == 0 { continue; }
+                match_count += count;
+                if matches.len() < SEARCH_MAX_MATCHES_PER_FILE {
+                    matches.push(SearchMatch { line: (i + 1) as u32, text: snippet(line, first) });
                 } else {
-                    haystack.contains(&needle)
-                };
-                if hit {
-                    let trimmed = line.trim();
-                    // Char-boundary-safe truncation (byte slicing could panic on
-                    // multibyte UTF-8).
-                    let text = if trimmed.chars().count() > SEARCH_SNIPPET_CHARS {
-                        let mut s: String = trimmed.chars().take(SEARCH_SNIPPET_CHARS).collect();
-                        s.push('…');
-                        s
-                    } else {
-                        trimmed.to_string()
-                    };
-                    matches.push(SearchMatch {
-                        line: (i + 1) as u32,
-                        text,
-                    });
-                    if matches.len() >= SEARCH_MAX_MATCHES_PER_FILE {
-                        break;
-                    }
+                    truncated = true;
                 }
             }
             if !matches.is_empty() {
-                let name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default()
-                    .to_string();
+                let name = result_name(&root, &path);
                 results.push(FileSearchResult {
                     path: path.to_string_lossy().to_string(),
                     name,
+                    match_count,
+                    truncated,
+                    revision,
                     matches,
                 });
                 if results.len() >= SEARCH_MAX_RESULTS {
+                    partial = true;
                     break;
                 }
             }
@@ -1227,28 +1401,20 @@ fn search_markdown_tree(
     }
 
     results.sort_by_key(|r| r.name.to_lowercase());
-    results
+    (results, partial)
 }
 
 /// Bounded recursive backlink scan. This deliberately shares the same caps and
 /// ignored-directory rules as global search so opening the panel cannot turn a
 /// large workspace into an unbounded read.
 fn find_backlinks_in_tree(root: PathBuf, target: PathBuf, is_current: &dyn Fn() -> bool) -> Vec<FileSearchResult> {
-    let target_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let target_stem = target
-        .file_stem()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let target_parent = target.parent().map(PathBuf::from);
-
+    // A bounded workspace index mirrors the Quick Switcher. A nearby file
+    // with the same name takes priority over any workspace match.
+    if !is_current() { return Vec::new(); }
+    let index = LinkIndex::new(&root);
     let mut results = Vec::new();
     let mut files_scanned = 0usize;
-    let mut stack = vec![root];
+    let mut stack = vec![root.clone()];
 
     while let Some(dir) = stack.pop() {
         if results.len() >= SEARCH_MAX_RESULTS || files_scanned >= SEARCH_MAX_FILES || !is_current() {
@@ -1264,7 +1430,8 @@ fn find_backlinks_in_tree(root: PathBuf, target: PathBuf, is_current: &dyn Fn() 
                 Ok(file_type) => file_type,
                 Err(_) => continue,
             };
-            if file_type.is_symlink() {
+            if path.to_str().is_none() || file_type.is_symlink() || entry.file_name().to_string_lossy().starts_with('.')
+                || (!file_type.is_dir() && !file_type.is_file()) {
                 continue;
             }
             if file_type.is_dir() {
@@ -1276,15 +1443,7 @@ fn find_backlinks_in_tree(root: PathBuf, target: PathBuf, is_current: &dyn Fn() 
                 stack.push(path);
                 continue;
             }
-            let is_markdown = path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .map(|extension| {
-                    extension.eq_ignore_ascii_case("md")
-                        || extension.eq_ignore_ascii_case("markdown")
-                })
-                .unwrap_or(false);
-            if !is_markdown || path == target {
+            if !is_note_file(&path) || path == target {
                 continue;
             }
 
@@ -1299,20 +1458,26 @@ fn find_backlinks_in_tree(root: PathBuf, target: PathBuf, is_current: &dyn Fn() 
             {
                 continue;
             }
-            let Some(content) = read_note_text(&path) else {
+            let Some((content, revision)) = read_note_text(&path) else {
                 continue;
             };
 
             let mut matches = Vec::new();
-            for (index, line) in content.lines().enumerate() {
-                if line_links_to_target(
-                    line,
-                    &path,
-                    &target,
-                    target_parent.as_deref(),
-                    &target_name,
-                    &target_stem,
-                ) {
+            let mut fence: Option<(char, usize)> = None;
+            for (index_line, line) in content.lines().enumerate() {
+                let trim = line.trim_start();
+                let marker = trim.chars().next().unwrap_or_default();
+                if matches!(marker, '~' | '`') {
+                    let count = trim.chars().take_while(|&c| c == marker).count();
+                    if let Some((ch, n)) = fence {
+                        if ch == marker && count >= n && trim[count..].trim().is_empty() { fence = None; }
+                        continue;
+                    } else if count >= 3 {
+                        fence = Some((marker, count));
+                        continue;
+                    }
+                }
+                if fence.is_none() && line_links_to_target(line, &path, &target, &index) {
                     let trimmed = line.trim();
                     let text = if trimmed.chars().count() > SEARCH_SNIPPET_CHARS {
                         let mut snippet: String =
@@ -1323,7 +1488,7 @@ fn find_backlinks_in_tree(root: PathBuf, target: PathBuf, is_current: &dyn Fn() 
                         trimmed.to_string()
                     };
                     matches.push(SearchMatch {
-                        line: (index + 1) as u32,
+                        line: (index_line + 1) as u32,
                         text,
                     });
                     if matches.len() >= SEARCH_MAX_MATCHES_PER_FILE {
@@ -1333,11 +1498,10 @@ fn find_backlinks_in_tree(root: PathBuf, target: PathBuf, is_current: &dyn Fn() 
             }
             if !matches.is_empty() {
                 results.push(FileSearchResult {
-                    name: path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or_default()
-                        .to_string(),
+                    name: result_name(&root, &path),
+                    revision,
+                    match_count: matches.len(),
+                    truncated: matches.len() >= SEARCH_MAX_MATCHES_PER_FILE,
                     path: path.to_string_lossy().to_string(),
                     matches,
                 });
@@ -1352,16 +1516,66 @@ fn find_backlinks_in_tree(root: PathBuf, target: PathBuf, is_current: &dyn Fn() 
     results
 }
 
+struct LinkIndex {
+    paths: std::collections::HashSet<PathBuf>,
+    exact: std::collections::HashMap<String, PathBuf>,
+    folded: std::collections::HashMap<String, PathBuf>,
+}
+
+impl LinkIndex {
+    fn new(root: &std::path::Path) -> Self {
+        let mut index = Self {
+            paths: Default::default(),
+            exact: Default::default(),
+            folded: Default::default(),
+        };
+        let mut entries = list_workspace_notes_inner(root).unwrap_or_default();
+        entries.sort_by(|a, b| a.name.encode_utf16().count().cmp(&b.name.encode_utf16().count())
+            .then_with(|| a.path.encode_utf16().cmp(b.path.encode_utf16())));
+        for entry in entries {
+            index.paths.insert(PathBuf::from(&entry.path));
+            // Match the editor's explicit suffix, case, length and path
+            // order. An explicit Foo.md never means the stem of Foo.md.md.
+            let full = entry.name.as_str();
+            let base = full.rsplit('/').next().unwrap_or(full);
+            for name in [full, base] {
+                let stem = name.rsplit_once('.').map(|(s, _)| s)
+                    .filter(|s| !is_note_file(std::path::Path::new(s)));
+                for text in std::iter::once(name).chain(stem) {
+                    index.exact.entry(text.to_owned()).or_insert_with(|| PathBuf::from(&entry.path));
+                    index.folded.entry(text.to_lowercase()).or_insert_with(|| PathBuf::from(&entry.path));
+                }
+            }
+        }
+        index
+    }
+
+    fn wiki(&self, source: &std::path::Path, raw: &str) -> Option<PathBuf> {
+        let name = raw.replace("%23", "#").replace("%25", "%").replace('\\', "/");
+        if name.is_empty() || name.contains([':', '\0']) || name.split('/').any(|s| matches!(s, "" | "." | "..")) {
+            return None;
+        }
+        // Check only indexed paths. In particular never probe a network path
+        // mentioned in text merely because the Backlinks panel is visible.
+        let base = source.parent()?;
+        let explicit = is_note_file(std::path::Path::new(&name));
+        let suffixes: &[&str] = if explicit { &[""] } else { &[".md", ".markdown"] };
+        for suffix in suffixes {
+            let candidate = base.join(format!("{name}{suffix}"));
+            if self.paths.contains(&candidate) {
+                return Some(candidate);
+            }
+        }
+        self.exact.get(&name).or_else(|| self.folded.get(&name.to_lowercase())).cloned()
+    }
+}
+
 fn line_links_to_target(
     line: &str,
     source: &std::path::Path,
     target: &std::path::Path,
-    target_parent: Option<&std::path::Path>,
-    target_name: &str,
-    target_stem: &str,
+    index: &LinkIndex,
 ) -> bool {
-    // Wikilinks resolve beside their source file in Paperling. Support aliases
-    // and heading fragments while avoiding prefix matches such as [[Notebook]].
     let mut wikilink_rest = line;
     while let Some(start) = wikilink_rest.find("[[") {
         wikilink_rest = &wikilink_rest[start + 2..];
@@ -1376,12 +1590,7 @@ fn line_links_to_target(
             .next()
             .unwrap_or_default()
             .trim();
-        let normalized = raw_target.to_ascii_lowercase();
-        if !raw_target.contains('/')
-            && !raw_target.contains('\\')
-            && source.parent() == target_parent
-            && (normalized == target_name || normalized == target_stem)
-        {
+        if index.wiki(source, raw_target).as_deref() == Some(target) {
             return true;
         }
         wikilink_rest = &wikilink_rest[end + 2..];
@@ -1412,23 +1621,21 @@ fn line_links_to_target(
                     .unwrap_or_default()
             });
             let destination = destination.split(['#', '?']).next().unwrap_or_default();
-            let is_markdown = std::path::Path::new(destination)
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .map(|extension| {
-                    extension.eq_ignore_ascii_case("md")
-                        || extension.eq_ignore_ascii_case("markdown")
-                })
-                .unwrap_or(false);
-            // A network path is never looked up: only drawing the list would make
-            // Windows call that computer, and sign in to it. LINK-09.
-            let on_network = destination.starts_with(['/', '\\']) && destination[1..].starts_with(['/', '\\']);
-            if is_markdown && !on_network && !destination.contains("://") {
-                if let Some(parent) = source.parent() {
-                    if let Ok(resolved) = std::fs::canonicalize(parent.join(destination)) {
-                        if resolved == target {
-                            return true;
+            if let Ok(name) = percent_encoding::percent_decode_str(destination).decode_utf8() {
+                let relative = name.replace('\\', "/");
+                if !relative.starts_with('/') && !relative.contains([':', '\0'])
+                    && is_note_file(std::path::Path::new(&relative))
+                {
+                    if let Some(parent) = source.parent() {
+                        let mut resolved = parent.to_owned();
+                        for component in relative.split('/') {
+                            match component {
+                                "" | "." => {}
+                                ".." => { resolved.pop(); }
+                                part => resolved.push(part),
+                            }
                         }
+                        if resolved == target { return true; }
                     }
                 }
             }
@@ -1461,7 +1668,8 @@ fn sanitize_image_name(name: &str) -> Result<String, CommandError> {
     // backslash is a legal filename character, so the Path::file_name() check
     // below would let a Windows-style "..\foo.png" traversal payload through;
     // rejecting separators up front keeps the behavior identical cross-platform.
-    if trimmed.contains('/') || trimmed.contains('\\') {
+    // A colon also addresses a Windows drive or alternate data stream.
+    if trimmed.contains(['/', '\\', ':']) {
         return Err(CommandError::WriteError(
             "Invalid image filename".to_string(),
         ));
@@ -1486,9 +1694,31 @@ fn sanitize_image_name(name: &str) -> Result<String, CommandError> {
     match ext {
         Some(e) if ALLOWED_IMAGE_EXTS.contains(&e.as_str()) => Ok(basename.to_string()),
         _ => Err(CommandError::WriteError(
-            "Image filename must end in .png/.jpg/.jpeg/.gif/.webp/.bmp/.svg".to_string(),
+            "Unsupported image filename extension".to_string(),
         )),
     }
+}
+
+/// IMG-07. A pasted image may create the immediate images folder, never
+/// missing ancestors or a directory reached through a link inside the note.
+async fn image_directory(parent: &std::path::Path) -> Result<PathBuf, CommandError> {
+    let parent = if parent.as_os_str().is_empty() { std::path::Path::new(".") } else { parent };
+    let root = tokio::fs::canonicalize(parent).await.map_err(|e| CommandError::WriteError(e.to_string()))?;
+    let dir = root.join("images");
+    match tokio::fs::create_dir(&dir).await {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(CommandError::WriteError(e.to_string())),
+    }
+    let meta = tokio::fs::symlink_metadata(&dir).await.map_err(|e| CommandError::WriteError(e.to_string()))?;
+    if !meta.is_dir() {
+        return Err(CommandError::WriteError("Invalid images directory".into()));
+    }
+    let resolved = tokio::fs::canonicalize(&dir).await.map_err(|e| CommandError::WriteError(e.to_string()))?;
+    if resolved.parent() != Some(root.as_path()) {
+        return Err(CommandError::WriteError("Invalid images directory".into()));
+    }
+    Ok(resolved)
 }
 
 /// Save image data to a file in the images subdirectory
@@ -1513,8 +1743,7 @@ pub async fn save_image(
     }
     let safe_name = sanitize_image_name(&image_name)?;
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    ensure_mobile_path_allowed(&app, std::path::Path::new(&md_file_path))
-        .map_err(CommandError::WriteError)?;
+    ensure_note_path(&app, &md_file_path, false)?;
     let md_path = PathBuf::from(&md_file_path);
 
     // Get the directory containing the markdown file
@@ -1522,19 +1751,13 @@ pub async fn save_image(
         .parent()
         .ok_or_else(|| CommandError::WriteError("Cannot determine parent directory".to_string()))?;
 
-    // Create images subdirectory
-    let images_dir = parent_dir.join("images");
-    if !images_dir.exists() {
-        tokio::fs::create_dir_all(&images_dir).await.map_err(|e| {
-            CommandError::WriteError(format!("Failed to create images directory: {}", e))
-        })?;
-    }
+    let images_dir = image_directory(parent_dir).await?;
 
     // Full path for the image (basename only, no traversal possible).
     let image_path = images_dir.join(&safe_name);
 
     // Atomic write via sibling temp file + sync + rename. RUST-04.
-    write_image_atomically(&image_path, &image_data).await?;
+    write_image_atomically(&image_path, image_data).await?;
 
     // Return relative path for markdown (./images/filename.png)
     Ok(format!("./images/{}", safe_name))
@@ -1542,32 +1765,11 @@ pub async fn save_image(
 
 async fn write_image_atomically(
     image_path: &std::path::Path,
-    image_data: &[u8],
+    image_data: impl AsRef<[u8]> + Send + 'static,
 ) -> Result<(), CommandError> {
-    let (tmp, mut f) = create_temp(&image_path.to_string_lossy(), "paperling-img-tmp").await?;
-    {
-        use tokio::io::AsyncWriteExt;
-        if let Err(e) = f.write_all(image_data).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(CommandError::WriteError(format!(
-                "Failed to write image: {e}"
-            )));
-        }
-        if let Err(e) = f.sync_all().await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(CommandError::WriteError(format!(
-                "Failed to write image: {e}"
-            )));
-        }
-    }
-    drop(f);
-    if let Err(e) = tokio::fs::rename(&tmp, image_path).await {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(CommandError::WriteError(format!(
-            "Failed to write image: {e}"
-        )));
-    }
-    Ok(())
+    let target = image_path.to_str().ok_or_else(|| CommandError::WriteError("Invalid image path".into()))?;
+    let stage = stage_bytes(target, "paperling-img-tmp", image_data).await?;
+    publish(stage, target, None, MAX_IMAGE_BYTES as u64).await
 }
 
 async fn import_dropped_image_inner(
@@ -1593,16 +1795,8 @@ async fn import_dropped_image_inner(
         )));
     }
 
-    let image_data = tokio::fs::read(src_path)
-        .await
-        .map_err(|e| CommandError::ReadError(e.to_string()))?;
-    if image_data.len() > MAX_IMAGE_BYTES {
-        return Err(CommandError::TooLarge(format!(
-            "Image is {} MB; maximum is {} MB",
-            image_data.len() / (1024 * 1024),
-            MAX_IMAGE_BYTES / (1024 * 1024),
-        )));
-    }
+    let (bytes, _) = read_bounded(source_path, MAX_IMAGE_BYTES as u64).await?;
+    let image_data: std::sync::Arc<[u8]> = bytes.into();
 
     let ext = src_path
         .extension()
@@ -1632,14 +1826,8 @@ async fn import_dropped_image_inner(
     let parent_dir = md_path
         .parent()
         .ok_or_else(|| CommandError::WriteError("Cannot determine parent directory".to_string()))?;
-    let images_dir = parent_dir.join("images");
-    if !images_dir.exists() {
-        tokio::fs::create_dir_all(&images_dir).await.map_err(|e| {
-            CommandError::WriteError(format!("Failed to create images directory: {e}"))
-        })?;
-    }
+    let images_dir = image_directory(parent_dir).await?;
 
-    let mut chosen = None;
     for idx in 0..=1000usize {
         let candidate = if idx == 0 {
             format!("{clean_stem}.{ext}")
@@ -1647,17 +1835,17 @@ async fn import_dropped_image_inner(
             format!("{clean_stem}-{idx}.{ext}")
         };
         let safe = sanitize_image_name(&candidate)?;
-        if !images_dir.join(&safe).exists() {
-            chosen = Some(safe);
-            break;
+        let image_path = images_dir.join(&safe);
+        if tokio::fs::symlink_metadata(&image_path).await.is_ok() {
+            continue;
+        }
+        match write_image_atomically(&image_path, image_data.clone()).await {
+            Ok(()) => return Ok(format!("./images/{safe}")),
+            Err(CommandError::AlreadyExists(_)) => continue,
+            Err(err) => return Err(err),
         }
     }
-    let safe_name = chosen.ok_or_else(|| {
-        CommandError::WriteError("Too many identically named images in ./images".to_string())
-    })?;
-    let image_path = images_dir.join(&safe_name);
-    write_image_atomically(&image_path, &image_data).await?;
-    Ok(format!("./images/{safe_name}"))
+    Err(CommandError::WriteError("Too many identically named images in ./images".into()))
 }
 
 /// Copy a dropped external image into `./images/` beside the active note
@@ -1671,8 +1859,7 @@ pub async fn import_dropped_image(
 ) -> Result<String, CommandError> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        ensure_mobile_path_allowed(&app, std::path::Path::new(&md_file_path))
-            .map_err(CommandError::WriteError)?;
+        ensure_note_path(&app, &md_file_path, false)?;
         ensure_mobile_path_allowed(&app, std::path::Path::new(&source_path))
             .map_err(CommandError::ReadError)?;
     }
@@ -1765,6 +1952,9 @@ async fn read_image_file_inner(base_dir: &str, rel_path: &str) -> Result<Vec<u8>
     let metadata = tokio::fs::metadata(&full)
         .await
         .map_err(|e| CommandError::ReadError(e.to_string()))?;
+    if !metadata.is_file() {
+        return Err(CommandError::ReadError("not a regular file".into()));
+    }
     if metadata.len() > MAX_IMAGE_BYTES as u64 {
         return Err(CommandError::TooLarge(format!(
             "Image is {} MB; maximum is {} MB",
@@ -1787,9 +1977,8 @@ async fn read_image_file_inner(base_dir: &str, rel_path: &str) -> Result<Vec<u8>
         ));
     }
 
-    tokio::fs::read(&canon_full)
-        .await
-        .map_err(|e| CommandError::ReadError(e.to_string()))
+    let path = canon_full.to_str().ok_or_else(|| CommandError::ReadError("Invalid image path".into()))?;
+    read_bounded(path, MAX_IMAGE_BYTES as u64).await.map(|(bytes, _)| bytes)
 }
 
 // ===== AI API key — OS keychain (SECURITY-01) =====
@@ -1823,18 +2012,13 @@ fn ai_key_service() -> &'static str {
     }
 }
 
-/// Part of taking over the settings of the website version, whose server address
-/// comes along: its key belongs to that address, and one that an earlier store
-/// copy left behind does not. False when it has to be tried again; by then the
-/// user may have entered a key here (`fresh` false), and that one stays.
+/// Copy the key alongside its endpoint during the same profile import.
+/// An existing credential may belong to a previous Store installation.
 #[cfg(target_os = "windows")]
-pub fn copy_ai_key_to_store_copy(fresh: bool) -> bool {
+pub fn copy_ai_key_to_store_copy() -> bool {
     let entry = |service: &str| keyring::Entry::new(service, AI_KEY_ACCOUNT);
     let copy = || -> Result<(), keyring::Error> {
         let own = entry(ai_key_service())?;
-        if !fresh && !matches!(own.get_password(), Err(keyring::Error::NoEntry)) {
-            return Ok(());
-        }
         match entry(AI_KEY_SERVICE)?.get_password() {
             Ok(key) => own.set_password(&key),
             Err(keyring::Error::NoEntry) => match own.delete_credential() {
@@ -1850,6 +2034,10 @@ pub fn copy_ai_key_to_store_copy(fresh: bool) -> bool {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 pub fn get_ai_key() -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    if !crate::store::ai_key_read_allowed() {
+        return Ok(String::new());
+    }
     let entry = keyring::Entry::new(ai_key_service(), AI_KEY_ACCOUNT).map_err(|e| e.to_string())?;
     match entry.get_password() {
         Ok(p) => Ok(p),
@@ -1871,7 +2059,10 @@ pub fn set_ai_key(key: String) -> Result<(), String> {
         }
     } else {
         entry.set_password(&key).map_err(|e| e.to_string())
-    }
+    }?;
+    #[cfg(target_os = "windows")]
+    crate::store::acknowledge_ai_key()?;
+    Ok(())
 }
 
 // --- Mobile variants: app-private file, no keyring. Same JS contract. ---
@@ -1910,42 +2101,40 @@ pub fn set_ai_key(app: tauri::AppHandle, key: String) -> Result<(), String> {
             Err(e) => Err(e.to_string()),
         };
     }
-    // Atomic write (SAVE-02 discipline): a kill mid-write must never leave a
-    // truncated secret file — temp + rename keeps the previous key readable.
-    let tmp = PathBuf::from(unique_temp_path(&path.to_string_lossy(), "paperling-tmp"));
-    let write_res = (|| -> std::io::Result<()> {
-        use std::io::Write as _;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp)?;
-            f.write_all(key.as_bytes())?;
-            f.sync_all()?;
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::write(&tmp, &key)?;
-        }
-        std::fs::rename(&tmp, &path)
-    })();
-    if let Err(e) = write_res {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.to_string());
+    // Keep interrupted writes in a private staging directory. Android's
+    // backup rules exclude this directory as well as the final key. ANDR-09.
+    use std::io::Write as _;
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+    let staging = path.with_file_name("paperling-private-tmp");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&staging)
+        .map_err(|e| e.to_string())?;
+    if !std::fs::symlink_metadata(&staging).map_err(|e| e.to_string())?.is_dir() {
+        return Err("Private staging directory unavailable".to_string());
     }
-    Ok(())
+    let tmp = PathBuf::from(unique_temp_path(&staging.join("ai-key").to_string_lossy(), "paperling-tmp"));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    let result = file.write_all(key.as_bytes()).and_then(|()| file.sync_all());
+    drop(file);
+    result.and_then(|()| std::fs::rename(&tmp, &path)).map_err(|err| {
+        let _ = std::fs::remove_file(&tmp);
+        err.to_string()
+    })
 }
 
 // ===== "Open with" handoff (Android intent → frontend) =====
 //
 // The Kotlin side (CI patch: scripts/patch-android-open-with.mjs) copies a
 // file opened from another app into the app cache and writes incoming.json
-// there. The frontend pulls it once through this command — the marker is
-// deleted on read, mirroring get_cli_file's take semantics so a webview
-// reload doesn't re-open the same file.
+// there. The webview peeks at the current marker on cold launch, then
+// acknowledges its token through the Android bridge after opening it.
 
 /// The pending intent-opened file handed over by the Android side.
 /// Deserialize: the command also parses the incoming.json marker into it.
@@ -1953,6 +2142,8 @@ pub fn set_ai_key(app: tauri::AppHandle, key: String) -> Result<(), String> {
 pub struct IncomingFile {
     pub path: String,
     pub name: String,
+    #[serde(default)]
+    pub token: Option<String>,
 }
 
 #[tauri::command]
@@ -1963,15 +2154,18 @@ pub async fn get_incoming_file(app: tauri::AppHandle) -> Result<Option<IncomingF
         .app_cache_dir()
         .map_err(|e| format!("Could not resolve the cache dir: {e}"))?;
     let marker = cache.join("incoming.json");
-    if !marker.exists() {
-        return Ok(None);
-    }
-    let raw = tokio::fs::read_to_string(&marker)
-        .await
-        .map_err(|e| format!("Could not read the handoff marker: {e}"))?;
-    // Take semantics: delete the marker before parsing so a malformed file
-    // can't wedge every future launch into the same error.
-    let _ = tokio::fs::remove_file(&marker).await;
+    peek_incoming(&marker).await
+}
+
+async fn peek_incoming(marker: &std::path::Path) -> Result<Option<IncomingFile>, String> {
+    // Only Kotlin's serialized acknowledgement may remove a matching marker.
+    // A cold-start read can fail (or the webview can be destroyed) before
+    // the note actually becomes visible. A newer intent can also arrive.
+    let raw = match tokio::fs::read_to_string(marker).await {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Could not read the handoff marker: {e}")),
+    };
     let parsed: IncomingFile = serde_json::from_str(&raw)
         .map_err(|e| format!("Corrupted handoff marker: {e}"))?;
     Ok(Some(parsed))
@@ -2000,8 +2194,9 @@ app's private storage. No account, no sync, works offline.
 
 ## Try it
 - Tap **Edit** in the bottom bar to write, **Read** to preview
-- Open **Files** in the bottom bar to browse, or **New** to create a note
-- Use the **menu (top left)** for save, find, export and more
+- Open **Files** in the bottom bar to browse or create a note
+- Use the **More** menu at the top for save, find and export
+- Save a copy to Downloads before uninstalling. Private notes are removed with the app.
 
 ## Markdown in 30 seconds
 **bold**, *italic*, `inline code`, and [links](https://github.com/Razee4315/Paperling)
@@ -2028,10 +2223,11 @@ pub async fn get_notes_dir(app: tauri::AppHandle) -> Result<NotesDir, String> {
         .app_data_dir()
         .map_err(|e| format!("Could not resolve app data dir: {e}"))?;
     let dir = base.join("notes");
-    let created = !dir.exists();
+    let created = !dir.try_exists().map_err(|e| e.to_string())?;
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| format!("Could not create notes folder: {e}"))?;
+    private_child(&base, "notes")?;
 
     // Seed a first note only on a genuinely fresh folder, mobile only — the
     // command exists cross-platform, but desktop sessions never call it.
@@ -2043,10 +2239,9 @@ pub async fn get_notes_dir(app: tauri::AppHandle) -> Result<NotesDir, String> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     if created {
         let welcome = dir.join("Welcome.md");
-        if !welcome.exists() {
-            tokio::fs::write(&welcome, NOTES_WELCOME_MD)
-                .await
-                .map_err(|e| format!("Could not write the welcome note: {e}"))?;
+        match save_checked(welcome.to_string_lossy().into_owned(), NOTES_WELCOME_MD.into(), None, true, None).await {
+            Ok(_) | Err(CommandError::AlreadyExists(_)) => {}
+            Err(e) => return Err(format!("Could not write the welcome note: {e}")),
         }
     }
 
@@ -2056,26 +2251,18 @@ pub async fn get_notes_dir(app: tauri::AppHandle) -> Result<NotesDir, String> {
     })
 }
 
-// ===== Leave the app (mobile close flow) =====
-//
-// The unsaved-changes dialog's "discard / save and close" outcomes have no
-// window to destroy on a phone: window controls are OS chrome there and the
-// window capability is intentionally absent from mobile.json, so the frontend
-// needs one guaranteed way out once the user has made an explicit choice
-// (buffers were either saved or consciously abandoned). Desktop destroys the
-// window instead and never calls this; the command is defined (and
-// registered) cross-platform because the handler list is shared.
-
-/// Terminate the process. Only the mobile shell invokes it.
+// Legacy command retained for an explicit diagnostic. A process-wide exit
+// skipped every pending close/save guard on desktop and Android. The phone
+// now finishes its Activity through the approved, one-use bridge request.
 #[tauri::command]
-pub fn exit_app() {
-    std::process::exit(0);
+pub fn exit_app() -> Result<(), String> {
+    Err("Use the guarded close action to leave Paperling".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_eol, contains_whole_word, create_folder_inner, create_temp, find_backlinks_in_tree,
+        apply_eol, create_folder_inner, create_temp, find_backlinks_in_tree,
         import_dropped_image_inner, list_workspace_notes_inner, read_file_inner,
         read_image_file_inner, rename_path_inner, restore_path_inner, sanitize_image_name,
         save_file_inner, search_markdown_tree, trash_path_inner, unique_temp_path, validate_entry_name,
@@ -2089,6 +2276,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn cancelled_stages_are_removed_but_a_reused_name_is_left_alone() {
+        let dir = encoding_test_dir("pending");
+        let path = dir.join("staged");
+        let stage = || {
+            let file = std::fs::File::create_new(&path).unwrap();
+            super::StagedFile::write(path.to_string_lossy().into_owned(), file, b"draft").unwrap()
+        };
+        drop(stage());
+        assert!(!path.exists());
+        let original = stage();
+        std::fs::rename(&path, dir.join("outgoing")).unwrap();
+        std::fs::write(&path, "another").unwrap();
+        drop(original);
+        assert_eq!(std::fs::read(&path).unwrap(), b"another");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Fixtures as literal bytes, with their CRLF, so a passing test means the
@@ -2109,6 +2314,52 @@ mod tests {
             ),
             ("win1252", b"caf\xE9 \x93hi\x94 \x80\r\n".to_vec(), TextEncoding::Windows1252),
         ]
+    }
+
+    #[test]
+    fn the_legacy_exit_command_never_terminates_a_session() {
+        assert!(super::exit_app().is_err());
+    }
+
+    #[test]
+    fn the_notes_root_must_be_an_actual_directory() {
+        let dir = encoding_test_dir("notes-root");
+        let notes = dir.join("notes");
+        std::fs::write(&notes, b"ordinary file").unwrap();
+        assert!(super::private_child(&dir, "notes").is_err());
+        std::fs::remove_file(&notes).unwrap();
+        std::fs::create_dir(&notes).unwrap();
+        assert_eq!(super::private_child(&dir, "notes").unwrap(), notes.canonicalize().unwrap());
+        #[cfg(unix)]
+        {
+            let alias = dir.join("data");
+            std::os::unix::fs::symlink(&dir, &alias).unwrap();
+            assert!(super::private_child(&alias, "notes").is_ok());
+            std::os::unix::fs::symlink(&notes, dir.join("open")).unwrap();
+            assert!(super::private_child(&dir, "open").is_err());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn opening_a_handoff_does_not_consume_the_only_restart_marker() {
+        let dir = encoding_test_dir("handoff");
+        let marker = dir.join("incoming.json");
+        tauri::async_runtime::block_on(async {
+            assert!(super::peek_incoming(&marker).await.unwrap().is_none());
+            std::fs::write(&marker, r#"{"path":"note.md","name":"note.md"}"#).unwrap();
+            let legacy = super::peek_incoming(&marker).await.unwrap().unwrap();
+            assert!(legacy.token.is_none());
+            let payload = r#"{"path":"next.md","name":"next.md","token":"second"}"#;
+            std::fs::write(&marker, payload).unwrap();
+            let next = super::peek_incoming(&marker).await.unwrap().unwrap();
+            assert_eq!(next.token.as_deref(), Some("second"));
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), payload);
+            std::fs::write(&marker, "{").unwrap();
+            assert!(super::peek_incoming(&marker).await.is_err());
+            assert!(marker.exists());
+        });
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2143,7 +2394,7 @@ mod tests {
     #[test]
     fn a_read_only_file_is_not_replaced() {
         tauri::async_runtime::block_on(async {
-            let dir = encoding_test_dir("read-only");
+            let dir = encoding_test_dir("permissions");
             let path = dir.join("locked.md");
             std::fs::write(&path, "keep me").unwrap();
             let writable = std::fs::metadata(&path).unwrap().permissions();
@@ -2154,7 +2405,9 @@ mod tests {
             let error = save_file_inner(path.to_string_lossy().into_owned(), "new".into(), None)
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains("read-only"), "{error}");
+            assert!(matches!(error, super::CommandError::WriteError(ref message) if message == "the file is read-only"));
+            let export_err = write_export_file_inner(path.to_string_lossy().into_owned(), vec![1], Some(&crate::file_commit::revision(b"keep me"))).await.unwrap_err();
+            assert!(matches!(export_err, super::CommandError::WriteError(ref message) if message == "the file is read-only"));
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep me");
             // Nothing left beside it either.
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
@@ -2167,6 +2420,9 @@ mod tests {
 
     #[test]
     fn whole_word_matching_respects_word_boundaries() {
+        let contains_whole_word = |line: &str, query: &str| {
+            super::matching_line(line, &super::literal_search(query, true).unwrap(), true).0 > 0
+        };
         assert!(contains_whole_word("the cat sat", "cat"));
         assert!(contains_whole_word("cat", "cat"));
         assert!(contains_whole_word("(cat)", "cat"));
@@ -2179,7 +2435,7 @@ mod tests {
     #[test]
     fn entry_names_are_single_portable_components() {
         assert_eq!(validate_entry_name("  Notes ").unwrap(), "Notes");
-        for bad in ["", ".", "..", "a/b", "a\\b", "c:x", "x?", "trail."] {
+        for bad in ["", ".", "..", "a/b", "a\\b", "c:x", "x?", "trail.", ".hidden", "CON.md", "com1", "LPT8"] {
             assert!(validate_entry_name(bad).is_err(), "{bad:?} should be refused");
         }
     }
@@ -2255,6 +2511,40 @@ mod tests {
     }
 
     #[test]
+    fn search_drafts_obey_the_same_boundaries_as_disk_results() {
+        let dir = encoding_test_dir("draft-eligibility");
+        let root = dir.join("notes");
+        let folder = root.join("inner");
+        std::fs::create_dir_all(&folder).unwrap();
+        let canonical = root.canonicalize().unwrap();
+        let eligible = |leaf: &str| super::eligible_search_path(&root, &canonical, &root.join(leaf), super::SEARCH_MAX_FILE_BYTES);
+        std::fs::write(folder.join("draft.md"), "x").unwrap();
+        assert!(eligible("inner/draft.md"));
+        std::fs::write(dir.join("outside.md"), "x").unwrap();
+        assert!(!eligible("../outside.md"));
+        assert!(!eligible("missing.md"));
+        for leaf in ["target/out.md", ".hidden.md", "node_modules/dep.txt", "inner/other.csv"] {
+            let file = root.join(leaf);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x").unwrap();
+            assert!(!eligible(leaf));
+        }
+        std::fs::File::create(root.join("big.md")).unwrap().set_len(super::SEARCH_MAX_FILE_BYTES + 1).unwrap();
+        assert!(!eligible("big.md"));
+        assert!(super::eligible_search_path(&root, &canonical, &root.join("big.md"), super::MAX_TEXT_FILE_BYTES));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&folder, root.join("link")).unwrap();
+            std::os::unix::fs::symlink(dir.join("outside.md"), folder.join("outside.md")).unwrap();
+            assert!(!eligible("link/draft.md"));
+            assert!(!eligible("inner/outside.md"));
+        }
+        let needle = super::literal_search("x", false).unwrap();
+        assert_eq!(super::matching_line("x\u{345}", &needle, true).0, 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn search_finds_matches_recursively_and_case_insensitively() {
         let dir = std::env::temp_dir().join(format!("paperling-search-{}", std::process::id()));
         let sub = dir.join("sub");
@@ -2273,7 +2563,7 @@ mod tests {
         assert_eq!(a.matches.len(), 1);
         assert_eq!(a.matches[0].line, 1);
         assert_eq!(a.matches[0].text, "Hello World");
-        let b = results.iter().find(|r| r.name == "b.md").unwrap();
+        let b = results.iter().find(|r| r.name == "sub/b.md").unwrap();
         assert_eq!(b.matches[0].line, 2);
 
         // Case-sensitive search misses the lowercase/uppercase variants.
@@ -2297,6 +2587,7 @@ mod tests {
         std::fs::create_dir_all(&hidden).unwrap();
         std::fs::create_dir_all(&modules).unwrap();
         std::fs::write(dir.join("keep.md"), "needle").unwrap();
+        std::fs::write(dir.join(".private.md"), "needle").unwrap();
         std::fs::write(hidden.join("x.md"), "needle").unwrap();
         std::fs::write(modules.join("y.md"), "needle").unwrap();
 
@@ -2321,7 +2612,7 @@ mod tests {
             for path in &planted {
                 std::fs::write(path, "mine").unwrap();
             }
-            let (tmp, file) = create_temp(&note, "t").await.unwrap();
+            let (tmp, file) = create_temp(&note, "t").unwrap();
             drop(file);
             assert!(!planted.contains(&tmp));
             assert!(planted.iter().all(|path| std::fs::read_to_string(path).unwrap() == "mine"));
@@ -2331,11 +2622,34 @@ mod tests {
 
     #[test]
     fn a_superseded_search_stops() {
-        let dir = std::env::temp_dir().join(format!("paperling-stop-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = encoding_test_dir("stop");
         std::fs::write(dir.join("a.md"), "world").unwrap();
-        assert!(search_markdown_tree(dir.clone(), "world", false, false, &|| false).is_empty());
+        let scan = |current: bool| super::search_scan(dir.clone(), "world", false, false, &|| current);
+        let (matches, partial) = scan(true);
+        assert_eq!(matches.len(), 1);
+        assert!(!partial);
+        let (matches, partial) = scan(false);
+        assert!(matches.is_empty() && partial);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn wiki_targets_and_backlinks_agree_on_extensions_and_escaped_hashes() {
+        let dir = encoding_test_dir("wiki-escaped");
+        let source = dir.join("source.md");
+        for name in ["Foo.md.md", "C#.md", "C%23.md", "Other.mdx", "A.md"] {
+            std::fs::write(dir.join(name), "body").unwrap();
+        }
+        let index = super::LinkIndex::new(&dir);
+        assert_eq!(index.wiki(&source, "Foo.md"), None);
+        assert_eq!(index.wiki(&source, "Foo.md.md"), Some(dir.join("Foo.md.md")));
+        assert_eq!(index.wiki(&source, "Other"), Some(dir.join("Other.mdx")));
+        assert_eq!(index.wiki(&source, "a"), Some(dir.join("A.md")));
+        for (raw, expected) in [("C%23", "C#.md"), ("C%2523", "C%23.md")] {
+            let line = format!("[[{raw}#methods|Label]]");
+            assert!(super::line_links_to_target(&line, &source, &dir.join(expected), &index));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2356,6 +2670,9 @@ mod tests {
         )
         .unwrap();
         std::fs::write(sub.join("not-sibling.md"), "[[Target Note]]").unwrap();
+        std::fs::write(sub.join("percent.mdown"), "[target](../Target%20Note.md)").unwrap();
+        std::fs::write(dir.join("example.md"), "~~~md\n[[Target Note]]\n~~~").unwrap();
+        std::fs::write(dir.join(".secret.md"), "[[Target Note]]").unwrap();
 
         let results = find_backlinks_in_tree(
             std::fs::canonicalize(&dir).unwrap(),
@@ -2363,7 +2680,7 @@ mod tests {
             &|| true,
         );
 
-        assert_eq!(results.len(), 2);
+        assert_eq!(results.len(), 4);
         let wiki = results
             .iter()
             .find(|result| result.name == "wiki.md")
@@ -2371,7 +2688,7 @@ mod tests {
         assert_eq!(wiki.matches.len(), 2);
         let relative = results
             .iter()
-            .find(|result| result.name == "relative.md")
+            .find(|result| result.name == "sub/relative.md")
             .unwrap();
         assert_eq!(relative.matches.len(), 1);
 
@@ -2444,6 +2761,121 @@ mod tests {
             std::fs::remove_dir_all(&dir).ok();
         });
     }
+    #[test]
+    fn save_checks_content_even_when_size_and_mtime_match() {
+        tauri::async_runtime::block_on(async {
+            let dir = encoding_test_dir("conflict");
+            let doc = dir.join("note.md");
+            let path = doc.to_string_lossy().into_owned();
+            let initial = super::save_checked(path.clone(), "one".into(), None, true, None).await.unwrap();
+            let stamp = std::fs::metadata(&doc).unwrap().modified().unwrap();
+            let last = read_file_inner(path.clone()).await.unwrap();
+            assert_eq!(last.revision, initial.revision);
+            std::fs::write(&doc, "two").unwrap();
+            std::fs::OpenOptions::new().write(true).open(&doc).unwrap().set_modified(stamp).unwrap();
+            let err = super::save_checked(path.clone(), "own".into(), None, false, Some(&last.revision)).await.unwrap_err();
+            assert!(matches!(err, super::CommandError::Changed(_)));
+            let collision = super::save_checked(path.clone(), String::new(), None, true, None).await.unwrap_err();
+            assert!(matches!(collision, super::CommandError::AlreadyExists(_)));
+            assert_eq!(std::fs::read_to_string(&doc).unwrap(), "two");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+            std::fs::remove_file(&doc).unwrap();
+            assert!(super::save_checked(path, "own".into(), None, false, Some(&last.revision)).await.is_err());
+            assert!(!doc.exists());
+            std::fs::remove_dir_all(dir).ok();
+        });
+    }
+
+    #[test]
+    fn two_creators_and_two_writers_cannot_both_win() {
+        tauri::async_runtime::block_on(async {
+            let dir = encoding_test_dir("race");
+            let path = dir.join("note.md").to_string_lossy().into_owned();
+            let (a, b) = tokio::join!(
+                super::save_checked(path.clone(), "one".into(), None, true, None),
+                super::save_checked(path.clone(), "two".into(), None, true, None)
+            );
+            assert_ne!(a.is_ok(), b.is_ok());
+            assert!(matches!((&a, &b), (Err(super::CommandError::AlreadyExists(_)), _) | (_, Err(super::CommandError::AlreadyExists(_)))));
+            let receipt = a.or(b).unwrap();
+            let (a, b) = tokio::join!(
+                super::save_checked(path.clone(), "three".into(), None, false, Some(&receipt.revision)),
+                super::save_checked(path.clone(), "four".into(), None, false, Some(&receipt.revision))
+            );
+            assert_ne!(a.is_ok(), b.is_ok());
+            assert!(matches!((&a, &b), (Err(super::CommandError::Changed(_)), _) | (_, Err(super::CommandError::Changed(_)))));
+            assert_eq!(a.or(b).unwrap().revision, read_file_inner(path).await.unwrap().revision);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+            std::fs::remove_dir_all(dir).ok();
+        });
+    }
+
+    #[test]
+    fn long_first_line_and_bare_cr_roundtrip() {
+        tauri::async_runtime::block_on(async {
+            let dir = encoding_test_dir("long-cr");
+            let path = dir.join("note.md").to_string_lossy().into_owned();
+            for eol in ["\r\n", "\r"] {
+                std::fs::write(&path, format!("{}{eol}line two", "a".repeat(80_000))).unwrap();
+                save_file_inner(path.clone(), "one\ntwo".into(), None).await.unwrap();
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("one{eol}two"));
+            }
+            std::fs::remove_dir_all(dir).ok();
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_starts_private_and_a_dangling_link_survives_saves() {
+        use std::os::unix::fs::PermissionsExt;
+        tauri::async_runtime::block_on(async {
+            let dir = encoding_test_dir("private");
+            let path = dir.join("link.md").to_string_lossy().into_owned();
+            let (tmp, file) = create_temp(&path, "test").unwrap();
+            assert_eq!(std::fs::metadata(tmp).unwrap().permissions().mode() & 0o077, 0);
+            drop(file);
+            std::os::unix::fs::symlink(dir.join("missing.md"), &path).unwrap();
+            assert!(super::save_checked(path.clone(), String::new(), None, true, None).await.is_err());
+            assert!(save_file_inner(path.clone(), "new".into(), None).await.is_err());
+            assert!(std::fs::symlink_metadata(path).unwrap().is_symlink());
+            std::fs::remove_dir_all(dir).ok();
+        });
+    }
+
+    #[test]
+    fn search_counts_occurrences_and_reports_the_actual_version() {
+        let dir = encoding_test_dir("count");
+        std::fs::create_dir_all(dir.join("drafts")).unwrap();
+        let text = format!("{} ſ S\n{}", "a".repeat(600), "s s\r".repeat(60));
+        std::fs::write(dir.join("drafts").join("draft.md"), &text).unwrap();
+        let results = search_markdown_tree(dir.clone(), "s", false, true, &|| true);
+        assert_eq!(results.len(), 1);
+        let result = &results[0];
+        assert_eq!(result.name, "drafts/draft.md");
+        assert_eq!(result.revision, super::revision(text.as_bytes()));
+        assert_eq!(result.match_count, 122);
+        assert_eq!(result.matches.len(), 50);
+        assert!(result.truncated && result.matches[0].text.contains("ſ S"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_utf16_file_with_a_new_leading_nul_is_not_mistaken_for_utf32_on_reopen() {
+        tauri::async_runtime::block_on(async {
+            let dir = encoding_test_dir("utf16-nul");
+            let doc = dir.join("note.md");
+            let bytes = [0xff, 0xfe, b'A', 0];
+            std::fs::write(&doc, bytes).unwrap();
+            let path = doc.to_string_lossy().into_owned();
+            let err = save_file_inner(path.clone(), "\0draft".into(), None).await.unwrap_err();
+            assert_eq!(err.to_string(), "Ambiguous encoding: utf-16le");
+            assert_eq!(std::fs::read(&doc).unwrap(), bytes);
+            save_file_inner(path.clone(), "\0draft".into(), Some(TextEncoding::Utf8)).await.unwrap();
+            assert_eq!(read_file_inner(path).await.unwrap().content, "\0draft");
+            std::fs::remove_dir_all(dir).unwrap();
+        });
+    }
+
 
     #[test]
     fn save_file_preserves_crlf_line_endings() {
@@ -2530,6 +2962,12 @@ mod tests {
                 assert_eq!(err.to_string(), "Unrepresentable text: windows-1252 cannot store U+4E2D");
                 assert_eq!(std::fs::read(&path).unwrap(), original);
             }
+            for text in ["Â£", "ÿþlegacy", "þÿlegacy", "ï»¿legacyé", "café\0"] {
+                let err = save_file_inner(path.clone(), text.into(), Some(TextEncoding::Windows1252))
+                    .await.unwrap_err();
+                assert_eq!(err.to_string(), "Ambiguous encoding: windows-1252");
+                assert_eq!(std::fs::read(&path).unwrap(), original);
+            }
             let entries = std::fs::read_dir(&dir).unwrap().count();
             assert_eq!(entries, 1, "no temp file may be left behind");
 
@@ -2569,15 +3007,16 @@ mod tests {
     fn files_that_cannot_open_safely_fail_with_a_reason() {
         tauri::async_runtime::block_on(async {
             let dir = encoding_test_dir("refused");
-            let damaged = dir.join("damaged.md").to_string_lossy().into_owned();
+            // Even a missing-file error contains the filename. Check the decoder's reason.
+            let damaged = dir.join("first.md").to_string_lossy().into_owned();
             std::fs::write(&damaged, [0xFF, 0xFE, b'H', 0, b'i']).unwrap();
-            let err = read_file_inner(damaged).await.unwrap_err().to_string();
-            assert!(err.contains("damaged"), "{err}");
+            let err = read_file_inner(damaged).await.unwrap_err();
+            assert!(matches!(&err, super::CommandError::ReadError(reason) if reason.contains("damaged")), "{err}");
 
-            let binary = dir.join("binary.md").to_string_lossy().into_owned();
+            let binary = dir.join("second.md").to_string_lossy().into_owned();
             std::fs::write(&binary, b"\x89PNG\0\0").unwrap();
-            let err = read_file_inner(binary).await.unwrap_err().to_string();
-            assert!(err.contains("binary"), "{err}");
+            let err = read_file_inner(binary).await.unwrap_err();
+            assert!(matches!(&err, super::CommandError::ReadError(reason) if reason.contains("binary")), "{err}");
 
             std::fs::remove_dir_all(&dir).ok();
         });
@@ -2588,11 +3027,12 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let dir = encoding_test_dir("size");
             let path = dir.join("big.md").to_string_lossy().into_owned();
-            // 30 MB of ASCII fits as UTF-8 but is 60 MB as UTF-16, which
-            // `read_file` would refuse to load back.
-            let text = "a".repeat(30 * 1024 * 1024);
-            let result = save_file_inner(path.clone(), text, Some(TextEncoding::Utf16Le)).await;
-            assert!(result.unwrap_err().to_string().contains("too large"));
+            // The UTF-16 code units fill the entire limit. The two-byte BOM
+            // must push this save over it, even though the UTF-8 input fits.
+            let text = "a".repeat((super::MAX_TEXT_FILE_BYTES / 2) as usize);
+            let err = save_file_inner(path.clone(), text, Some(TextEncoding::Utf16Le)).await.unwrap_err();
+            assert!(matches!(&err, super::CommandError::TooLarge(_)));
+            assert!(err.to_string().starts_with("File too large"));
             assert!(!std::path::Path::new(&path).exists());
             std::fs::remove_dir_all(&dir).ok();
         });
@@ -2618,6 +3058,36 @@ mod tests {
         assert!(search_markdown_tree(dir.clone(), "needle", true, false, &|| true).is_empty());
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn stylesheet_reads_are_bounded_and_scoped_to_the_document_directory() {
+        tauri::async_runtime::block_on(async {
+            let dir = encoding_test_dir("style");
+            let folder = dir.join("note");
+            std::fs::create_dir_all(&folder).unwrap();
+            let root = folder.to_str().unwrap();
+            std::fs::write(folder.join("local.css"), "body{}").unwrap();
+            std::fs::write(folder.join("note.txt"), "text").unwrap();
+            std::fs::write(dir.join("outside.css"), "private").unwrap();
+            let huge = folder.join("huge.css");
+            std::fs::File::create(&huge).unwrap().set_len(1024 * 1024 + 1).unwrap();
+            assert!(matches!(
+                super::read_stylesheet(root, huge.to_str().unwrap()).await,
+                Err(super::CommandError::TooLarge(_))
+            ));
+            let css = super::read_stylesheet(root, folder.join("local.css").to_str().unwrap()).await.unwrap();
+            assert_eq!(css.content, "body{}");
+            for bad in ["note.txt", "../outside.css"] {
+                assert!(super::read_stylesheet(root, folder.join(bad).to_str().unwrap()).await.is_err());
+            }
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(dir.join("outside.css"), folder.join("link.css")).unwrap();
+                assert!(super::read_stylesheet(root, folder.join("link.css").to_str().unwrap()).await.is_err());
+            }
+            std::fs::remove_dir_all(dir).ok();
+        });
     }
 
     #[test]
@@ -2652,6 +3122,7 @@ mod tests {
         assert!(sanitize_image_name("../foo.png").is_err());
         assert!(sanitize_image_name("..\\foo.png").is_err());
         assert!(sanitize_image_name("foo/bar.png").is_err());
+        assert!(sanitize_image_name("photo:other.png").is_err());
         assert!(sanitize_image_name("foo\\bar.png").is_err());
         assert!(sanitize_image_name("..").is_err());
         assert!(sanitize_image_name(".").is_err());
@@ -2673,7 +3144,7 @@ mod tests {
 
     #[test]
     fn accepts_all_whitelisted_extensions() {
-        for ext in &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"] {
+        for ext in &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico"] {
             let name = format!("img.{}", ext);
             assert!(sanitize_image_name(&name).is_ok(), "rejected {}", name);
         }
@@ -2691,13 +3162,19 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("out.html").to_string_lossy().to_string();
 
-            write_export_file_inner(path.clone(), b"<html>hi</html>".to_vec())
+            write_export_file_inner(path.clone(), b"<html>hi</html>".to_vec(), None)
                 .await
                 .unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), b"<html>hi</html>");
 
-            // Overwrite must replace the existing file (rename-over semantics).
-            write_export_file_inner(path.clone(), b"v2".to_vec())
+            // A stale destination or a name taken during conversion must survive.
+            let first = super::revision(b"<html>hi</html>");
+            let wrong = super::revision(b"other");
+            for expected in [None, Some(wrong.as_str())] {
+                assert!(write_export_file_inner(path.clone(), b"stale".to_vec(), expected).await.is_err());
+                assert_eq!(std::fs::read(&path).unwrap(), b"<html>hi</html>");
+            }
+            write_export_file_inner(path.clone(), b"v2".to_vec(), Some(&first))
                 .await
                 .unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), b"v2");
@@ -2715,17 +3192,29 @@ mod tests {
     }
 
     #[test]
-    fn write_export_file_rejects_bad_paths_and_oversize() {
+    fn export_length_includes_the_limit_and_rejects_the_next_byte() {
+        // Exercise the writer's real boundary without allocating 512 MiB.
+        let limit = super::MAX_EXPORT_BYTES;
+        assert!(super::validate_export_length(limit - 1).is_ok());
+        assert!(super::validate_export_length(limit).is_ok());
+        assert!(matches!(
+            super::validate_export_length(limit + 1),
+            Err(super::CommandError::TooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn write_export_file_rejects_bad_paths_and_missing_directories() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         rt.block_on(async {
             // Empty and NUL-containing paths are refused outright.
-            assert!(write_export_file_inner(String::new(), b"x".to_vec())
+            assert!(write_export_file_inner(String::new(), b"x".to_vec(), None)
                 .await
                 .is_err());
-            assert!(write_export_file_inner("out\0.html".into(), b"x".to_vec())
+            assert!(write_export_file_inner("out\0.html".into(), b"x".to_vec(), None)
                 .await
                 .is_err());
 
@@ -2734,7 +3223,7 @@ mod tests {
             let missing =
                 std::env::temp_dir().join(format!("no-such-dir-{}", std::process::id()));
             let path = missing.join("out.html").to_string_lossy().to_string();
-            assert!(write_export_file_inner(path, b"x".to_vec()).await.is_err());
+            assert!(write_export_file_inner(path, b"x".to_vec(), None).await.is_err());
         });
     }
 
@@ -2752,7 +3241,7 @@ mod tests {
                 .join(format!("paperling-export-empty-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("out.docx").to_string_lossy().to_string();
-            write_export_file_inner(path.clone(), Vec::new()).await.unwrap();
+            write_export_file_inner(path.clone(), Vec::new(), None).await.unwrap();
             assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
             std::fs::remove_dir_all(&dir).ok();
         });
@@ -2778,6 +3267,12 @@ mod tests {
                 Some("Case.md")
             );
             assert_eq!(std::fs::read_to_string(&upper).unwrap(), "casing");
+            // A case-insensitive lookup also finds an unchanged lowercase name.
+            // Inspect the actual directory entry and check for abandoned staging files.
+            let names: Vec<_> = std::fs::read_dir(&dir).unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(names, [std::ffi::OsString::from("Case.md")]);
 
             // Two files whose names differ only in case are two files on Linux.
             let other = dir.join("CASE.md");
@@ -2799,6 +3294,51 @@ mod tests {
 
             std::fs::remove_dir_all(&dir).ok();
         });
+    }
+
+    // This fixture needs a filesystem that accepts arbitrary non-UTF-8 names.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn search_cannot_return_a_lossy_alias_of_another_note() {
+        use std::os::unix::ffi::OsStringExt;
+        let dir = encoding_test_dir("nonunicode");
+        let invalid = std::ffi::OsString::from_vec(b"a\xff.md".to_vec());
+        std::fs::write(dir.join(invalid), "needle").unwrap();
+        std::fs::write(dir.join("a\u{fffd}.md"), "different note").unwrap();
+        let (matches, partial) = super::search_scan(dir.clone(), "needle", true, false, &|| true);
+        assert!(matches.is_empty() && partial);
+        let (notes, partial) = super::workspace_scan(&dir).unwrap();
+        assert!(partial);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].name, "a\u{fffd}.md");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn partial_scans_never_look_like_definitive_misses() {
+        let dir = encoding_test_dir("coverage");
+        let child = dir.join("nested/one/two/three/four/five/six/seven/eight");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::write(child.join("guide.md"), "no match").unwrap();
+        let (files, partial) = super::workspace_scan(&dir).unwrap();
+        assert!(files.is_empty() && partial);
+        let big = std::fs::File::create(dir.join("large.md")).unwrap();
+        big.set_len(super::SEARCH_MAX_FILE_BYTES + 1).unwrap();
+        drop(big);
+        let (matches, partial) = super::search_scan(dir.clone(), "needle", true, false, &|| true);
+        assert!(matches.is_empty() && partial);
+        let result = super::ScanResult::output(matches, partial, Some(true));
+        assert_eq!(serde_json::to_value(result).unwrap(), serde_json::json!({"partial":true,"files":[]}));
+        let legacy = super::ScanResult::<String>::output(vec![], true, None);
+        assert_eq!(serde_json::to_value(legacy).unwrap(), serde_json::json!([]));
+        let needle = super::literal_search("x", true).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let found = super::scan_line(&"x".repeat(10_000), &needle, false, &|| {
+            calls.set(calls.get() + 1);
+            calls.get() == 1
+        });
+        assert_eq!(found, None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2826,6 +3366,28 @@ mod tests {
         assert!(entries.iter().all(|e| !e.is_dir));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn images_requires_a_real_directory_beside_the_document() {
+        tauri::async_runtime::block_on(async {
+            let root = encoding_test_dir("images");
+            let child = root.join("images");
+            std::fs::write(&child, "existing note").unwrap();
+            assert!(super::image_directory(&root).await.is_err());
+            assert_eq!(std::fs::read_to_string(&child).unwrap(), "existing note");
+            std::fs::remove_file(&child).unwrap();
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&root, &child).unwrap();
+                assert!(super::image_directory(&root).await.is_err());
+                std::fs::remove_file(&child).unwrap();
+            }
+            let (left, right) = tokio::join!(super::image_directory(&root), super::image_directory(&root));
+            assert_eq!(left.unwrap(), child.canonicalize().unwrap());
+            assert_eq!(right.unwrap(), child.canonicalize().unwrap());
+            std::fs::remove_dir_all(root).unwrap();
+        });
     }
 
     #[test]

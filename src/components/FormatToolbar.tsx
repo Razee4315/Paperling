@@ -1,7 +1,8 @@
-import { memo } from "react";
+import { memo, useEffect, useState } from "react";
 import type { EditorResult, EditorState } from "../utils/editorActions";
 import { formatShortcut, aiShortcutLabel } from "../config/keybindings";
-import { wrapSelection, insertLink, toggleLinePrefix } from "../utils/editorActions";
+import { backtickFence, wrapSelection, insertLink, toggleLinePrefix } from "../utils/editorActions";
+import { insertTableBlock } from "../utils/tableModel";
 import { useI18n } from "../i18n";
 
 interface FormatToolbarProps {
@@ -19,11 +20,12 @@ interface FormatToolbarProps {
 
 interface ToolButtonProps {
     icon: string;
+    textIcon?: boolean;
     title: string;
     onClick: () => void;
 }
 
-function ToolButton({ icon, title, onClick }: ToolButtonProps) {
+function ToolButton({ icon, textIcon, title, onClick }: ToolButtonProps) {
     return (
         <button
             type="button"
@@ -33,15 +35,20 @@ function ToolButton({ icon, title, onClick }: ToolButtonProps) {
             aria-label={title}
             className="w-8 h-8 mx-px @max-[600px]:w-7 @max-[600px]:mx-0 shrink-0 flex items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
         >
-            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">{icon}</span>
+            <span className={textIcon ? "text-xs font-semibold" : "material-symbols-outlined text-[20px]"} aria-hidden="true">{icon}</span>
         </button>
     );
 }
 
-const Sep = () => <div className="w-px h-5 shrink-0 bg-[var(--border)] mx-1 @max-[600px]:mx-0.5" />;
-
 export const FormatToolbar = memo(function FormatToolbar({ getState, apply, insert, onAIAssist }: FormatToolbarProps) {
     const { t } = useI18n();
+    const [, setBindingsVersion] = useState(0);
+    useEffect(() => {
+        const refresh = () => setBindingsVersion((v) => v + 1);
+        window.addEventListener("paperling:keybindings-changed", refresh);
+        return () => window.removeEventListener("paperling:keybindings-changed", refresh);
+    }, []);
+    const withHint = (label: string, shortcut: string) => shortcut ? `${label} (${shortcut})` : label;
     const wrap = (left: string, right: string, ph: string) => () => {
         const st = getState();
         if (!st) return;
@@ -82,11 +89,12 @@ export const FormatToolbar = memo(function FormatToolbar({ getState, apply, inse
         const st = getState();
         if (!st) return;
         const sel = st.text.slice(st.selStart, st.selEnd) || "code";
-        const inserted = `\n\`\`\`\n${sel}\n\`\`\`\n`;
-        // The opening fence including its leading newline is 5 chars ("\n```\n");
-        // +4 parked the caret ON the fence line, where the next keystroke
-        // corrupted the fence ("```x"). SHC-08.
-        const fence = 5;
+        const ticks = backtickFence(sel);
+        const opening = "\n" + ticks + "\n";
+        const inserted = opening + sel + "\n" + ticks + "\n";
+        // Start the selection on the first code character even when
+        // the selected text required a longer opening fence. SHC-08.
+        const fence = opening.length;
         apply({
             text: st.text.slice(0, st.selStart) + inserted + st.text.slice(st.selEnd),
             selStart: st.selStart + fence,
@@ -95,8 +103,9 @@ export const FormatToolbar = memo(function FormatToolbar({ getState, apply, inse
     };
 
     const insertTable = () => {
-        const tpl = "\n| Header 1 | Header 2 |\n| --- | --- |\n| Cell | Cell |\n";
-        insert(tpl);
+        const st = getState();
+        if (!st) return;
+        apply(insertTableBlock(st, "| Header 1 | Header 2 |\n| --- | --- |\n| Cell | Cell |"));
     };
 
     const insertHr = () => insert("\n\n---\n\n");
@@ -106,37 +115,46 @@ export const FormatToolbar = memo(function FormatToolbar({ getState, apply, inse
     const linkSc = formatShortcut("link");
 
     return (
-        // `.format-toolbar` becomes a horizontal scroll strip with ≥40px
-        // buttons under html.mobile (15 buttons can't fit 360px; wrapping
-        // would eat the editor).
-        // On desktop the buttons close ranks in a half-width split pane, and
-        // wrap in anything narrower: they used to be squeezed out of shape and
-        // the last ones (table, rule, AI) cut off. RLL-11.
-        <div className="format-toolbar @container flex flex-wrap items-center px-2 py-px min-h-9 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] no-select shrink-0">
-            <ToolButton icon="format_h1" title={t("formatToolbar.heading1")} onClick={heading(1)} />
-            <ToolButton icon="format_h2" title={t("formatToolbar.heading2")} onClick={heading(2)} />
-            <ToolButton icon="format_h3" title={t("formatToolbar.heading3")} onClick={heading(3)} />
-            <Sep />
-            <ToolButton icon="format_bold" title={boldSc ? t("formatToolbar.boldTitle", { shortcut: boldSc }) : t("shortcuts.item.bold")} onClick={wrap("**", "**", "bold")} />
-            <ToolButton icon="format_italic" title={italicSc ? t("formatToolbar.italicTitle", { shortcut: italicSc }) : t("shortcuts.item.italic")} onClick={wrap("*", "*", "italic")} />
-            <ToolButton icon="strikethrough_s" title={t("formatToolbar.strikethrough")} onClick={wrap("~~", "~~", "text")} />
-            <ToolButton icon="code" title={t("formatToolbar.inlineCode")} onClick={wrap("`", "`", "code")} />
-            <Sep />
-            <ToolButton icon="format_list_bulleted" title={t("formatToolbar.bulletList")} onClick={block("- ")} />
-            <ToolButton icon="format_list_numbered" title={t("formatToolbar.numberedList")} onClick={block("1. ")} />
-            <ToolButton icon="check_box" title={t("formatToolbar.taskList")} onClick={block("- [ ] ")} />
-            <ToolButton icon="format_quote" title={quoteSc ? t("formatToolbar.blockquoteTitle", { shortcut: quoteSc }) : t("shortcuts.item.blockquote")} onClick={block("> ")} />
-            <Sep />
-            <ToolButton icon="link" title={linkSc ? t("formatToolbar.linkTitle", { shortcut: linkSc }) : t("shortcuts.item.link")} onClick={link} />
-            <ToolButton icon="data_object" title={t("formatToolbar.codeBlock")} onClick={codeBlock} />
-            <ToolButton icon="table_chart" title={t("formatToolbar.insertTable")} onClick={insertTable} />
-            <ToolButton icon="horizontal_rule" title={t("formatToolbar.horizontalRule")} onClick={insertHr} />
-            {onAIAssist && (
-                <>
-                    <Sep />
-                    <ToolButton icon="auto_awesome" title={t("formatToolbar.aiAssistTitle", { shortcut: aiShortcutLabel })} onClick={onAIAssist} />
-                </>
-            )}
+        // RLL-15. Let whole groups wrap first. Keep Assist with the insert
+        // tools so a lone final action cannot create an extra line.
+        <div
+            className="format-toolbar @container flex flex-wrap items-center px-2 py-px min-h-9 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] no-select shrink-0"
+            onFocus={({ currentTarget, target }) => {
+                // RLL-16. Native Tab scrolling can leave part of a 44px
+                // touch button outside the strip on a narrow split.
+                if (currentTarget.scrollWidth > currentTarget.clientWidth) {
+                    target.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: "instant" });
+                }
+            }}
+        >
+            <div className="format-group">
+                <ToolButton icon="format_h1" title={t("formatToolbar.heading1")} onClick={heading(1)} />
+                <ToolButton icon="format_h2" title={t("formatToolbar.heading2")} onClick={heading(2)} />
+                <ToolButton icon="format_h3" title={t("formatToolbar.heading3")} onClick={heading(3)} />
+            </div>
+            <div className="format-group">
+                <ToolButton icon="format_bold" title={boldSc ? t("formatToolbar.boldTitle", { shortcut: boldSc }) : t("shortcuts.item.bold")} onClick={wrap("**", "**", "bold")} />
+                <ToolButton icon="format_italic" title={italicSc ? t("formatToolbar.italicTitle", { shortcut: italicSc }) : t("shortcuts.item.italic")} onClick={wrap("*", "*", "italic")} />
+                <ToolButton icon="strikethrough_s" title={withHint(t("formatToolbar.strikethrough"), formatShortcut("strikethrough"))} onClick={wrap("~~", "~~", "text")} />
+                <ToolButton icon="code" title={withHint(t("formatToolbar.inlineCode"), formatShortcut("inlineCode"))} onClick={wrap("`", "`", "code")} />
+            </div>
+            <div className="format-group">
+                <ToolButton icon="format_list_bulleted" title={t("formatToolbar.bulletList")} onClick={block("- ")} />
+                <ToolButton icon="format_list_numbered" title={t("formatToolbar.numberedList")} onClick={block("1. ")} />
+                <ToolButton icon="check_box" title={t("formatToolbar.taskList")} onClick={block("- [ ] ")} />
+                <ToolButton icon="format_quote" title={quoteSc ? t("formatToolbar.blockquoteTitle", { shortcut: quoteSc }) : t("shortcuts.item.blockquote")} onClick={block("> ")} />
+            </div>
+            <div className="format-group">
+                <ToolButton icon="link" title={linkSc ? t("formatToolbar.linkTitle", { shortcut: linkSc }) : t("shortcuts.item.link")} onClick={link} />
+                <ToolButton icon="data_object" title={t("formatToolbar.codeBlock")} onClick={codeBlock} />
+                <ToolButton icon="table_chart" title={t("formatToolbar.insertTable")} onClick={insertTable} />
+                <ToolButton icon="horizontal_rule" title={t("formatToolbar.horizontalRule")} onClick={insertHr} />
+                {onAIAssist && (
+                    <div className="format-assist">
+                        <ToolButton icon={t("settings.sectionAi")} textIcon title={t("formatToolbar.aiAssistTitle", { shortcut: aiShortcutLabel })} onClick={onAIAssist} />
+                    </div>
+                )}
+            </div>
         </div>
     );
 });

@@ -60,22 +60,44 @@ export class ReadyMadeError extends Error {
     }
 }
 
-/** Android's own sentence about its copy back, which arrives from native code as
- *  plain text (scripts/patch-android-open-with.mjs). ANDR-02. */
+/** Legacy Android errors could include a provider URI after this prefix. */
 const NATIVE_COPY_BACK = /^Could not save back /;
+
+/** ANDR-15. A provider is free to send arbitrary text in an exception.
+ * Only a known status or app-generated recovery filename reaches the UI.
+ * Older bridges may send the English size and read-only refusals. */
+export function describeDeviceError(error: unknown, action: "open" | "sync" | "downloads"): string {
+    const code = typeof error === "string" ? error : "";
+    if (code === "file-too-large" || code === "File too large (maximum is 50 MB)") return t("fileError.deviceTooLarge");
+    if (action === "open") return t("toast.deviceFileOpenError");
+    if (code === "source-unverified") return t("fileError.unverified");
+    if (action === "downloads") return t(code === "write-timeout" ? "fileError.downloadsTimeout" : "fileError.downloadsFailed");
+    switch (code) {
+        case "source-changed": return t("fileError.sourceChanged");
+        case "source-unavailable": return t("fileError.writeBackUnavailable");
+        case "write-timeout": return t("fileError.writeBackTimeout");
+        case "source-read-only":
+        case "This file was opened read-only":
+        case "Read-only document": return t("fileError.sourceReadOnly");
+    }
+    const recovered = /^source-recovered:(Recovered-[a-z0-9-]{1,64}\.(?:md|markdown|mdown|mdx|mkd|txt|text|html|htm))$/i.exec(code);
+    return recovered ? t("fileError.recovered", { name: recovered[1] }) : t("fileError.writeBackFailed");
+}
 
 /** Only the user can settle these, so trying again by itself is pointless, and
  *  "Paperling keeps trying" under "it is read-only" was a false promise. The next
  *  edit tries once more anyway. */
 export const needsTheUser = (error: unknown): boolean =>
-    (error instanceof ReadyMadeError && error.needsUser) || ["readOnly", "tooLarge"].includes(fileErrorKind(errMessage(error)));
+    // Never reinterpret translated copy or a quoted filename as an OS error.
+    error instanceof ReadyMadeError ? error.needsUser : ["readOnly", "tooLarge"].includes(fileErrorKind(errMessage(error)));
 
 const baseName = (path: string): string => path.replace(/\\/g, "/").split("/").pop() || path;
 
 /** The sentence for a file that would not open or save. `path` may be a bare name. */
 export function describeFileError(error: unknown, path: string, action: "open" | "save"): string {
     const message = errMessage(error);
-    if (error instanceof ReadyMadeError || NATIVE_COPY_BACK.test(message)) return message;
+    if (error instanceof ReadyMadeError) return message;
+    if (NATIVE_COPY_BACK.test(message)) return t("fileError.writeBackFailed");
     const name = baseName(path);
     const kind = fileErrorKind(message);
     if (action === "open") {
@@ -88,6 +110,7 @@ export function describeFileError(error: unknown, path: string, action: "open" |
             case "notText": return t("fileError.openNotText", { name });
         }
     } else {
+        if (/^File already exists\b/i.test(message)) return t("explorer.nameTaken", { name });
         switch (kind) {
             case "missing":
             case "unreachable": return t("fileError.saveMissing", { name });
@@ -112,6 +135,8 @@ export function describeFileError(error: unknown, path: string, action: "open" |
  *  export PDF" did not say so. EXPORT-08. */
 export function describeExportError(error: unknown, format: string): string {
     const message = errMessage(error);
+    if (error instanceof ReadyMadeError) return message;
+    if (/^File (changed|already exists):/i.test(message)) return t("toast.exportDestinationChanged", { format });
     // WebView2 gives no reason when it can't write the PDF.
     if (/WebView2 reported the PDF export failed/.test(message)) return t("toast.exportBlocked", { format });
     switch (fileErrorKind(message)) {

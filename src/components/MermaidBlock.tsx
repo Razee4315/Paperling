@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, memo } from "react";
 import { createPortal } from "react-dom";
 import { useTheme } from "../context/ThemeContext";
@@ -7,6 +8,7 @@ import { attachFocusTrap } from "../utils/focusTrap";
 import { sanitizeDiagramSvg, stripRemoteDiagramImages } from "../utils/diagramSanitize";
 import { getRemoteImages } from "../utils/persistence";
 import { useI18n } from "../i18n";
+import { IS_MOBILE } from "../utils/platform";
 
 // Single shared mermaid module promise — loaded only on first use.
 let mermaidPromise: Promise<typeof import("mermaid")["default"]> | null = null;
@@ -50,6 +52,9 @@ const loadMermaid = (): Promise<typeof import("mermaid")["default"]> => {
         const mermaid = m.default;
         ensureMermaidConfig(mermaid, "dark", true);
         return mermaid;
+    }).catch((error) => {
+        mermaidPromise = null;
+        throw error;
     });
     return mermaidPromise;
 };
@@ -199,20 +204,31 @@ interface MermaidBlockProps {
     sourceEndLine?: unknown;
 }
 
+// A render can wait behind other diagrams and can itself take seconds.
+// Permission at the click does not authorize an export after revocation.
+function requireImagePermission(allowRemoteImages: boolean): void {
+    if (allowRemoteImages && !getRemoteImages()) throw new Error("Remote image permission was revoked");
+}
+
 /**
  * Re-render `code` with plain SVG <text> labels for export (MMV-07). The
  * on-screen render uses HTML labels inside <foreignObject>, which taints a
  * canvas (no PNG) and which most SVG tools (Inkscape, Office) can't show.
  */
-async function renderPlainSvg(code: string, theme: string): Promise<string> {
+async function renderPlainSvg(code: string, theme: string, allowRemoteImages: boolean): Promise<string> {
     return enqueueMermaid(async (mermaid) => {
         const id = newMermaidId();
         const mermaidTheme = themeToMermaid(theme);
         ensureMermaidConfig(mermaid, mermaidTheme, false);
         try {
             // Exporting draws the diagram again, so it needs the same gate. MMV-09.
-            const source = getRemoteImages() ? code : stripRemoteDiagramImages(code);
-            return sanitizeDiagramSvg((await mermaid.render(id, source)).svg);
+            requireImagePermission(allowRemoteImages);
+            const source = allowRemoteImages ? code : stripRemoteDiagramImages(code);
+            const { svg } = await mermaid.render(id, source);
+            requireImagePermission(allowRemoteImages);
+            const clean = sanitizeDiagramSvg(svg, { allowRemoteImages });
+            if (!clean) throw new Error("Empty diagram");
+            return clean;
         } finally {
             removeRenderLeftovers(id);
             ensureMermaidConfig(mermaid, mermaidTheme, true);
@@ -222,7 +238,7 @@ async function renderPlainSvg(code: string, theme: string): Promise<string> {
 
 /** Light-theme plain SVG export helper used by PDF/print export paths. */
 export function renderLightMermaidSvg(code: string): Promise<string> {
-    return renderPlainSvg(code, "light");
+    return renderPlainSvg(code, "light", getRemoteImages());
 }
 
 /* ---------- Viewer: zoom / pan / fit / fullscreen (MMV-01) ---------- */
@@ -266,8 +282,8 @@ const MermaidView = memo(function MermaidView({
 }: {
     svg: string;
     source?: string;
-    /** Export-ready SVG (plain-text labels); falls back to `svg`. */
-    getExportSvg?: () => Promise<string>;
+    /** Always use a dedicated plain-text render for export. */
+    getExportSvg: (allowRemoteImages: boolean) => Promise<string>;
     /** Shows the fullscreen button inside the toolbar (inline view only). */
     onFullscreen?: () => void;
     /** Fullscreen: fit BOTH axes and allow scaling up, so a small diagram
@@ -293,6 +309,7 @@ const MermaidView = memo(function MermaidView({
             if (contain) setContainerH(el.clientHeight);
         };
         update();
+        if (typeof ResizeObserver === "undefined") return;
         const ro = new ResizeObserver(update);
         ro.observe(el);
         return () => ro.disconnect();
@@ -320,7 +337,8 @@ const MermaidView = memo(function MermaidView({
     const width = Math.max(80, Math.round(fitWidth * zoom));
 
     const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-        if (zoom <= 1) return;
+        if (zoom <= 1 || e.button !== 0 || e.pointerType === "touch" ||
+            (e.target as Element).closest("a, button")) return;
         const el = viewportRef.current;
         if (!el) return;
         dragRef.current = { x: e.clientX, y: e.clientY, sl: el.scrollLeft, st: el.scrollTop };
@@ -347,7 +365,16 @@ const MermaidView = memo(function MermaidView({
         if (exporting) return;
         setExporting(true);
         try {
-            await use(getExportSvg ? await getExportSvg().catch(() => svg) : svg);
+            const allowed = getRemoteImages();
+            const picture = await getExportSvg(allowed);
+            requireImagePermission(allowed);
+            await use(picture);
+        } catch {
+            // Never substitute the cached screen SVG. That can contain HTML
+            // labels and resources allowed by an earlier privacy setting.
+            window.dispatchEvent(new CustomEvent("paperling:notify", {
+                detail: { type: "error", message: t("mermaid.renderFailed") },
+            }));
         } finally {
             setExporting(false);
         }
@@ -356,7 +383,12 @@ const MermaidView = memo(function MermaidView({
     const toolbar = (
         <div
             aria-busy={exporting}
-            className="absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)]/95 shadow-lg p-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
+            data-copy-exclude=""
+            style={contain ? { maxWidth: "calc(100% - 3rem)" } : undefined}
+            className={`${contain || IS_MOBILE
+                ? "relative ms-auto mb-2"
+                : "absolute top-2 right-2 opacity-0 group-hover/diagram:opacity-100 group-focus-within/diagram:opacity-100 [@media(hover:none)]:opacity-100"
+            } z-10 max-w-full flex flex-wrap items-center gap-0.5 rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)]/95 shadow-lg p-0.5 transition-opacity ${IS_MOBILE ? "[&>button]:min-w-9 [&>button]:min-h-9" : ""}`}
             role="toolbar"
             aria-label={t("mermaid.toolbarAria")}
         >
@@ -391,7 +423,7 @@ const MermaidView = memo(function MermaidView({
                 aria-label={t("mermaid.copyPngAria")}
                 title={t("mermaid.copyPngTitle")}
                 className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                disabled={exporting}
+                aria-disabled={exporting}
                 onClick={() => exportDiagram(copyDiagramAsPng)}
             >
                 <span className={`material-symbols-outlined text-[16px] ${exporting ? "animate-spin" : ""}`} aria-hidden="true">{exporting ? "progress_activity" : "content_copy"}</span>
@@ -401,7 +433,7 @@ const MermaidView = memo(function MermaidView({
                 aria-label={t("mermaid.saveSvgAria")}
                 title={t("mermaid.saveSvgTitle")}
                 className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                disabled={exporting}
+                aria-disabled={exporting}
                 onClick={() => exportDiagram((picture) => saveDiagramSvg(picture, "diagram"))}
             >
                 <span className="material-symbols-outlined text-[16px]" aria-hidden="true">download</span>
@@ -428,42 +460,47 @@ const MermaidView = memo(function MermaidView({
     );
 
     return (
-        <div
-            ref={viewportRef}
-            // Focusable so the diagram can be zoomed from the keyboard:
-            // + / - step, 0 resets (the toolbar is also reachable by Tab).
-            tabIndex={0}
-            aria-label={t("mermaid.viewportAria")}
-            onKeyDown={(e) => {
-                if (e.ctrlKey || e.metaKey || e.altKey) return;
-                if (e.key === "+" || e.key === "=") { e.preventDefault(); setZoom((z) => clampZoom(z * 1.25)); }
-                else if (e.key === "-" || e.key === "_") { e.preventDefault(); setZoom((z) => clampZoom(z / 1.25)); }
-                else if (e.key === "0") { e.preventDefault(); setZoom(1); }
-            }}
-            className={`relative group w-full ${contain ? "h-full flex flex-col" : ""} overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded-md ${dragging ? "cursor-grabbing select-none" : zoom > 1 ? "cursor-grab" : ""}`}
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={endDrag}
-            onPointerCancel={endDrag}
-            onDoubleClick={(e) => {
-                // Ignore double clicks on the toolbar/buttons — two rapid
-                // clicks on a zoom control are a dblclick to the viewport,
-                // and the 2x toggle then fought the stepped zoom (zoom out
-                // twice -> snap to 200%). MMV-03.
-                if ((e.target as HTMLElement).closest('[role="toolbar"], button')) return;
-                setZoom((z) => (z > 1 ? 1 : 2));
-            }}
-        >
+        <div className={`relative group/diagram w-full ${contain ? "h-full flex flex-col" : ""}`}>
             {toolbar}
-            <div className={`mermaid-sizer mx-auto ${contain ? "my-auto" : ""}`} style={{ width }}>
-                {/* mermaid output is double-sanitized: strict mode at render,
-                    then a DOMPurify pass (MMV-08) before it reaches this DOM */}
-                <div
-                    className="mermaid-rendered flex justify-center"
-                    data-mermaid-source={source}
-                    onClick={openDiagramLink}
-                    dangerouslySetInnerHTML={{ __html: svg }}
-                />
+            <div
+                ref={viewportRef}
+                role="group"
+                // Focusable so the diagram can be zoomed from the keyboard:
+                // + / - step, 0 resets (the toolbar is also reachable by Tab).
+                tabIndex={0}
+                aria-label={t("mermaid.viewportAria")}
+                onKeyDown={(e) => {
+                    if (e.ctrlKey || e.metaKey || e.altKey) return;
+                    if (e.key === "+" || e.key === "=") { e.preventDefault(); setZoom((z) => clampZoom(z * 1.25)); }
+                    else if (e.key === "-" || e.key === "_") { e.preventDefault(); setZoom((z) => clampZoom(z / 1.25)); }
+                    else if (e.key === "0") { e.preventDefault(); setZoom(1); }
+                }}
+                className={`relative w-full ${contain ? "flex-1 min-h-0 flex flex-col" : ""} overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] rounded-md ${dragging ? "cursor-grabbing select-none" : zoom > 1 ? "cursor-grab" : ""}`}
+                onPointerDown={onPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={endDrag}
+                onPointerCancel={endDrag}
+                onDoubleClick={(e) => {
+                    // Ignore double clicks on the toolbar/buttons — two rapid
+                    // clicks on a zoom control are a dblclick to the viewport,
+                    // and the 2x toggle then fought the stepped zoom (zoom out
+                    // twice -> snap to 200%). MMV-03.
+                    if ((e.target as HTMLElement).closest('[role="toolbar"], button')) return;
+                    setZoom((z) => (z > 1 ? 1 : 2));
+                }}
+            >
+                <div className={`mermaid-sizer mx-auto shrink-0 ${contain ? "my-auto" : ""}`}
+                    style={{ width, maxWidth: zoom > 1 ? "none" : "100%" }}>
+                    {/* mermaid output is double-sanitized: strict mode at render,
+                        then a DOMPurify pass (MMV-08) before it reaches this DOM */}
+                    <div
+                        className="mermaid-rendered flex justify-center"
+                        data-mermaid-source={source}
+                        onClick={openDiagramLink}
+                        onAuxClick={(event) => event.preventDefault()}
+                        dangerouslySetInnerHTML={{ __html: svg }}
+                    />
+                </div>
             </div>
         </div>
     );
@@ -497,9 +534,8 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
 
     const fsDialogRef = useRef<HTMLDivElement>(null);
     const fsCloseRef = useRef<HTMLButtonElement>(null);
-    // Focus returns here (the diagram's wrapper) when fullscreen closes.
+    // Stay mounted across theme changes while the replacement SVG renders.
     const fsTriggerRef = useRef<HTMLDivElement>(null);
-    const placeholderRef = useRef<HTMLDivElement>(null);
     const idRef = useRef<string>(newMermaidId());
 
     const mermaidTheme = themeToMermaid(theme);
@@ -511,29 +547,36 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
 
     // Synchronously initialize from svgCache on mount to avoid a skeleton flash
     // and scroll jump on cache hits (PERF-B4).
-    const [svg, setSvg] = useState<string | null>(() => readSvgCache(cacheKey, idRef.current));
-    const [error, setError] = useState<string | null>(null);
+    // A result belongs to the code, theme and image permission that produced
+    // it. Do not export or display an old SVG while a replacement is queued.
+    const [result, setResult] = useState<{ key: string; svg: string | null; error?: string }>(() => ({
+        key: cacheKey, svg: readSvgCache(cacheKey, idRef.current),
+    }));
+    const svg = result.key === cacheKey ? result.svg : null;
+    const error = result.key === cacheKey ? result.error : undefined;
     const [fullscreen, setFullscreen] = useState(false);
     const [inView, setInView] = useState<boolean>(
         () => typeof IntersectionObserver === "undefined" || svg !== null,
     );
 
+    const pending = !svg && error === undefined;
     useEffect(() => {
-        if (inView) return;
-        const el = placeholderRef.current;
-        if (!el) return;
+        const el = fsTriggerRef.current;
+        if (inView || !pending || !el) return;
+        // A cached result can appear between two off-screen cache misses.
+        // Re-arm when a placeholder returns, even if inView never changed.
         return observeMermaidVisibility(el, () => setInView(true));
-    }, [inView]);
+    }, [inView, pending]);
 
     const openFullscreen = useCallback(() => setFullscreen(true), []);
-    const getExportSvg = useCallback(() => renderPlainSvg(code, theme), [code, theme]);
+    const getExportSvg = useCallback((allowed: boolean) => renderPlainSvg(code, theme, allowed), [code, theme]);
 
     useEffect(() => {
         let cancelled = false;
-        setError(null);
+        if (result.key !== cacheKey) setFullscreen(false);
         const cached = readSvgCache(cacheKey, idRef.current);
         if (cached !== null) {
-            setSvg(cached);
+            setResult({ key: cacheKey, svg: cached });
             return;
         }
         if (!inView) return;
@@ -544,6 +587,10 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
         const renderId = idRef.current;
         enqueueMermaid(async (mermaid) => {
             if (cancelled) return null;
+            if (remoteAllowed && !getRemoteImages()) {
+                setRemoteAllowed(false);
+                return null;
+            }
             // Re-apply theme serialized in the queue before rendering so
             // concurrent blocks or exports cannot race global mermaid.initialize.
             ensureMermaidConfig(mermaid, mermaidTheme, true);
@@ -551,30 +598,46 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
         })
             .then((result) => {
                 if (cancelled || !result) return;
+                if (remoteAllowed && !getRemoteImages()) {
+                    setRemoteAllowed(false);
+                    return;
+                }
                 // Second sanitize pass (MMV-08) + consent gate (MMV-09) cached
                 // once per (theme, remoteAllowed, source) so hits skip DOMPurify.
                 const gated = sanitizeDiagramSvg(result.svg, { allowRemoteImages: remoteAllowed });
+                if (!gated) throw new Error(t("mermaid.renderFailed"));
                 svgCache.set(cacheKey, { svg: gated, id: renderId });
                 if (svgCache.size > SVG_CACHE_CAP) {
                     const oldest = svgCache.keys().next().value;
                     if (oldest !== undefined) svgCache.delete(oldest);
                 }
-                setSvg(gated);
+                setResult({ key: cacheKey, svg: gated });
             })
             .catch((err: unknown) => {
                 removeRenderLeftovers(renderId);
                 if (cancelled) return;
                 const msg = err instanceof Error ? err.message : t("mermaid.renderFailed");
-                setError(msg);
+                setResult({ key: cacheKey, svg: null, error: msg });
             });
         return () => { cancelled = true; };
     }, [cacheKey, mermaidTheme, source, remoteAllowed, inView]);
 
+    // Focus can rest on the wrapper while the fullscreen trigger is
+    // unavailable. Never steal it back after the user moves elsewhere.
+    useLayoutEffect(() => {
+        const wrapper = fsTriggerRef.current;
+        if (svg && wrapper && document.activeElement === wrapper) {
+            wrapper.querySelector<HTMLElement>("[data-diagram-fullscreen]")?.focus({ preventScroll: true });
+        }
+    }, [svg]);
+
     // Fullscreen lifecycle: Escape exits, focus moves to the close button and
     // back to the trigger on close.
     useEffect(() => {
-        if (!fullscreen) return;
-        const detachTrap = attachFocusTrap(fsDialogRef.current);
+        if (!fullscreen || !svg) return;
+        const wrapper = fsTriggerRef.current;
+        const dialog = fsDialogRef.current;
+        const detachTrap = attachFocusTrap(dialog);
         fsCloseRef.current?.focus();
         const onKey = (e: KeyboardEvent) => {
             if (e.key === "Escape") {
@@ -583,49 +646,53 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
                 setFullscreen(false);
             }
         };
+        const back = (event: Event) => {
+            if (event.defaultPrevented) return;
+            event.preventDefault();
+            setFullscreen(false);
+        };
+        window.addEventListener("paperling:overlay-back", back, true);
         document.addEventListener("keydown", onKey, true);
         return () => {
+            window.removeEventListener("paperling:overlay-back", back, true);
             document.removeEventListener("keydown", onKey, true);
+            const restore = document.activeElement === document.body || dialog?.contains(document.activeElement);
             detachTrap();
-            fsTriggerRef.current?.querySelector<HTMLElement>("[data-diagram-fullscreen]")?.focus();
+            if (restore && wrapper?.isConnected && !document.querySelector('[aria-modal="true"]')) {
+                const trigger = wrapper.querySelector<HTMLElement>("[data-diagram-fullscreen]");
+                (trigger ?? wrapper).focus({ preventScroll: true });
+            }
         };
-    }, [fullscreen]);
-
-    if (error) {
-        return (
-            <div className="my-4 p-4 border border-[var(--danger)] rounded-lg bg-[var(--bg-secondary)]">
-                <div className="text-sm font-semibold text-[var(--danger)] mb-1">{t("mermaid.errorTitle")}</div>
-                <div className="text-xs font-mono text-[var(--text-secondary)] whitespace-pre-wrap">{error}</div>
-                <pre className="mt-2 text-xs opacity-70 overflow-x-auto">{code}</pre>
-            </div>
-        );
-    }
-
-    if (!svg) {
-        return (
-            <div
-                ref={placeholderRef}
-                data-pending=""
-                data-source-line={sourceLine != null ? String(sourceLine) : undefined}
-                data-source-end-line={sourceEndLine != null ? String(sourceEndLine) : undefined}
-                className="my-4 p-4 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-secondary)] animate-pulse text-xs text-[var(--text-muted)] text-center"
-            >
-                {t("mermaid.rendering")}
-            </div>
-        );
-    }
+    }, [fullscreen, svg]);
 
     return (
         <>
             <div
-                className="relative my-4 group"
                 ref={fsTriggerRef}
+                tabIndex={-1}
+                role="group"
+                aria-label={t("slashMenu.mermaid")}
+                className="relative my-4 group focus-visible:outline-2 focus-visible:outline-[var(--accent-ink)]"
+                data-diagram-view={svg ? "" : undefined}
+                data-pending={pending ? "" : undefined}
                 data-source-line={sourceLine != null ? String(sourceLine) : undefined}
                 data-source-end-line={sourceEndLine != null ? String(sourceEndLine) : undefined}
             >
-                <MermaidView svg={svg} source={code} onFullscreen={openFullscreen} getExportSvg={getExportSvg} />
+                {error !== undefined ? (
+                    <div role="status" className="p-4 border border-[var(--danger)] rounded-lg bg-[var(--bg-secondary)]">
+                        <div className="text-sm font-semibold text-[var(--danger)] mb-1">{t("mermaid.errorTitle")}</div>
+                        <div className="text-xs font-mono text-[var(--text-secondary)] whitespace-pre-wrap">{error}</div>
+                        <pre className="mt-2 text-xs opacity-70 overflow-x-auto">{code}</pre>
+                    </div>
+                ) : svg ? (
+                    <MermaidView svg={svg} source={code} onFullscreen={openFullscreen} getExportSvg={getExportSvg} />
+                ) : (
+                    <div className="p-4 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-secondary)] animate-pulse text-xs text-[var(--text-muted)] text-center">
+                        {t("mermaid.rendering")}
+                    </div>
+                )}
             </div>
-            {fullscreen &&
+            {fullscreen && svg &&
                 createPortal(
                     <div
                         ref={fsDialogRef}
@@ -638,15 +705,15 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
                         }}
                     >
                         <div className="relative w-full max-w-[95vw] h-full max-h-[92vh] bg-[var(--bg-primary)] border border-[var(--border)] rounded-xl shadow-2xl overflow-hidden">
-                            <div className="absolute top-3 right-3 z-20 flex items-center gap-1">
+                            <div className="absolute top-3 left-3 z-20 flex items-center gap-1">
                                 <button
                                     ref={fsCloseRef}
                                     type="button"
                                     aria-label={t("mermaid.closeFullscreenAria")}
-                                    className="w-8 h-8 flex items-center justify-center rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                    className="panel-close w-8 h-8 flex items-center justify-center rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                                     onClick={() => setFullscreen(false)}
                                 >
-                                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                                    <CloseIcon />
                                 </button>
                             </div>
                             <div className="w-full h-full p-2">

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { collectBufferBackups, type TabState } from "./tabsModel";
-import { loadBufferBackups, matchesBackupOriginal, saveBufferBackups, type BufferBackup } from "./bufferBackup";
+import { adoptBufferBackup, clearBufferBackups, loadBufferBackups, matchesBackupOriginal, saveBufferBackups, separatePendingBackup, type BufferBackup } from "./bufferBackup";
 
 const tab = (over: Partial<TabState> & { id: string }): TabState => ({
   filePath: null,
@@ -46,6 +46,30 @@ describe("bufferBackup store", () => {
   it("is empty-safe and drops corrupted entries", () => {
     expect(loadBufferBackups()).toEqual([]);
     localStorage.setItem("paperling.buffer-backup.v1", "{not json");
+    expect(loadBufferBackups()).toEqual([]);
+  });
+
+  it("protects every unseen draft after a failed startup read, even on exit", () => {
+    const prior = [
+      { filePath: "a.md", fileName: "a.md", content: "old A", originalContent: "" },
+      { filePath: null, fileName: "b.md", content: "old B", originalContent: "" },
+    ];
+    expect(saveBufferBackups(prior)).toBe(true);
+    const notify = vi.fn();
+    const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("offline"); });
+    try {
+      expect(loadBufferBackups(notify)).toEqual([]);
+      expect(notify).toHaveBeenCalledOnce();
+      expect(saveBufferBackups([])).toBe(false);
+    } finally { read.mockRestore(); }
+    const fresh = { ...prior[0], content: "new" };
+    expect(saveBufferBackups([], { pendingCount: 0 })).toBe(true);
+    expect(saveBufferBackups([fresh], { liveIds: ["new"] })).toBe(true);
+    expect(saveBufferBackups([fresh], { liveIds: ["new"] })).toBe(true);
+    const restored = loadBufferBackups();
+    expect(restored.map(({ content }) => content)).toEqual(["old A", "old B", "new"]);
+    expect(restored.map(({ filePath }) => filePath)).toEqual([null, null, "a.md"]);
+    expect(saveBufferBackups([])).toBe(true);
     expect(loadBufferBackups()).toEqual([]);
   });
 
@@ -111,19 +135,194 @@ describe("saveBufferBackups quota handling (HOT-05)", () => {
     expect(loadBufferBackups().map((b) => b.content)).toEqual(["small"]);
   });
 
+  it("retains the last recoverable draft when even the new smallest draft exceeds quota", () => {
+    const draft = { filePath: "/book.md", fileName: "book.md", content: "last copy", originalContent: "disk" };
+    expect(saveBufferBackups([draft])).toBe(true);
+    const real = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      if (v.length > 1000) throw new DOMException("full", "QuotaExceededError");
+      real.call(this, k, v);
+    });
+    try {
+      expect(saveBufferBackups([{ ...draft, content: "new ".repeat(900) }])).toBe(false);
+      expect(loadBufferBackups()[0]).toMatchObject({ content: "last copy", conflict: true });
+      expect(saveBufferBackups([])).toBe(true);
+      expect(loadBufferBackups()).toEqual([]);
+    } finally { spy.mockRestore(); }
+  });
+
   it("enforces the total backup char budget while preserving smaller drafts first", () => {
     const chunk = "a".repeat(950_000);
     const tiny: BufferBackup = { filePath: null, fileName: "tiny.md", content: "important small draft", originalContent: "" };
-    saveBufferBackups([
+    expect(saveBufferBackups([
       { filePath: "C:/1.md", fileName: "1.md", content: chunk, originalContent: "" },
       { filePath: "C:/2.md", fileName: "2.md", content: chunk, originalContent: "" },
       { filePath: "C:/3.md", fileName: "3.md", content: chunk, originalContent: "" },
       { filePath: "C:/4.md", fileName: "4.md", content: chunk, originalContent: "" },
       tiny,
-    ]);
+    ])).toBe(false);
     const loaded = loadBufferBackups();
-    expect(loaded.some((b) => b.fileName === "tiny.md")).toBe(true);
-    expect(loaded.length).toBeLessThan(5);
+    expect(loaded.find((b) => b.fileName === tiny.fileName)?.content).toBe(tiny.content);
+    // Three full manuscripts and the small draft fit the 3M character budget.
+    const large = loaded.filter((b) => b.fileName !== tiny.fileName);
+    expect(loaded.length).toBe(4);
+    expect(new Set(large.map((b) => b.filePath)).size).toBe(3);
+    for (const draft of large) expect(draft.content === chunk, draft.fileName).toBe(true);
+  });
+});
+
+describe("protecting existing recovery copies under pressure (HOT-11/12)", () => {
+  const key = "paperling.buffer-backup.v1";
+  const old = { filePath: "/old.md", fileName: "old.md", content: "my first draft", originalContent: "disk" };
+  const small = { filePath: null, fileName: "new.md", content: "new work", originalContent: "" };
+  beforeEach(() => { localStorage.clear(); clearBufferBackups(); });
+
+  function limitStorage(limit: number) {
+    const real = Storage.prototype.setItem;
+    return vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === key && v.length > limit) throw new DOMException("full", "QuotaExceededError");
+      real.call(this, k, v);
+    });
+  }
+
+  it("never drops an unseen 2.9M draft to fit a new 200k note", () => {
+    const unseen = { ...old, content: "B".repeat(2_900_000) };
+    expect(saveBufferBackups([unseen])).toBe(true);
+    const live = { ...small, content: "A".repeat(200_000) };
+    expect(saveBufferBackups([...loadBufferBackups(), live], { pendingCount: 1, liveIds: ["A"] })).toBe(false);
+    const stored = loadBufferBackups();
+    expect(stored).toHaveLength(1);
+    expect(stored[0].content).toBe(unseen.content);
+    expect(matchesBackupOriginal(stored[0], "disk")).toBe(true);
+  });
+
+  it("keeps unread notes ahead of live drafts at the browser's smaller quota too", () => {
+    expect(saveBufferBackups([old])).toBe(true);
+    const previous = localStorage.getItem(key)!;
+    const quota = limitStorage(previous.length);
+    try {
+      expect(saveBufferBackups([...loadBufferBackups(), small], { pendingCount: 1 })).toBe(false);
+      expect(localStorage.getItem(key)).toBe(previous);
+    } finally { quota.mockRestore(); }
+  });
+
+  it("does not confuse an unread untitled note with a restored tab containing identical text", () => {
+    const untitled = { ...small, content: old.content };
+    expect(saveBufferBackups([old, untitled])).toBe(true);
+    adoptBufferBackup("A", old);
+    const quota = limitStorage(500);
+    try {
+      const live = { ...old, content: "a".repeat(1000) };
+      expect(saveBufferBackups([untitled, live], { pendingCount: 1, liveIds: ["A"] })).toBe(false);
+      expect(loadBufferBackups()).toEqual([untitled, expect.objectContaining({
+        filePath: null, fileName: old.fileName, content: old.content,
+      })]);
+    } finally { quota.mockRestore(); }
+  });
+
+  it.each([false, true])("can detach the last good copy with no room for a conflict marker (rename: %s)", (rename) => {
+    const options = { liveIds: ["stable-A"] };
+    expect(saveBufferBackups([old], options)).toBe(true);
+    const previous = localStorage.getItem(key)!;
+    expect(previous).not.toContain("stable-A");
+    const quota = limitStorage(previous.length);
+    try {
+      const target = rename ? { filePath: "/next.md", fileName: "next.md" } : {};
+      const current = { ...old, ...target, content: old.content + "!" };
+      expect(saveBufferBackups([current], options)).toBe(false);
+      const [detached] = loadBufferBackups();
+      expect(detached).toMatchObject({ filePath: null, content: old.content, conflict: true });
+      expect(matchesBackupOriginal(detached, "disk")).toBe(false);
+      expect(localStorage.getItem(key)!.length).toBeLessThan(previous.length);
+      // A second failed attempt still belongs to the renamed tab.
+      expect(saveBufferBackups([current], options)).toBe(false);
+      expect(loadBufferBackups()[0]).toEqual(detached);
+      expect(saveBufferBackups([], options)).toBe(true);
+      expect(loadBufferBackups()).toEqual([]);
+    } finally { quota.mockRestore(); }
+  });
+
+  it("remembers a legacy restored tab renamed before the first backup timer, even when its edit was a deletion", () => {
+    const previous = JSON.stringify([{ filePath: "/a", fileName: "a", content: "", originalContent: "x" }]);
+    localStorage.setItem(key, previous);
+    adoptBufferBackup("restored", loadBufferBackups()[0]);
+    const quota = limitStorage(previous.length);
+    try {
+      expect(saveBufferBackups([old], { liveIds: ["restored"] })).toBe(false);
+      const [detached] = loadBufferBackups();
+      expect(detached.filePath).toBeNull();
+      expect(detached.content).toBe("");
+      expect(detached.content).not.toBe(detached.originalContent);
+      expect(matchesBackupOriginal(detached, "x")).toBe(false);
+    } finally { quota.mockRestore(); }
+  });
+
+  it("retains an older version alongside the other fresh notes, without reviving a closed tab", () => {
+    expect(saveBufferBackups([old, small], { liveIds: ["A", "closed"] })).toBe(true);
+    const quota = limitStorage(500);
+    try {
+      const oversized = { ...old, filePath: null, content: "x".repeat(800) };
+      const current = { ...small, content: "recent" };
+      expect(saveBufferBackups([current, oversized], { liveIds: ["fresh", "A"] })).toBe(false);
+      expect(loadBufferBackups().map(({ filePath, content }) => [filePath, content]))
+        .toEqual([[null, "recent"], [null, old.content]]);
+    } finally { quota.mockRestore(); }
+  });
+
+  it("never associates a discarded draft with a different tab reusing its name", () => {
+    expect(saveBufferBackups([small], { liveIds: ["old"] })).toBe(true);
+    const quota = limitStorage(500);
+    try {
+      expect(saveBufferBackups([{ ...small, content: "x".repeat(800) }], { liveIds: ["new"] })).toBe(false);
+      expect(loadBufferBackups()).toEqual([]);
+    } finally { quota.mockRestore(); }
+  });
+
+  it("protects the correct copy after same-path drafts split and the first one is closed", () => {
+    const b = { ...old, content: "the second draft" };
+    expect(saveBufferBackups([old, b])).toBe(true);
+    const [a, second] = loadBufferBackups();
+    adoptBufferBackup("second", second);
+    adoptBufferBackup("first", a);
+    const quota = limitStorage(500);
+    try {
+      expect(saveBufferBackups([{ ...small, content: "x".repeat(800) }], { liveIds: ["second"] })).toBe(false);
+      expect(loadBufferBackups()).toEqual([expect.objectContaining({ filePath: null, content: b.content })]);
+    } finally { quota.mockRestore(); }
+  });
+
+  it("retains a pending draft's identity across an intermediate detached write", () => {
+    expect(saveBufferBackups([small, old])).toBe(true);
+    const pending = loadBufferBackups()[1];
+    expect(saveBufferBackups([separatePendingBackup(pending)], { pendingCount: 1 })).toBe(true);
+    adoptBufferBackup("second", pending);
+    const quota = limitStorage(500);
+    try {
+      expect(saveBufferBackups([{ ...old, content: "x".repeat(800) }], { liveIds: ["second"] })).toBe(false);
+      expect(loadBufferBackups()).toEqual([expect.objectContaining({ filePath: null, content: old.content })]);
+    } finally { quota.mockRestore(); }
+  });
+
+  it("can retire a discarded deletion while a second deletion and manuscript fill the budget", () => {
+    const book = { ...old, content: "a".repeat(3_000_000) };
+    const deletion = { ...old, filePath: "/b", content: "" };
+    const closed = { ...deletion, filePath: "/c", fileName: "c.md" };
+    expect(saveBufferBackups([book, deletion, closed], { liveIds: ["A", "B", "C"] })).toBe(true);
+    expect(saveBufferBackups([{ ...book, content: book.content + "!" }, deletion], { liveIds: ["A", "B"] })).toBe(false);
+    const restored = loadBufferBackups();
+    expect(restored).toHaveLength(2);
+    expect(restored[0]).toMatchObject({ filePath: null, content: book.content });
+    expect(restored[1].filePath).toBe("/b");
+  });
+
+  it("leaves the previous copy alone if storage cannot even be read", () => {
+    expect(saveBufferBackups([old])).toBe(true);
+    const quota = limitStorage(0);
+    const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("offline"); });
+    try {
+      expect(saveBufferBackups([small])).toBe(false);
+    } finally { read.mockRestore(); quota.mockRestore(); }
+    expect(loadBufferBackups()[0].content).toBe(old.content);
   });
 });
 

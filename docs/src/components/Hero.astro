@@ -22,16 +22,21 @@ import Icon from "./Icon.astro";
       .
     </h1>
     <p>Paperling opens Markdown files without the mess of symbols.</p>
-    <a class="button" href={url("download/")}>
-      <Icon name="download" />
-      <span id="get">Download Paperling</span>
-    </a>
+    <div class="hero-actions">
+      <a class="button" href={url("download/")}>
+        <Icon name="download" />
+        <span id="get">See downloads</span>
+      </a>
+      <a class="text-link" href="#editor">Try it here</a>
+    </div>
   </div>
-  <div class="floor" aria-hidden="true"></div>
-  <Paperling class="buddy" />
+  <div class="stage">
+    <div class="floor" aria-hidden="true"></div>
+    <Paperling class="buddy" />
+  </div>
 </section>
 <script>
-  import { calm, gsap, startPage } from "../scripts/motion";
+  import { calm, gsap, preference, startPage } from "../scripts/motion";
   import { createPile } from "../scripts/pile";
   import { wake } from "../scripts/mascot";
   import type { Tone } from "../scripts/pile";
@@ -44,8 +49,7 @@ import Icon from "./Icon.astro";
   const buddy = hero.querySelector<SVGSVGElement>(".buddy")!;
   startPage();
 
-  // The download page covers every system. Naming the visitor's own is a promise
-  // that they are in the right place. Apple tablets call themselves Macs.
+  // This opens the platform chooser. It does not download an installer.
   const agent = navigator.userAgent;
   const system = /android/i.test(agent)
     ? "Android"
@@ -56,8 +60,25 @@ import Icon from "./Icon.astro";
         : /linux/i.test(agent)
           ? "Linux"
           : "";
-  if (system)
-    hero.querySelector("#get")!.textContent = "Download for " + system;
+  if (system) {
+    const label = hero.querySelector<HTMLElement>("#get")!;
+    label.textContent = system + " downloads";
+    const link = label.closest("a");
+    if (link) link.hash = system.toLowerCase();
+  }
+
+  const inline = [...h1.querySelectorAll<SVGSVGElement>(".mark")];
+  let intro: ReturnType<typeof gsap.timeline> | undefined;
+  // A change of preference can interrupt the font/physics load or the
+  // animation itself. Never resume halfway through a hidden opening pose.
+  function finishIntro() {
+    intro?.kill();
+    root.classList.add("clean");
+    h1.style.setProperty("--raw", "0");
+    buddy.style.removeProperty("transform");
+    buddy.removeAttribute("transform");
+    for (const el of inline) el.style.visibility = "hidden";
+  }
 
   // WEB-38: only the headline moves. The line and the button are there from the
   // first frame, so a slow phone never waits for the show to say what this is.
@@ -71,6 +92,8 @@ import Icon from "./Icon.astro";
         new Promise((done) => setTimeout(done, 1500)),
       ]),
     ]);
+    if (calm || !root.classList.contains("motion") || root.classList.contains("clean"))
+      return finishIntro();
     // Its resting place, not where it is now: it may still be climbing up.
     const width =
       buddy.clientWidth || parseFloat(getComputedStyle(buddy).width);
@@ -82,10 +105,9 @@ import Icon from "./Icon.astro";
       h: height,
     };
     pile.obstacle(head, pal.bonk);
-    const inline = [...h1.querySelectorAll<SVGSVGElement>(".mark")];
     // Give the raw line long enough to be read as Markdown.
     const wait = Math.max(0, 1.1 - performance.now() / 1000);
-    gsap
+    intro = gsap
       .timeline({ delay: wait })
       .to(buddy, { yPercent: 0, duration: 0.8, ease: "back.out(1.2)" }, 0)
       .to(
@@ -124,9 +146,11 @@ import Icon from "./Icon.astro";
       }, 0.7)
       .to(h1, { "--raw": 0, duration: 1.2, ease: "expo.out" }, 0.74)
       .add(pal.wave, 2.3);
+    // A transparent headline can still receive keyboard focus. Hiding it
+    // with visibility would also remove both links from the tab order.
     gsap.to(".hero .say", {
       yPercent: -22,
-      autoAlpha: 0,
+      opacity: 0,
       ease: "none",
       scrollTrigger: {
         trigger: hero,
@@ -136,14 +160,13 @@ import Icon from "./Icon.astro";
       },
     });
   }
-  if (!calm)
-    play().catch(() => {
-      // No physics, no show. Go straight to the finished headline.
-      root.classList.add("clean");
-      gsap.set([h1, buddy], { clearProps: "all" });
-      gsap.set(h1, { "--raw": 0 });
-      gsap.set(".hero .m .mark", { autoAlpha: 0 });
-    });
+  // WEB-46. Only load the physics simulation for pointers that can
+  // pick up the symbols. Touch visitors get the finished headline.
+  const draggable = matchMedia("(hover: hover) and (pointer: fine)");
+  if (!calm && root.classList.contains("motion") && draggable.matches) {
+    preference.addEventListener("change", finishIntro, { once: true });
+    play().catch(finishIntro);
+  } else finishIntro();
 </script>
 <style>
   @property --raw {
@@ -154,10 +177,15 @@ import Icon from "./Icon.astro";
   .hero {
     --h: min(9.6vw, 17svh, 180px);
     --shrink: 0.34;
+    --buddy-height: min(28svh, 250px);
     position: relative;
-    height: calc(100svh - var(--nav-h) - 1px);
+    display: flex;
+    flex-direction: column;
+    row-gap: 24px;
+    /* Leave room for wrapped actions and larger text. The mascot stays in
+       the same layout as the copy and can never cover a link. */
     min-height: 520px;
-    max-height: 1200px;
+    min-height: clamp(520px, calc(100svh - var(--nav-h) - 1px), 1200px);
     background: var(--paper);
     border-bottom: 2px solid var(--ink);
     overflow: hidden;
@@ -197,11 +225,13 @@ import Icon from "./Icon.astro";
     flex: none;
     visibility: hidden;
   }
-  :global(.motion) .m :global(.mark) {
-    visibility: visible;
-  }
-  :global(.motion:not(.clean)) h1 {
-    --raw: 1;
+  @media (hover: hover) and (pointer: fine) {
+    :global(.motion:not(.clean)) .m :global(.mark) {
+      visibility: visible;
+    }
+    :global(.motion:not(.clean)) h1 {
+      --raw: 1;
+    }
   }
   .say p {
     margin: clamp(14px, 2.4svh, 26px) auto clamp(24px, 4svh, 40px);
@@ -211,8 +241,37 @@ import Icon from "./Icon.astro";
     color: var(--muted);
     text-wrap: balance;
   }
+  .hero-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 10px 24px;
+    padding-inline: 16px;
+  }
+  .hero-actions a {
+    scroll-margin-block: 12px;
+  }
+  .hero-actions .text-link {
+    min-height: 44px;
+    padding-block: 8px;
+  }
+  .say:focus-within {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    h1 {
+      --raw: 0 !important;
+    }
+    .m :global(.mark) {
+      visibility: hidden !important;
+    }
+  }
   .say .button {
     min-height: 58px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
     padding-inline: 28px;
     border-radius: 99px;
     background: var(--ink);
@@ -228,9 +287,18 @@ import Icon from "./Icon.astro";
   .say .button:active {
     transform: scale(0.97);
   }
+  /* WEB-46. Keep the simulation below the copy and both links, even
+     when the user throws a symbol or focuses a link during the intro. */
+  .stage {
+    position: relative;
+    flex: 1 0 auto;
+    display: flex;
+    flex-direction: column;
+  }
   .floor {
     position: absolute;
     inset: 0;
+    overflow: hidden;
   }
   .floor :global(.piece) {
     position: absolute;
@@ -244,11 +312,12 @@ import Icon from "./Icon.astro";
     cursor: grabbing;
   }
   .hero :global(.buddy) {
-    position: absolute;
-    left: 50%;
-    bottom: -3px;
-    height: min(28svh, 250px);
-    margin-left: calc(min(28svh, 250px) * -0.372);
+    position: relative;
+    align-self: center;
+    flex: none;
+    margin-top: auto;
+    height: var(--buddy-height);
+    width: calc(var(--buddy-height) * 640 / 860);
     pointer-events: none;
   }
   @media (max-width: 760px) {
@@ -258,6 +327,33 @@ import Icon from "./Icon.astro";
     }
     .say {
       padding-top: 14svh;
+    }
+  }
+  @media (max-width: 480px) and (max-height: 640px) {
+    .hero {
+      --buddy-height: min(23svh, 135px);
+      min-height: calc(100svh - var(--nav-h) - 1px);
+      row-gap: 16px;
+    }
+    .say {
+      padding-top: clamp(20px, 8svh, 40px);
+    }
+    .say p {
+      margin-block: 14px 20px;
+    }
+  }
+  @media (orientation: landscape) and (max-height: 520px) {
+    .hero {
+      --h: min(9.6vw, 15svh);
+      --buddy-height: min(22svh, 110px);
+      min-height: calc(100svh - var(--nav-h) - 1px);
+      row-gap: 16px;
+    }
+    .say {
+      padding-top: clamp(16px, 6svh, 32px);
+    }
+    .say p {
+      margin-block: 10px 16px;
     }
   }
 </style>
