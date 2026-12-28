@@ -110,11 +110,66 @@ jobs:
           cache-bin: false
           save-if: ${{ github.event_name != 'pull_request' }}
 
-      - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-24.04'
+      # CI-14. Refresh the signed index every time. APT supplies the exact
+      # filenames, sizes and SHA-256 values without installing anything yet.
+      - name: Resolve Linux dependencies
+        id: plan
+        if: runner.os == 'Linux'
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          sudo apt-get update --error-on=any
+          packages="libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          sudo apt-get -o Acquire::ForceHash=SHA256 --print-uris -y --no-install-recommends install $packages |
+            awk '$4 ~ /^SHA256:/ {print $2, $3, $4}' | LC_ALL=C sort -u > "$RUNNER_TEMP/debs.plan"
+          if [[ -s "$RUNNER_TEMP/debs.plan" ]]; then
+            digest=$(sha256sum "$RUNNER_TEMP/debs.plan")
+            echo "key=ci-ubuntu-24-debs-v1-${digest%% *}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore Linux downloads
+        id: debs
+        if: steps.plan.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/paperling-debs/*.deb
+          key: ${{ steps.plan.outputs.key }}
+
+      - name: Install Linux dependencies
+        id: install
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          PACKAGES: ${{ steps.plan.outputs.packages }}
+          SAVE_DEBS: ${{ steps.plan.outputs.key != '' && matrix.task == 'test' && github.event_name != 'pull_request' && steps.debs.outputs.cache-hit != 'true' }}
+        run: |
+          read -ra packages <<< "$PACKAGES"
+          archives=/var/cache/apt/archives
+          cached="$HOME/.cache/paperling-debs"
+          verified=$(mktemp -d)
+          if [[ -d "$cached" ]]; then
+            if python3 -I -B scripts/verified_debs.py "$cached" "$verified" "$RUNNER_TEMP/debs.plan"; then
+              find "$verified" -type f -name '*.deb' -exec sudo install -m 0644 -t "$archives" -- {} +
+            else
+              echo "::warning::Ignoring the package cache. APT will fetch the dependencies."
+            fi
+          fi
+          if [[ "$SAVE_DEBS" == true ]]; then
+            sudo apt-get install -y --download-only --no-install-recommends "${packages[@]}"
+            mkdir -p "$cached"
+            find "$archives" -maxdepth 1 -type f -name '*.deb' -exec cp -t "$cached" -- {} +
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          fi
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      - name: Keep Linux downloads for this package set
+        if: steps.install.outputs.save == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/paperling-debs/*.deb
+          key: ${{ steps.plan.outputs.key }}
 
       - name: Lint Rust (clippy)
         if: matrix.task == 'clippy'

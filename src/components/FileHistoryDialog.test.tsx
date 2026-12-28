@@ -80,13 +80,16 @@ describe("FileHistoryDialog (HIST-01)", () => {
     it("clears previous restore targets before the next list arrives and names the keyboard-readable comparison", async () => {
         list.mockResolvedValueOnce([snap(1, "previous")]).mockReturnValueOnce(new Promise(() => {}));
         const props = { isOpen: true, current: "now", onRestore: vi.fn(), onClose: vi.fn() };
-        const { rerender, container } = render(<FileHistoryDialog {...props} path="/a.md" fileName="a.md" />);
-        await screen.findByRole("list");
-        const diff = container.querySelector(".cm-content");
+        const { rerender } = render(<FileHistoryDialog {...props} path="/a.md" fileName="a.md" />);
+        await screen.findByRole("list", { name: "Versions" });
+        // HIST-12. VersionDiff mounts CodeMirror in an effect after the
+        // list renders. Wait for the labelled comparison itself.
+        const diff = await screen.findByLabelText(/^a\.md · /, { selector: ".cm-content" });
         expect(diff).toHaveAttribute("tabindex", "0");
         expect(diff).toHaveAttribute("aria-readonly", "true");
-        expect(diff?.getAttribute("aria-label")).toContain("a.md");
+        expect(diff).toHaveAccessibleDescription(/Kept on this device/);
         rerender(<FileHistoryDialog {...props} path="/b.md" fileName="b.md" />);
+        expect(diff).not.toBeInTheDocument();
         expect(screen.getByRole("button", { name: "Restore this version" })).toBeDisabled();
         expect(screen.queryByRole("list")).toBeNull();
     });
