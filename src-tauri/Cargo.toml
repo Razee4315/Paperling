@@ -83,7 +83,7 @@ tauri-plugin-window-state = "2"
 # already resolve so we don't pull a second copy of the Windows bindings.
 [target."cfg(windows)".dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     # store.rs: package identity and folders, the single-instance lock, and the
     # message shown when WebView2 is missing.
     "Storage",
