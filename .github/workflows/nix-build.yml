@@ -65,7 +65,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: cachix/install-nix-action@d9186cbdca7adedf113a159fa91f725a27866771 # v31
+      - uses: cachix/install-nix-action@6318fe6cd5deb648d66c8525c509e1bf68284989 # v31
 
       # PKG-04. A local checkout can hide a missing lock by creating one.
       # Exercise the same read-only GitHub source people pass to nix run.
