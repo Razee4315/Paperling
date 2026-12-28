@@ -3129,6 +3129,89 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
     } finally { record.mockRestore(); }
   });
 
+  it.each(["history", "confirmation", "legacy", "retimed", "deleted"])("rechecks the disk before a conflict reload (%s, EXT-31)", async (when) => {
+    const path = "C:/own-a.md";
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile(path));
+    act(() => result.current.setContent("mine"));
+    const modified = ++clock;
+    disk.set(path, { content: "theirs", modified });
+    await act(() => result.current.handleSaveFile());
+    const prompt = result.current.conflictPrompt;
+    expect(prompt?.fileName).toBe("own-a.md");
+    if (when === "legacy") {
+      const native = (invoke as Mock).getMockImplementation()!;
+      (invoke as Mock).mockImplementation(async (command, args) => {
+        const reply = await native(command, args);
+        return command === "read_file" ? { ...reply, revision: undefined } : reply;
+      });
+    }
+    let finish!: (ok: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => { finish = resolve; });
+    const record = vi.spyOn(fileHistory, "record").mockResolvedValue(true);
+    try {
+      (ask as Mock).mockReset();
+      if (when === "confirmation") {
+        record.mockResolvedValueOnce(false);
+        (ask as Mock).mockReturnValueOnce(pending);
+      } else record.mockReturnValueOnce(pending);
+      let loading!: Promise<void>;
+      await act(async () => { loading = result.current.handleConflictLoadFromDisk(); });
+      expect(record).toHaveBeenCalledWith(path, "mine", "before-restore");
+      expect(ask).toHaveBeenCalledTimes(when === "confirmation" ? 1 : 0);
+      // Except for the timestamp-only case, the replacement has the same
+      // size and timestamp. Only the raw revision or a second read can tell.
+      const next = when === "retimed" ? { content: "theirs", modified: ++clock } : { content: "latest", modified };
+      if (when === "deleted") disk.delete(path);
+      else disk.set(path, next);
+      await act(async () => { finish(true); await loading; });
+      if (when === "retimed") expect(result.current.conflictPrompt?.diskMtime).toBe(next.modified);
+      else expect(result.current.conflictPrompt).toBe(prompt);
+      expect(result.current.content).toBe("mine");
+      expect(result.current.isDirty).toBe(true);
+      expect(saves()).toEqual([]);
+
+      // Only a fresh, explicit choice against a stable version can replace mine.
+      if (when === "deleted") disk.set(path, next);
+      await act(() => result.current.handleConflictLoadFromDisk());
+      expect(result.current.content).toBe(next.content);
+      expect(result.current.conflictPrompt).toBeNull();
+    } finally { record.mockRestore(); }
+  });
+
+  it.each(["edit", "switch"])("abandons a conflict reload superseded during revision verification (%s, EXT-31)", async (action) => {
+    const path = "C:/own-a.md";
+    const { result } = renderHook(() => useFileSession(options()));
+    await act(() => result.current.loadFile(path));
+    const id = result.current.activeTabId!;
+    act(() => result.current.setContent("mine"));
+    disk.set(path, { content: "theirs", modified: ++clock });
+    await act(() => result.current.handleSaveFile());
+    const record = vi.spyOn(fileHistory, "record").mockResolvedValue(true);
+    try {
+      const native = vi.mocked(invoke).getMockImplementation()!;
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => { finish = resolve; });
+      vi.mocked(invoke).mockImplementation(async (command, args) => {
+        if (command === "get_file_info" && (args as { withRevision?: boolean }).withRevision) await pending;
+        return native(command, args);
+      });
+      let loading!: Promise<void>;
+      await act(async () => { loading = result.current.handleConflictLoadFromDisk(); });
+      expect(invoke).toHaveBeenCalledWith("get_file_info", { path, withRevision: true });
+      if (action === "edit") act(() => result.current.setContent("later edit"));
+      else await act(() => result.current.loadFile("C:/own-b.md"));
+      await act(async () => { finish(); await loading; });
+      if (action === "switch") {
+        expect(result.current.content).toBe("bravo");
+        act(() => result.current.activateTab(id));
+      }
+      expect(result.current.content).toBe(action === "edit" ? "later edit" : "mine");
+      expect(result.current.conflictPrompt?.fileName).toBe("own-a.md");
+      expect(saves()).toEqual([]);
+    } finally { record.mockRestore(); }
+  });
+
   it.each([true, false])("distinguishes an empty file from a missing revision (versioned=%s, EXT-30)", async (versioned) => {
     const path = "C:/own-a.md";
     disk.set(path, { content: "", modified: 100 });

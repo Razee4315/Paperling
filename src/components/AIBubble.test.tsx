@@ -260,6 +260,25 @@ describe("AIBubble", () => {
         expect(screen.getByText("Expand")).toBeInTheDocument();
     });
 
+    it("warns before any selection action sends text to a keyless LAN model (AI-46)", () => {
+        const lan = { ...cfg, endpoint: "http://192.168.1.50:11434/private", apiKey: "" };
+        const bubble = (config: typeof cfg) => <AIBubble anchor={{ x: 0, y: 0 }} selectedText="hello"
+            config={config} onReplace={noop} onInsert={noop} onClose={noop} />;
+        const { rerender } = render(bubble(lan));
+        const warning = /HTTP requests are unencrypted.*http:\/\/192\.168\.1\.50:11434/;
+        expect(screen.getByText(warning)).toBeVisible();
+        expect(screen.queryByText(/\/private/)).toBeNull();
+        for (const name of ["Rewrite", "Shorten", "Expand", "Translate", "Explain"]) {
+            const action = screen.getByRole("button", { name });
+            expect(action).toBeEnabled();
+            expect(action).toHaveAccessibleDescription(warning);
+        }
+        expect(runAIAction).not.toHaveBeenCalled();
+        rerender(bubble(cfg));
+        expect(screen.queryByText(/unencrypted/)).toBeNull();
+        expect(screen.getByText(t("aiPanel.sentTo", { host: "x" }))).toBeVisible();
+    });
+
     it("dismisses on Escape and supports ArrowRight focus cycling", () => {
         const onClose = vi.fn();
         render(

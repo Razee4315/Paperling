@@ -1615,6 +1615,30 @@ async function reducedMotion(page) {
     }), "Reduced motion left the mascot outside its section");
 }
 
+// WEB-46. A touch visitor with motion enabled should get the usable
+// headline immediately and still be able to start the Markdown demo.
+async function touchHome(page) {
+    await page.goto(base);
+    await page.locator("html.motion.live.clean").waitFor({ state: "attached" });
+    assert.ok(await page.evaluate(() =>
+        matchMedia("(pointer: coarse)").matches &&
+        !document.querySelector(".hero .piece") &&
+        !performance.getEntriesByType("resource").some(({ name }) => /\/matter[.-]/.test(name)) &&
+        parseFloat(getComputedStyle(document.querySelector(".hero h1")).getPropertyValue("--raw")) === 0
+    ), "Touch opening should skip the desktop physics simulation");
+    await bounds(page.locator(".hero-actions .button"));
+    await capture(page, "website-touch-home");
+    await page.locator(".hero-actions .text-link").tap();
+    await page.waitForURL("**/#editor");
+    await page.locator("#preview h2").filter({ hasText: "Paper plane club" }).waitFor();
+    const title = page.locator("#editor-title");
+    await page.waitForFunction(() => {
+        const rect = document.getElementById("editor-title").getBoundingClientRect();
+        return rect.top >= document.querySelector(".site-header").getBoundingClientRect().bottom && rect.bottom <= innerHeight;
+    });
+    await bounds(title);
+}
+
 async function site(page, phone) {
     const prefix = phone ? "website-phone" : "website-desktop";
     await page.goto(base);
@@ -1646,6 +1670,12 @@ async function site(page, phone) {
         await focused(links.last());
         await bounds(links.last());
         assert.equal(await page.locator(".hero .say").evaluate((el) => getComputedStyle(el).opacity), "1");
+        assert.ok(await page.locator(".hero .floor").evaluate((floor) => {
+            const actions = document.querySelector(".hero-actions").getBoundingClientRect();
+            return floor.querySelectorAll(".piece").length > 0 &&
+                getComputedStyle(floor).overflowY === "hidden" &&
+                floor.getBoundingClientRect().top >= actions.bottom;
+        }), "Falling symbols must stay below the hero links and text");
         await capture(page, "website-keyboard-focus");
         await links.last().blur();
         await center(demo);
@@ -1911,6 +1941,7 @@ try {
     } else {
         await scenario("public-site", 1280, 800, (page) => site(page, false), { motion: "no-preference" });
         await scenario("public-site-mobile", 375, 760, (page) => site(page, true), { touch: true });
+        await scenario("touch-home", 390, 844, touchHome, { touch: true, motion: "no-preference" });
         await scenario("website-demo-fallback", 375, 760, demoFallback, { touch: true });
         await scenario("website-guides", 1280, 800, siteGuides);
         await scenario("website-guides-mobile", 375, 760, siteGuides, { touch: true });

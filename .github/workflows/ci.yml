@@ -166,8 +166,10 @@ jobs:
         with:
           node-version: 24
 
-      - name: Check release manifest generation without publishing
-        run: node --test scripts/write-updater.test.mjs
+      - name: Check release versions and manifest generation without publishing
+        run: |
+          python3 -I -B -m unittest discover -s scripts -p test_release_version.py
+          node --test scripts/write-updater.test.mjs
 
       - name: Regenerate notices from locked dependencies
         id: notices
@@ -202,10 +204,28 @@ jobs:
       - working-directory: scripts/browser
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Provide East Asian fonts for language and UTF-8 checks
+        timeout-minutes: 4
         run: |
-          if ! fc-list :lang=zh | grep -q .; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          # CI-12. Avoid a full package index update and the 61 MB font
+          # package on every walkthrough. Verify the regular OTC before use.
+          has_cjk() {
+            local language
+            for language in zh-cn zh-tw ja ko; do
+              fc-list -q ":lang=$language" || return 1
+            done
+          }
+          if ! has_cjk; then
+            font="$RUNNER_TEMP/NotoSansCJK-Regular.ttc"
+            url="https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTC/NotoSansCJK-Regular.ttc"
+            if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 8 --max-time 40 --retry 1 -o "$font" "$url"; then
+              echo "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a  $font" | sha256sum --check
+              install -Dm644 "$font" "$HOME/.local/share/fonts/NotoSansCJK-Regular.ttc"
+              fc-cache -f "$HOME/.local/share/fonts"
+            else
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+            fi
+            has_cjk
           fi
       - name: Exercise desktop and mobile layouts with fixture files
         id: smoke

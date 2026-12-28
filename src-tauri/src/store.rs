@@ -3,17 +3,17 @@
 //! The Microsoft Store package holds the same program as the website installer.
 //! It is told apart at run time, by the identity Windows gives a packaged app,
 //! so there is no second build that could drift from the tested one. Snap and
-//! Flatpak are recognised the same way.
+//! Flatpak are recognised at run time too. The Nix flake marks its own build.
 //!
 //! Two things change in such a copy:
-//!  - the store updates it, so the self-updater is never registered (lib.rs);
+//!  - updates are managed externally, so lib.rs never registers the updater.
 //!  - on Windows it keeps its data in its own package folder. Windows redirects
 //!    only NEW files under AppData for a packaged app, while files that already
 //!    exist there are changed in place. Sharing `com.saqla.marklite` with a
 //!    website copy would leave one browser database half in each place, and
 //!    settings, unsaved text and file history live in that database. STORE-02.
 
-/// True when a store, not Paperling, installs the updates of this copy.
+/// True when an external package manager handles updates for this copy.
 pub fn is_store_install() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -21,14 +21,24 @@ pub fn is_store_install() -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        std::path::Path::new("/.flatpak-info").exists()
-            || std::env::current_exe()
-                .is_ok_and(|exe| runs_from_snap(&exe, std::env::var_os("SNAP")))
+        managed_linux_install(
+            option_env!("PAPERLING_NIX_PACKAGE"),
+            std::path::Path::new("/.flatpak-info").exists(),
+            std::env::current_exe().is_ok_and(|exe| runs_from_snap(&exe, std::env::var_os("SNAP"))),
+        )
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         false
     }
+}
+
+/// PKG-03. A direct Cargo build has no installer identity. The flake marks
+/// its executable at compile time so running an AppImage from a Nix shell
+/// cannot suppress that AppImage's update checks.
+#[cfg(any(target_os = "linux", test))]
+fn managed_linux_install(nix_marker: Option<&str>, flatpak: bool, snap: bool) -> bool {
+    nix_marker == Some("1") || flatpak || snap
 }
 
 /// `SNAP` alone proves nothing: it is inherited, so an AppImage started from a
@@ -570,7 +580,8 @@ mod windows_package {
 mod tests {
     use super::{
         attempt_import, begin_store_profile, clear_key_blocker, copy_profile, finish_import,
-        import_profile, import_source, key_read_allowed, runs_from_snap, KEY_BLOCKER,
+        import_profile, import_source, key_read_allowed, managed_linux_install, runs_from_snap,
+        KEY_BLOCKER,
     };
     use std::path::{Path, PathBuf};
 
@@ -580,6 +591,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn linux_update_checks_skip_nix_flatpak_and_snap_packages() {
+        assert!(managed_linux_install(Some("1"), false, false));
+        assert!(managed_linux_install(None, true, false));
+        assert!(managed_linux_install(None, false, true));
+        assert!(!managed_linux_install(None, false, false));
+        assert!(!managed_linux_install(Some("0"), false, false));
     }
 
     #[test]

@@ -497,6 +497,33 @@ const ACTIVITY_BODY = `\
     if (android.os.SystemClock.elapsedRealtime() - start > writeWindowMs) throw DocumentFailure("write-timeout")
   }
 
+  // ANDR-24. Android forbids app hard links, even inside private storage.
+  // Open the destination once, exclusively, without following a stale path.
+  // Keep the new file's identity for cleanup, never that of the input.
+  private fun writeExclusive(destination: File, input: java.io.InputStream): Long = input.use { source ->
+    val flags = android.system.OsConstants.O_WRONLY or android.system.OsConstants.O_CREAT or
+      android.system.OsConstants.O_EXCL
+    val fd = android.system.Os.open(destination.absolutePath, flags, 0x180) // 0600
+    try {
+      val inode = android.system.Os.fstat(fd).st_ino
+      val buffer = ByteArray(64 * 1024)
+      while (true) {
+        val count = source.read(buffer)
+        if (count < 0) break
+        var offset = 0
+        while (offset < count) {
+          val n = android.system.Os.write(fd, buffer, offset, count - offset)
+          if (n <= 0) throw java.io.IOException("Incomplete private copy")
+          offset += n
+        }
+      }
+      android.system.Os.fsync(fd)
+      inode
+    } finally {
+      android.system.Os.close(fd)
+    }
+  }
+
   // ANDR-23. Conflict copies and HTML exports both skip the cache. Check
   // the pending Downloads entry against the bytes we just wrote, even for
   // standalone files larger than the import limit enforced by digestOf.
@@ -534,8 +561,8 @@ const ACTIVITY_BODY = `\
       }
       val uri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
         ?: throw IllegalStateException("Could not create the Downloads entry")
-      var cache: File? = null
-      var published = false
+      var cache: Pair<File, Long>? = null
+      var publicationStarted = false
       val actualName: String
       try {
         contentResolver.openOutputStream(uri)?.use { out ->
@@ -549,38 +576,28 @@ const ACTIVITY_BODY = `\
         if (mirror) {
           val dir = workingDirFor(uri)
           val destination = File(dir, actualName)
-          val tmpCache = File.createTempFile("cache", ".part", dir)
-          try {
-            tmpCache.writeBytes(bytes)
-            // A stale path must never be replaced or deleted by rollback.
-            android.system.Os.link(tmpCache.absolutePath, destination.absolutePath)
-            cache = destination
-          } finally {
-            tmpCache.delete()
-          }
+          val inode = writeExclusive(destination, bytes.inputStream())
+          cache = destination to inode
         }
         val done = android.content.ContentValues().apply {
           put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
         }
         requireCurrent(start)
+        publicationStarted = true
         if (contentResolver.update(uri, done, null, null) != 1) throw java.io.IOException("Could not publish download")
-        published = true
         // Publishing can fail or time out. Never evict an older grant
         // until this Downloads entry has actually become available.
-        cache?.let { rememberSourceUri(it, uri, true) }
+        cache?.let { rememberSourceUri(it.first, uri, true) }
       } catch (t: Throwable) {
-        cache?.delete()
-        try {
-          // If grant persistence failed after publication, someone else
-          // might already have changed the visible file. Preserve it then.
-          if (!published || sourceRevision(uri) == digestOf(bytes.inputStream())) {
-            contentResolver.delete(uri, null, null)
-          }
-        } catch (_: Exception) {}
+        cache?.let { (file, inode) -> discardVerifiedRecovery(file, digestOf(bytes.inputStream()), inode) }
+        // A provider may publish before its reply fails. Once publication
+        // starts the file can belong to a user or another editor.
+        if (publicationStarted) throw DocumentFailure("source-unverified", t)
+        try { contentResolver.delete(uri, null, null) } catch (_: Exception) {}
         throw t
       }
       val js = "window.__paperlingOnSaveResult && window.__paperlingOnSaveResult(true, " +
-        (cache?.absolutePath?.let { JSONObject.quote(it) } ?: "null") + ", " +
+        (cache?.first?.absolutePath?.let { JSONObject.quote(it) } ?: "null") + ", " +
         JSONObject.quote(actualName) + ", " + JSONObject.quote(requestId) + ")"
       runOnUiThread { webviewEval(js) }
   }
@@ -727,11 +744,10 @@ const ACTIVITY_BODY = `\
     }
     if (damaged.isNotEmpty()) {
       // Keep the exact original in the backup-excluded directory before
-      // publishing a replacement. Both paths are on the app-private volume.
-      // Failure to link or sync leaves the active map entirely untouched.
+      // publishing a replacement. A failed copy leaves the active map intact.
       val staging = privateStaging()
       val preserved = File(staging, "external-uris-damaged-" + java.util.UUID.randomUUID() + ".json")
-      android.system.Os.link(file.absolutePath, preserved.absolutePath)
+      writeExclusive(preserved, file.inputStream())
       syncDirectory(staging)
       for (key in damaged) map.remove(key)
       // An empty repaired map is valid for a new import or Downloads
@@ -904,8 +920,7 @@ const ACTIVITY_BODY = `\
   )
 
   // ANDR-09: never open a truncating provider stream until verified,
-  // durable bytes exist outside the evictable cache. Publish a complete
-  // note with a no-replace hard link, never a partial note in the explorer.
+  // durable bytes exist outside the evictable cache.
   private fun stageOriginal(target: File, expected: String, provider: Uri? = null): File {
     val staged = File.createTempFile("original-", ".part", privateStaging())
     try {
@@ -923,21 +938,24 @@ const ACTIVITY_BODY = `\
     }
   }
 
-  private fun publishRecovery(staged: File, target: File, expected: String, inode: Long): File {
+  private fun publishRecovery(staged: File, target: File, expected: String): Pair<File, Long> {
     val notes = File(applicationInfo.dataDir, "notes")
     notes.mkdirs()
     val ext = target.extension.lowercase().takeIf {
       it in setOf("md", "markdown", "mdown", "mdx", "mkd", "txt", "text", "html", "htm")
     } ?: "md"
     val copy = File(notes, "Recovered-" + java.util.UUID.randomUUID() + "." + ext)
-    android.system.Os.link(staged.absolutePath, copy.absolutePath)
+    val inode = writeExclusive(copy, staged.inputStream())
     // Flush the directory entry as well as the file, so a crash after the
     // provider truncates still leaves an ordinary, visible note.
     try {
+      if (digestOf(copy.inputStream()) != expected || android.system.Os.lstat(copy.absolutePath).st_ino != inode) {
+        throw DocumentFailure("source-unverified")
+      }
       syncDirectory(notes)
-      return copy
+      return copy to inode
     } catch (error: Exception) {
-      // Only after a successful link, and only if still our exact file.
+      // Only after an exclusive create, and only if still our exact file.
       // The provider has not been opened for writing yet.
       discardVerifiedRecovery(copy, expected, inode)
       throw error
@@ -990,8 +1008,7 @@ const ACTIVITY_BODY = `\
       if (actual != next) {
         if (actual != expected) throw DocumentFailure("source-changed")
         requireCurrent(start)
-        val inode = android.system.Os.lstat(staged.absolutePath).st_ino
-        val copy = publishRecovery(staged, target, expected, inode)
+        val (copy, inode) = publishRecovery(staged, target, expected)
         try {
           // Publishing recovery may stall. Check the provider again at
           // the last practical moment before requesting a truncating open.

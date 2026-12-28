@@ -1,5 +1,5 @@
 import { CloseIcon } from "./CloseIcon";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { runAIAction, type AIAction, type AIConfig } from "../utils/aiAssist";
 import { overlapsEmbeddedImage } from "../utils/aiChat";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -47,6 +47,7 @@ const TRANSLATE_LANGUAGES = [
 
 export function AIBubble({ anchor, selectedText, getSelectionContext, config, onReplace, onInsert, onClose }: AIBubbleProps) {
     const { t } = useI18n();
+    const destinationId = useId();
     const [busy, setBusy] = useState<AIAction | null>(null);
     const [result, setResult] = useState<string | null>(null);
     const [copyFeedback, setCopyFeedback] = useState<"pending" | "copied" | "failed" | null>(null);
@@ -295,6 +296,7 @@ export function AIBubble({ anchor, selectedText, getSelectionContext, config, on
                         disabled={busy !== null}
                         title={label}
                         aria-label={label}
+                        aria-describedby={destinationId}
                         className={`flex items-center gap-1 px-2 py-1 text-xs rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors disabled:opacity-50 ${busy === a.id ? "bg-[var(--bg-hover)]" : ""}`}
                     >
                         <span className={`material-symbols-outlined text-[14px] ${busy === a.id ? "animate-spin" : ""}`} aria-hidden="true">
@@ -329,7 +331,7 @@ export function AIBubble({ anchor, selectedText, getSelectionContext, config, on
             </div>
 
             <span role="status" className="sr-only">{copyFeedback === "copied" ? t("common.copied") : !copyFeedback && result !== null && !busy ? t("aiPanel.replyReady") : ""}</span>
-            <p className="px-3 py-1 text-[11px] text-[var(--text-secondary)]">{aiDestination(config.endpoint)}</p>
+            <p id={destinationId} className="px-3 py-1 text-[11px] text-[var(--text-secondary)]">{aiDestination(config.endpoint)}</p>
             {busy && <button ref={stopRef} onClick={() => abortRef.current?.abort()} aria-label={t("aiBubble.stop")} className="px-3 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">{t("aiBubble.stop")}</button>}
             {(error || copyFeedback === "failed") && (
                 <div role="alert" className="px-3 py-2 max-w-[440px] text-xs text-[var(--danger)] bg-[var(--danger)]/10 whitespace-pre-wrap">

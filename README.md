@@ -217,6 +217,10 @@ This command runs development code from the default branch. For the current stab
 nix run github:Razee4315/Paperling
 ```
 
+The flake build skips in-app update checks. If you installed Paperling in a Nix
+profile, upgrade it through that profile. If you pinned the flake, update the
+pin and rebuild your configuration.
+
 ### If your system shows a warning
 
 Check that the file came from this project's [official releases](https://github.com/Razee4315/Paperling/releases) and matches your device. Stop if you cannot verify the source or your system reports a malicious or modified file.

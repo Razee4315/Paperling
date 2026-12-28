@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from threading import Timer
 import time
 import xml.etree.ElementTree as XML
 
@@ -102,7 +103,7 @@ def note_problem(root, full_view, draft, keyboard):
     return None
 
 
-def screen(name, *required, absent=(), validate=None):
+def screen(name, *required, absent=(), validate=None, keep_first=False):
     # ANDR-21. An Activity can start successfully with an empty WebView.
     # Wait for the accessible controls on each screen, including after Back.
     deadline = time.monotonic() + 60
@@ -118,6 +119,9 @@ def screen(name, *required, absent=(), validate=None):
             xml = adb("exec-out", "cat", path)
             root = XML.fromstring(xml)
             labels = targets(root)
+            if keep_first:
+                (RESULTS / f"{name}-first.xml").write_bytes(xml)
+                keep_first = False
             (RESULTS / f"{name}.xml").write_bytes(xml)
             missing = [label for label in required if label not in labels]
             visible = [label for label in absent if label in labels]
@@ -183,6 +187,91 @@ def upgrade_with_preference(previous, apk):
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
 
 
+def download_snapshot(name):
+    try:
+        screenshot(name)
+    except (OSError, subprocess.SubprocessError, RuntimeError):
+        print(f"Could not capture {name}", file=sys.stderr)
+
+
+def inspect_downloads(text):
+    # ANDR-23. The provider can publish the bytes before the app adopts its
+    # working copy. Check the clean emulator's public files on-device, even
+    # under another name. Never print directory entries, hashes or contents.
+    size = len(text.encode("utf-8"))
+    expected = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    probe = f"""
+        exec 2>/dev/null
+        cd /sdcard/Download || exit 1
+        for f in ./*; do
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+            count=$(stat -c %s "$f") || exit 1
+            case "$f" in
+                ./{DOWNLOAD_NAME}) kind=exact ;;
+                ./{DRAFT}*) kind=suffix ;;
+                *) [ "$count" = {size} ] || continue
+                   kind=renamed ;;
+            esac
+            match=no
+            if [ "$count" = {size} ]; then
+                sum=$(sha256sum < "$f") || exit 1
+                [ "${{sum%% *}}" != "{expected}" ] || match=yes
+            fi
+            [ "$kind" != renamed ] || [ "$match" = yes ] || continue
+            echo "$kind $count $match"
+        done
+        exit 0
+    """
+    try:
+        rows = adb("shell", probe, timeout=5).splitlines()
+        summary = []
+        for row in rows:
+            if not re.fullmatch(rb"(exact|suffix|renamed) [0-9]+ (yes|no)", row):
+                raise ValueError("Unexpected fixture check result")
+            name, count, match = row.decode("ascii").split()
+            summary.append(f"name={name} bytes={count} matches={match}")
+        result = "\n".join(summary) or "No visible fixture file"
+    except (OSError, subprocess.SubprocessError, ValueError):
+        result = "Could not inspect the Downloads fixture"
+    print(result, flush=True)
+    try:
+        (RESULTS / "download-state.txt").write_text(result + "\n", encoding="utf-8")
+    except OSError:
+        print("Could not save the Downloads diagnostic", file=sys.stderr)
+
+
+def write_back_download(editor, full_view, path):
+    # The first save creates a MediaStore entry. Only a subsequent edit
+    # exercises writing back to its original URI from the private mirror.
+    title = f"More actions for {DOWNLOAD_NAME}"
+    adb("shell", "input", "tap", *editor)
+    screen("download-edit", title, DRAFT,
+           validate=lambda root: note_problem(root, full_view, DRAFT, keyboard=True))
+    adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+    adb("shell", "input", "text", "abc")
+    updated = DRAFT + "abc"
+    expected = updated.encode("utf-8")
+
+    def verify_bytes(_root):
+        if adb("exec-out", "cat", path) != expected:
+            return "Saved tab differs from the original Downloads file"
+
+    try:
+        # Autosave can finish before the first accessible frame. Only tap
+        # Save when its enabled action is present on this edited note.
+        edited, _ = screen("download-edited", title, updated, keep_first=True)
+        save = edited.get("File has unsaved changes. Save now")
+        if save:
+            adb("shell", "input", "tap", *save)
+        screen("download-updated", title, "Saved", updated,
+               absent=("Save to Downloads", "Choose where to save this note", "Unsaved changes"),
+               validate=verify_bytes, keep_first=True)
+    except Exception:
+        inspect_downloads(updated)
+        raise
+    print(f"Verified {path} now matches all {len(expected)} edited bytes", flush=True)
+
+
 def save_to_downloads(save_button, full_view):
     # ANDR-23. The fixture's first line suggests this exact filename.
     # Never take a shell path from the UI or reuse a previous download.
@@ -200,12 +289,27 @@ def save_to_downloads(save_button, full_view):
     if "Save to Downloads" not in choices:
         raise RuntimeError("No visible Save to Downloads button")
     adb("shell", "input", "tap", *choices["Save to Downloads"])
-    screen("download-saved", f"More actions for {DOWNLOAD_NAME}", "Saved", DRAFT,
-           absent=("Save to Downloads", "Choose where to save this note", "Unsaved changes"))
+    # UiAutomator waits for idle and can miss a two-second toast. Capture
+    # the 15-second nativePicker timeout independently of a stalled dump.
+    late = Timer(16, download_snapshot, args=("download-timeout",))
+    late.start()
+    try:
+        time.sleep(0.6)
+        download_snapshot("download-tapped")
+        saved, _ = screen("download-saved", f"More actions for {DOWNLOAD_NAME}", "Saved", DRAFT,
+                          absent=("Save to Downloads", "Choose where to save this note", "Unsaved changes"),
+                          keep_first=True)
+    except Exception:
+        inspect_downloads(DRAFT)
+        raise
+    finally:
+        late.cancel()
+        late.join()
     expected = DRAFT.encode("utf-8")
     if adb("exec-out", "cat", path) != expected:
         raise RuntimeError("Published Downloads file differs from the typed note")
     print(f"Verified {path} matches all {len(expected)} typed bytes", flush=True)
+    write_back_download(saved[DRAFT], full_view, path)
 
 
 def main(directory, previous=None):
@@ -256,9 +360,10 @@ def main(directory, previous=None):
     except Exception:
         try:
             screenshot("failure")
-            (RESULTS / "crash.txt").write_bytes(adb("logcat", "-b", "crash", "-d", "-t", "100"))
-        except (subprocess.SubprocessError, RuntimeError) as error:
-            print(f"Could not capture emulator diagnostics: {error}", file=sys.stderr)
+            crash = adb("logcat", "-b", "crash", "-d", "-t", "100")
+            (RESULTS / "crash.txt").write_text(f"Crash buffer populated={bool(crash.strip())}\n", encoding="utf-8")
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            print("Could not capture emulator diagnostics", file=sys.stderr)
         raise
 
 

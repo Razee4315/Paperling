@@ -114,6 +114,9 @@
           # Direct Cargo builds skip the desktop CLI. Enable its packaging
           # feature so the window uses the embedded site even without Vite.
           buildFeatures = [ "tauri/custom-protocol" ];
+          # PKG-03. Only the packaged executable defers updates to Nix.
+          # Keep this build marker out of the development shell.
+          PAPERLING_NIX_PACKAGE = "1";
 
           nativeBuildInputs = with pkgs;
             [

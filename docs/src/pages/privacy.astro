@@ -267,10 +267,11 @@ import { SITE, url } from "../lib/site";
             your browser or mail app. Check the destination first.
           </li>
           <li>
-            <strong>Updates.</strong> Desktop copies outside app stores check
+            <strong>Updates.</strong> Desktop copies normally check
             GitHub for updates shortly after launch. GitHub receives normal
-            request information such as your IP address. The Microsoft Store
-            copy and Android app skip this check.
+            request information such as your IP address. The Android app, the
+            Microsoft Store copy and the build from Paperling's Nix flake skip
+            this check. Paperling also skips it inside Snap or Flatpak.
           </li>
           <li>
             <strong>Reports.</strong> The Report button under an AI answer opens a GitHub

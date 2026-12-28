@@ -30,8 +30,10 @@ import Icon from "./Icon.astro";
       <a class="text-link" href="#editor">Try it here</a>
     </div>
   </div>
-  <div class="floor" aria-hidden="true"></div>
-  <Paperling class="buddy" />
+  <div class="stage">
+    <div class="floor" aria-hidden="true"></div>
+    <Paperling class="buddy" />
+  </div>
 </section>
 <script>
   import { calm, gsap, preference, startPage } from "../scripts/motion";
@@ -158,10 +160,13 @@ import Icon from "./Icon.astro";
       },
     });
   }
-  if (!calm && root.classList.contains("motion")) {
+  // WEB-46. Only load the physics simulation for pointers that can
+  // pick up the symbols. Touch visitors get the finished headline.
+  const draggable = matchMedia("(hover: hover) and (pointer: fine)");
+  if (!calm && root.classList.contains("motion") && draggable.matches) {
     preference.addEventListener("change", finishIntro, { once: true });
     play().catch(finishIntro);
-  }
+  } else finishIntro();
 </script>
 <style>
   @property --raw {
@@ -220,11 +225,13 @@ import Icon from "./Icon.astro";
     flex: none;
     visibility: hidden;
   }
-  :global(.motion) .m :global(.mark) {
-    visibility: visible;
-  }
-  :global(.motion:not(.clean)) h1 {
-    --raw: 1;
+  @media (hover: hover) and (pointer: fine) {
+    :global(.motion:not(.clean)) .m :global(.mark) {
+      visibility: visible;
+    }
+    :global(.motion:not(.clean)) h1 {
+      --raw: 1;
+    }
   }
   .say p {
     margin: clamp(14px, 2.4svh, 26px) auto clamp(24px, 4svh, 40px);
@@ -280,9 +287,18 @@ import Icon from "./Icon.astro";
   .say .button:active {
     transform: scale(0.97);
   }
+  /* WEB-46. Keep the simulation below the copy and both links, even
+     when the user throws a symbol or focuses a link during the intro. */
+  .stage {
+    position: relative;
+    flex: 1 0 auto;
+    display: flex;
+    flex-direction: column;
+  }
   .floor {
     position: absolute;
     inset: 0;
+    overflow: hidden;
   }
   .floor :global(.piece) {
     position: absolute;

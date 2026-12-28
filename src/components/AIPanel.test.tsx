@@ -234,6 +234,20 @@ it.each(["ask", "agent"])("keeps stale replies readable but out of later %s requ
     expect(JSON.stringify(request)).not.toMatch(/old text|private question|Final explanation|excludeFromContext/);
 });
 
+it("warns before a keyless HTTP send and regeneration without exposing the route (AI-46)", async () => {
+    vi.mocked(streamChat).mockResolvedValue("reply");
+    const endpoint = "http://gateway.test:8080/private?api-version=latest";
+    render(<AIPanel {...props} aiConfig={{ ...props.aiConfig, endpoint }} />);
+    const warning = /HTTP requests are unencrypted.*http:\/\/gateway\.test:8080/;
+    expect(screen.getByText(warning)).toBeVisible();
+    expect(screen.queryByText(/\/private|api-version/)).toBeNull();
+    expect(screen.getByRole("textbox")).toHaveAccessibleDescription(warning);
+    expect(screen.getByRole("button", { name: "Send" })).toHaveAccessibleDescription(warning);
+    expect(streamChat).not.toHaveBeenCalled();
+    await send("first");
+    expect(screen.getByRole("button", { name: "Regenerate reply" })).toHaveAccessibleDescription(warning);
+});
+
 it("describes actual included turns for new questions, edits and regeneration", async () => {
     vi.mocked(streamChat).mockResolvedValue("reply");
     render(<AIPanel {...props} selectionText="text" selectionStart={4} />);

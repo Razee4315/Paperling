@@ -51,15 +51,29 @@ class UpgradeGuards(unittest.TestCase):
             smoke.install(self.apk, upgrade=True)
         self.adb.assert_called_once_with("install", "--no-incremental", "-r", str(self.apk), timeout=90)
 
+    def test_emulator_failure_does_not_export_crash_details(self):
+        self.install.side_effect = RuntimeError("launch failed")
+        self.adb.side_effect = [b"paperling\nOK\n", b"private crash details"]
+        with patch.object(smoke, "screenshot"), self.assertRaisesRegex(RuntimeError, "launch failed"):
+            smoke.main(self.directory)
+        self.assertEqual((smoke.RESULTS / "crash.txt").read_text(encoding="utf-8"),
+                         "Crash buffer populated=True\n")
+
 
 class DownloadGuards(unittest.TestCase):
     full = (0, 136, 1080, 2274)
     save = ("900", "200")
+    editor = ("567", "1316")
     path = "/sdcard/Download/paperling731.md"
 
     def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(smoke, "RESULTS", root))
         self.adb = self.enterContext(patch.object(smoke, "adb"))
         self.screen = self.enterContext(patch.object(smoke, "screen"))
+        self.shot = self.enterContext(patch.object(smoke, "screenshot"))
+        self.sleep = self.enterContext(patch.object(smoke.time, "sleep"))
+        self.timer = self.enterContext(patch.object(smoke, "Timer"))
 
     def test_wrong_android_version_never_touches_downloads(self):
         self.adb.return_value = b"34\n"
@@ -90,11 +104,12 @@ class DownloadGuards(unittest.TestCase):
         self.screen.side_effect = [
             ({"Save to Downloads": ("700", "900")}, (0, 136, 1080, 1507)),
             ({"Save to Downloads": ("700", "1600")}, self.full),
-            ({}, self.full),
+            ({"paperling731": self.editor}, self.full),
         ]
         self.adb.side_effect = [b"35", b"", b"", b"", b"", b"paperling731"]
-        with patch("builtins.print"):
+        with patch("builtins.print"), patch.object(smoke, "write_back_download") as write_back:
             smoke.save_to_downloads(self.save, self.full)
+        write_back.assert_called_once_with(self.editor, self.full, self.path)
         self.assertEqual(self.adb.call_args_list[2:], [
             call("shell", "input", "tap", *self.save),
             call("shell", "input", "keyevent", "KEYCODE_BACK"),
@@ -103,6 +118,43 @@ class DownloadGuards(unittest.TestCase):
         ])
         self.assertIn("Saved", self.screen.call_args.args)
         self.assertIn("Unsaved changes", self.screen.call_args.kwargs["absent"])
+        self.assertTrue(self.screen.call_args.kwargs["keep_first"])
+        self.sleep.assert_called_once_with(0.6)
+        self.shot.assert_called_once_with("download-tapped")
+        self.timer.return_value.cancel.assert_called_once()
+        self.timer.return_value.join.assert_called_once()
+
+    def test_renamed_and_exact_downloads_cannot_excuse_a_dirty_tab(self):
+        def screens(name, *args, **kwargs):
+            if name == "save-note":
+                return {"Save to Downloads": ("540", "1572")}, self.full
+            self.timer.assert_called_once_with(16, smoke.download_snapshot, args=("download-timeout",))
+            self.timer.return_value.start.assert_called_once()
+            self.timer.call_args.args[1](*self.timer.call_args.kwargs["args"])
+            raise RuntimeError("still dirty")
+
+        self.screen.side_effect = screens
+        self.adb.side_effect = [b"35", b"", b"", b"", b"exact 12 yes\nsuffix 13 no\nrenamed 12 yes\n"]
+        with patch("builtins.print"), self.assertRaisesRegex(RuntimeError, "still dirty"):
+            smoke.save_to_downloads(self.save, self.full)
+        self.assertEqual(self.shot.call_args_list, [call("download-tapped"), call("download-timeout")])
+        self.timer.return_value.join.assert_called_once()
+        self.assertEqual((smoke.RESULTS / "download-state.txt").read_text(encoding="utf-8"),
+                         "name=exact bytes=12 matches=yes\nname=suffix bytes=13 matches=no\n"
+                         "name=renamed bytes=12 matches=yes\n")
+
+    def test_missing_or_failed_diagnostics_preserve_the_original_failure_and_redact_output(self):
+        self.shot.side_effect = RuntimeError("private details")
+        for response in (b"", b"unexpected private details", CalledProcessError(1, "private details")):
+            self.screen.side_effect = [({"Save to Downloads": ("540", "1572")}, self.full),
+                                       RuntimeError("still dirty")]
+            self.adb.side_effect = [b"35", b"", b"", b"", response]
+            with self.subTest(response=response), patch("builtins.print") as output:
+                with self.assertRaisesRegex(RuntimeError, "still dirty"):
+                    smoke.save_to_downloads(self.save, self.full)
+                summary = (smoke.RESULTS / "download-state.txt").read_text(encoding="utf-8")
+                self.assertIn("Could not inspect" if response else "No visible fixture", summary)
+                self.assertNotIn("private details", str(output.call_args_list) + summary)
 
     def test_rejects_missing_or_extra_bytes_without_keyboard(self):
         self.screen.return_value = ({"Save to Downloads": ("700", "1600")}, self.full)
@@ -111,3 +163,54 @@ class DownloadGuards(unittest.TestCase):
             with self.subTest(data=data), self.assertRaisesRegex(RuntimeError, "differs"):
                 smoke.save_to_downloads(self.save, self.full)
             self.adb.assert_called_with("exec-out", "cat", self.path)
+
+    def test_write_back_waits_for_clean_tab_and_original_file_with_or_without_autosave(self):
+        for manual in (False, True):
+            with self.subTest(manual=manual), patch("builtins.print"):
+                self.adb.reset_mock()
+                actions = [
+                    call("shell", "input", "tap", *self.editor),
+                    call("shell", "input", "keyevent", "KEYCODE_MOVE_END"),
+                    call("shell", "input", "text", "abc"),
+                ]
+                edited = {"Saved": self.save}
+                if manual:
+                    edited = {"File has unsaved changes. Save now": self.save}
+                    actions.append(call("shell", "input", "tap", *self.save))
+                self.adb.side_effect = [b""] * len(actions) + [b"paperling731", b"paperling731abc"]
+
+                def screens(name, *required, **opts):
+                    if name == "download-edited":
+                        self.assertIn("paperling731abc", required)
+                        return edited, self.full
+                    if name == "download-updated":
+                        self.assertEqual(required, ("More actions for paperling731.md", "Saved", "paperling731abc"))
+                        self.assertIn("Unsaved changes", opts["absent"])
+                        self.assertIn("differs", opts["validate"](None))
+                        self.assertIsNone(opts["validate"](None))
+
+                self.screen.side_effect = screens
+                smoke.write_back_download(self.editor, self.full, self.path)
+                self.assertEqual(self.adb.call_args_list, actions + [call("exec-out", "cat", self.path)] * 2)
+
+    def test_failed_write_back_reports_the_edited_target_length(self):
+        self.screen.side_effect = [None, ({"Saved": self.save}, self.full), RuntimeError("still stale")]
+        self.adb.side_effect = [b"", b"", b"", b"exact 12 no\n"]
+        with patch("builtins.print"), self.assertRaisesRegex(RuntimeError, "still stale"):
+            smoke.write_back_download(self.editor, self.full, self.path)
+        self.assertIn('[ "$count" = 15 ]', self.adb.call_args.args[1])
+
+
+class DownloadScreens(unittest.TestCase):
+    def test_first_dump_is_preserved_while_the_final_dump_settles(self):
+        def xml(label):
+            return (f'<hierarchy><node package="{smoke.PACKAGE}" enabled="true" '
+                    f'class="android.webkit.WebView" text="{label}" bounds="[0,1][10,10]"/></hierarchy>').encode()
+
+        first, last = xml("Saving"), xml("Saved")
+        with TemporaryDirectory() as temp, patch.object(smoke, "RESULTS", Path(temp)):
+            with patch.object(smoke, "adb", side_effect=[b"", first, b"", last, b"", last]), \
+                    patch.object(smoke.time, "sleep"), patch.object(smoke, "screenshot"), patch("builtins.print"):
+                smoke.screen("download-saved", "Saved", keep_first=True)
+            self.assertEqual((Path(temp) / "download-saved-first.xml").read_bytes(), first)
+            self.assertEqual((Path(temp) / "download-saved.xml").read_bytes(), last)

@@ -64,10 +64,8 @@ def sdk_tool(group, name):
 
 SIGNER = sdk_tool("build-tools", "apksigner")
 ANALYZER = sdk_tool("cmdline-tools", "bin/apkanalyzer")
-if sys.argv[1:] in (["project"], ["apk"]):
-    # Only Android Test Build runs the resource table and bridge checks.
-    AAPT = sdk_tool("build-tools", "aapt2")
-    DEXDUMP = sdk_tool("build-tools", "dexdump")
+AAPT = sdk_tool("build-tools", "aapt2")
+DEXDUMP = sdk_tool("build-tools", "dexdump")
 
 
 def validate_manifest(root, apk=None):
@@ -113,8 +111,6 @@ def validate_manifest(root, apk=None):
                   f"Unexpected resource for {attribute}")
         else:
             check(re.fullmatch(rf"@(?:[^:]+:)?xml/{name}", value), f"Unexpected {attribute}")
-    if apk:
-        validate_identity(root)
 
 
 def version_code(version):
@@ -254,6 +250,7 @@ def test_bridge_listing():
     # descriptors. Every negative test must exercise a different input.
     mutations = {
         "other class": body.replace("Class #3", "Class #4"),
+        "missing method": body.replace("name : 'openDocument'", "name : 'unrelated'"),
         "wrong return type": body.replace("()V", "()I", 1),
         "static": body.replace("FINAL", "STATIC", 1),
         "private": body.replace("PUBLIC", "PRIVATE", 1),
@@ -300,7 +297,38 @@ def validate_arm64(archive):
               and struct.unpack_from("<HH", header, 16) == (3, 183), "Invalid ARM64 shared library")
 
 
-def validate_apk(apk):
+def validate_bridge(archive):
+    # Callback names are JavaScript literals. Native methods must be
+    # defined on the same bridge object, even in a multidex APK.
+    missing = {"PaperlingAndroid", "__paperlingConfirmFinish", "__paperlingOpenFile",
+               "__paperlingBack", "__paperlingPendingErrors", "paperling:device-file-error",
+               "__paperlingOnSaveResult", "__paperlingOnSyncResult", "__paperlingOnLateSyncFailure"}
+    bridge = False
+    for entry in archive.namelist():
+        if re.fullmatch(r"classes\d*\.dex", entry):
+            dex = archive.read(entry)
+            missing = {name for name in missing if name.encode() not in dex}
+            bridge = bridge or has_bridge_class(dex)
+    check(not missing, f"Missing Android callback literals in DEX: {sorted(missing)}")
+    check(bridge, "No class defines the expected eight runtime-annotated Android bridge methods")
+
+
+def validate_apk_contents(apk, *, previous=False):
+    # ANDR-REL-05. Inspect the exact staged bytes after checking the relevant
+    # certificate. Only the upgrade baseline can predate today's intents,
+    # backup resources and JavaScript bridge.
+    root = XML.fromstring(subprocess.check_output([ANALYZER, "manifest", "print", apk]))
+    code = validate_identity(root, previous=previous)
+    with ZipFile(apk) as archive:
+        validate_arm64(archive)
+        if not previous:
+            validate_manifest(root, apk)
+            validate_bridge(archive)
+    print(f"Verified {apk.name} for {PACKAGE} {root.get(ANDROID + 'versionName')}, "
+          f"versionCode {code}, min SDK {MIN_SDK}, ARM64")
+
+
+def validate_test_apk(apk):
     # Export only the public certificate from AGP's standard CI debug store.
     # Its well-known Android SDK defaults are unrelated to release signing.
     store = Path.home() / ".android/debug.keystore"
@@ -311,31 +339,12 @@ def validate_apk(apk):
     ], stdin=subprocess.DEVNULL)
     check(cert, "Empty public certificate from the runner debug store")
     verify_signer(apk, cert)
+    validate_apk_contents(apk)
     fingerprint = hashlib.sha256(cert).hexdigest()
     print(f"Verified test certificate SHA-256: {fingerprint}")
 
-    manifest = subprocess.check_output([ANALYZER, "manifest", "print", apk])
-    validate_manifest(XML.fromstring(manifest), apk)
-    with ZipFile(apk) as archive:
-        validate_arm64(archive)
-
-        # Callback names are JavaScript literals. Native methods, in
-        # contrast, must be defined on the same bridge object.
-        missing = {"PaperlingAndroid", "__paperlingConfirmFinish", "__paperlingOpenFile",
-                   "__paperlingBack", "__paperlingPendingErrors", "paperling:device-file-error",
-                   "__paperlingOnSaveResult", "__paperlingOnSyncResult", "__paperlingOnLateSyncFailure"}
-        bridge = False
-        for entry in archive.namelist():
-            if re.fullmatch(r"classes\d*\.dex", entry):
-                dex = archive.read(entry)
-                missing = {name for name in missing if name.encode() not in dex}
-                bridge = bridge or has_bridge_class(dex)
-        check(not missing, f"Missing Android callback literals in DEX: {sorted(missing)}")
-        check(bridge, "No class defines the expected eight runtime-annotated Android bridge methods")
-
     with apk.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    print(f"{apk.name}: {PACKAGE} {VERSION}, versionCode {version_code(VERSION)}, min SDK {MIN_SDK}, ARM64")
     print(f"APK SHA-256: {digest}")
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write(f"### {apk.name}\n\nARM64 test APK for {PACKAGE} {VERSION}, min SDK {MIN_SDK}.\n\n"
@@ -415,12 +424,7 @@ def test_release_guards():
 
 def validate_signed_apk(apk, *, previous=False):
     verify_signer(apk, release=True)
-    root = XML.fromstring(subprocess.check_output([ANALYZER, "manifest", "print", apk]))
-    code = validate_identity(root, previous=previous)
-    with ZipFile(apk) as archive:
-        validate_arm64(archive)
-    print(f"Verified {apk.name} for {PACKAGE} {root.get(ANDROID + 'versionName')}, "
-          f"versionCode {code}, min SDK {MIN_SDK}, ARM64")
+    validate_apk_contents(apk, previous=previous)
 
 
 def stage_release():
@@ -453,7 +457,7 @@ def stage_apks():
         target = destination / source.name
         check(not target.exists(), "Duplicate APK filename")
         shutil.copyfile(source, target)
-        validate_apk(target)
+        validate_test_apk(target)
 
 
 if sys.argv[1:] == ["project"]:

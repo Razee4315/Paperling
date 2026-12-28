@@ -3,7 +3,7 @@ name: Release
 # Releases are cut MANUALLY (Actions tab → Release → Run workflow), not on
 # every push. Pushes to main only run CI. This lets us batch several fixes
 # into one release so users aren't hit with frequent update prompts. The
-# version-bump / changelog-roll logic below still runs on manual dispatch.
+# version and release notes must have passed review before dispatch.
 #
 # A run only ever builds a DRAFT. Nobody sees it and the in-app updater does
 # not offer it until it is published by hand:
@@ -29,12 +29,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # ─── Job 1: Version check + bump + empty draft ────────────
-  check-and-bump:
+  # ─── Job 1: Verify the selected commit and create its draft ────────────
+  prepare:
     runs-on: ubuntu-latest
     outputs:
-      should_release: ${{ steps.bump.outputs.should_release }}
-      version: ${{ steps.bump.outputs.version }}
+      version: ${{ steps.version.outputs.version }}
       notes: ${{ steps.notes.outputs.notes }}
       sha: ${{ steps.draft.outputs.sha }}
       release_id: ${{ steps.draft.outputs.release_id }}
@@ -50,78 +49,25 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Check for changes and bump version
-        id: bump
+      # REL-05. An automatic patch bump used to create a new commit on
+      # main with CI skipped. Only package the reviewed checkout.
+      - name: Check the prepared release version
+        id: version
         run: |
-          # Get current version from tauri.conf.json
-          CURRENT_VERSION=$(jq -r '.version' src-tauri/tauri.conf.json)
-          echo "Current version: $CURRENT_VERSION"
-
-          # Check if tag for current version exists
-          if git tag -l "v$CURRENT_VERSION" | grep -q "v$CURRENT_VERSION"; then
-            echo "Tag v$CURRENT_VERSION already exists"
-
-            # Check if there are commits since the last tag
-            COMMITS_SINCE=$(git rev-list "v$CURRENT_VERSION"..HEAD --count 2>/dev/null || echo "0")
-            echo "Commits since v$CURRENT_VERSION: $COMMITS_SINCE"
-
-            if [ "$COMMITS_SINCE" -eq "0" ]; then
-              echo "No new commits since last release — skipping"
-              echo "should_release=false" >> $GITHUB_OUTPUT
-              echo "version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
-              exit 0
-            fi
-
-            # Auto-bump patch version
-            IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION"
-            NEW_PATCH=$((PATCH + 1))
-            NEW_VERSION="$MAJOR.$MINOR.$NEW_PATCH"
-            echo "Bumping version: $CURRENT_VERSION → $NEW_VERSION"
-
-            # Update tauri.conf.json
-            jq --arg v "$NEW_VERSION" '.version = $v' src-tauri/tauri.conf.json > tmp.json && mv tmp.json src-tauri/tauri.conf.json
-
-            # Update package.json
-            jq --arg v "$NEW_VERSION" '.version = $v' package.json > tmp.json && mv tmp.json package.json
-
-            # Update Cargo.toml version
-            sed -i "s/^version = \"$CURRENT_VERSION\"/version = \"$NEW_VERSION\"/" src-tauri/Cargo.toml
-            # The lockfile names our own version too; a --locked build fails without it.
-            sed -i "/^name = \"paperling\"$/{n;s/^version = .*/version = \"$NEW_VERSION\"/}" src-tauri/Cargo.lock
-
-            # Roll the changelog: close [Unreleased] into a dated section for
-            # this version and open a fresh, empty [Unreleased] above it. This
-            # is what keeps each release's "What's new" scoped to just its own
-            # changes instead of the whole accumulated history.
-            RELEASE_DATE=$(date -u +%Y-%m-%d)
-            sed -i "0,/^## \[Unreleased\]/s//## [Unreleased]\n\n## [$NEW_VERSION] - $RELEASE_DATE/" CHANGELOG.md
-
-            # Commit the version bump
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add src-tauri/tauri.conf.json package.json src-tauri/Cargo.toml src-tauri/Cargo.lock CHANGELOG.md
-            git commit -m "chore: bump version to $NEW_VERSION [skip ci]"
-            git push
-
-            echo "should_release=true" >> $GITHUB_OUTPUT
-            echo "version=$NEW_VERSION" >> $GITHUB_OUTPUT
-          else
-            echo "Tag v$CURRENT_VERSION does not exist — first release"
-            echo "should_release=true" >> $GITHUB_OUTPUT
-            echo "version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
-          fi
+          VERSION="$(python3 -I scripts/release_version.py)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       # Build the release body from the top CHANGELOG section so the updater's
       # "What's new" popup shows the actual changes (the in-app dialog strips
-      # the Installation block; the GitHub release page keeps it). Falls back to
-      # the generic blurb if the section comes out empty.
+      # the Installation block; the GitHub release page keeps it).
       - name: Extract release notes from CHANGELOG
         id: notes
         # The version goes through `env` instead of direct interpolation so a
         # crafted value in tauri.conf.json can never become shell code here.
         env:
-          VERSION: ${{ steps.bump.outputs.version }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           # Print only THIS version's section — the lines between its
           # "## [VERSION]" heading and the next "## [" heading — so the release
@@ -132,7 +78,8 @@ jobs:
             f { print }
           ' CHANGELOG.md)
           if [ -z "$(echo "$CHANGES" | tr -d '[:space:]')" ]; then
-            CHANGES="A new version of Paperling is available."
+            echo "::error::Add release notes for $VERSION to CHANGELOG.md before dispatch."
+            exit 1
           fi
           {
             echo "notes<<__PAPERLING_NOTES__"
@@ -149,6 +96,7 @@ jobs:
             echo "- **Windows (almost every PC, Intel or AMD):** \`Paperling_${VERSION}_x64-setup.exe\`"
             echo "- **Windows on ARM only (such as Snapdragon laptops):** \`Paperling_${VERSION}_arm64-setup.exe\`. Not sure? Settings → System → About → System type: \"x64-based\" means use x64."
             echo "- **Windows MSI installations:** Use \`Paperling_${VERSION}_x64_en-US.msi\` on Intel or AMD, or \`Paperling_${VERSION}_arm64_en-US.msi\` on ARM. Stick with the installer type you already use."
+            echo "- **Portable Windows (x64):** Extract \`Paperling_${VERSION}_x64-portable.zip\` into a new folder. For a Scoop installation, run \`scoop update paperling\` once the bucket lists this version."
             echo "- **Linux (x86-64):** \`.deb\`, \`.rpm\` or \`.AppImage\`"
             echo "- **macOS:** \`.dmg\` (Apple Silicon + Intel, universal)"
             echo "- **Android (ARM64):** \`Paperling_${VERSION}_aarch64.apk\`. On 1.0.50, back up private notes before uninstalling. See the full notes. On newer versions, update in place."
@@ -166,10 +114,9 @@ jobs:
       # finds in an existing latest.json even when it replaces the macOS file.
       - name: Create an empty draft release
         id: draft
-        if: steps.bump.outputs.should_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.bump.outputs.version }}
+          VERSION: ${{ steps.version.outputs.version }}
           NOTES: ${{ steps.notes.outputs.notes }}
         run: |
           TAG="v$VERSION"
@@ -198,8 +145,7 @@ jobs:
 
   # ─── Job 2: Build + add to the draft ───────────────────────
   release:
-    needs: check-and-bump
-    if: needs.check-and-bump.outputs.should_release == 'true'
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -225,7 +171,7 @@ jobs:
       - name: Checkout the commit being released
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.check-and-bump.outputs.sha }}
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -269,10 +215,10 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           tauriScript: bun run tauri
-          releaseId: ${{ needs.check-and-bump.outputs.release_id }}
-          tagName: v${{ needs.check-and-bump.outputs.version }}
-          releaseName: 'Paperling v${{ needs.check-and-bump.outputs.version }}'
-          releaseBody: ${{ needs.check-and-bump.outputs.notes }}
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          tagName: v${{ needs.prepare.outputs.version }}
+          releaseName: 'Paperling v${{ needs.prepare.outputs.version }}'
+          releaseBody: ${{ needs.prepare.outputs.notes }}
           args: ${{ matrix.args }}
           releaseDraft: true
           prerelease: false
@@ -286,7 +232,7 @@ jobs:
         if: matrix.args == '--target x86_64-pc-windows-msvc'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.check-and-bump.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         shell: pwsh
         run: |
           pwsh scripts/make-portable-zip.ps1 `
@@ -300,17 +246,16 @@ jobs:
   # Use the release keystore and verify the staged APK and pinned signer.
   # In-place upgrades also depend on the package ID and version code.
   android:
-    needs: check-and-bump
-    if: needs.check-and-bump.outputs.should_release == 'true'
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      VERSION: ${{ needs.check-and-bump.outputs.version }}
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - name: Checkout the commit being released
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.check-and-bump.outputs.sha }}
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -428,32 +373,32 @@ jobs:
   # Build the manifest once and check the actual download independently.
   check-draft:
     name: Check the draft
-    needs: [check-and-bump, release, android]
+    needs: [prepare, release, android]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the commit being released
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.check-and-bump.outputs.sha }}
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - name: Assemble the updater manifest from the signed packages
         env:
           GH_TOKEN: ${{ github.token }}
-          DRAFT_ID: ${{ needs.check-and-bump.outputs.release_id }}
-          RELEASE_SHA: ${{ needs.check-and-bump.outputs.sha }}
-          VERSION: ${{ needs.check-and-bump.outputs.version }}
+          DRAFT_ID: ${{ needs.prepare.outputs.release_id }}
+          RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: node scripts/write-updater.mjs "$VERSION"
 
       - name: Check every file and the updater manifest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.check-and-bump.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: node scripts/check-release.mjs "$VERSION"
 
       - name: Say what to do next
         env:
-          DRAFT_ID: ${{ needs.check-and-bump.outputs.release_id }}
-          VERSION: ${{ needs.check-and-bump.outputs.version }}
+          DRAFT_ID: ${{ needs.prepare.outputs.release_id }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           {
             echo "## Draft v$VERSION is ready to test"

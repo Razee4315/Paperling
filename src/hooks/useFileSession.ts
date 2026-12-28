@@ -1543,15 +1543,22 @@ export function useFileSession({
     if (!path || !prompt || resolvingConflict.current === prompt) return;
     resolvingConflict.current = prompt;
     const tabId = activeTabIdRef.current;
+    const swap = getDocSwapId();
     const mine = contentRef.current;
-    const unchanged = () => activeTabIdRef.current === tabId && samePath(filePathRef.current, path) &&
-      contentRef.current === mine && conflictPromptRef.current === prompt;
+    const unchanged = () => sessionMounted.current && getDocSwapId() === swap && activeTabIdRef.current === tabId &&
+      samePath(filePathRef.current, path) && contentRef.current === mine && conflictPromptRef.current === prompt;
+    const changedAgain = (modified?: number) => {
+      if (modified !== undefined && modified !== prompt.diskMtime) {
+        setConflictPrompt({ fileName: prompt.fileName, diskMtime: modified });
+      }
+      showToast(t("toast.changedAgain"), "info");
+    };
     try {
       const disk = await readTextFile<FileData>(path, { recordHistory: false });
       if (!unchanged()) return;
-      if (prompt.diskMtime && disk.modified && prompt.diskMtime !== disk.modified) {
-        setConflictPrompt({ fileName: prompt.fileName, diskMtime: disk.modified });
-        showToast(t("toast.changedAgain"), "info");
+      if ((load && !samePath(disk.path, path)) ||
+          (prompt.diskMtime && disk.modified && prompt.diskMtime !== disk.modified)) {
+        changedAgain(disk.modified);
         return;
       }
       const stored = await fileHistory.record(path, load ? mine : disk.content, "before-restore");
@@ -1561,6 +1568,21 @@ export function useFileSession({
         if (!discard || !unchanged()) return;
       }
       if (load) {
+        // EXT-31. History and its fallback question can outlive the disk
+        // version we read. Verify the bytes once more before replacing the
+        // draft, even when the timestamp hasn't moved. Older shells have
+        // no revision, so compare a second read without adopting it.
+        const latest = disk.revision
+          ? await invoke<Partial<FileData>>("get_file_info", { path, withRevision: true })
+          : await readTextFile<FileData>(path, { recordHistory: false });
+        if (!unchanged()) return;
+        const legacyChanged = !disk.revision && (latest.content !== disk.content ||
+          latest.encoding !== disk.encoding || latest.hadBom !== disk.hadBom);
+        if (latest.modified !== disk.modified || latest.revision !== disk.revision ||
+            (latest.path !== undefined && !samePath(latest.path, path)) || legacyChanged) {
+          changedAgain(latest.modified);
+          return;
+        }
         await loadFileDirect(path, { prefetched: disk, resolving: true });
       } else {
         // Keep the editor's encoding. Only the reviewed bytes may be replaced.
@@ -1575,7 +1597,7 @@ export function useFileSession({
     } finally {
       if (resolvingConflict.current === prompt) resolvingConflict.current = null;
     }
-  }, [commitLive, loadFileDirect, setConflictPrompt, showToast]);
+  }, [commitLive, getDocSwapId, loadFileDirect, setConflictPrompt, showToast]);
   const handleConflictKeepMine = useCallback(() => resolveConflict(false), [resolveConflict]);
   const handleConflictLoadFromDisk = useCallback(() => resolveConflict(true), [resolveConflict]);
   const deferConflict = useCallback(() => {

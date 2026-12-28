@@ -193,6 +193,17 @@ describe("Android generated activity (#252/#253/#254)", () => {
             expect(activity).toContain('openOutputStream(uri, "wt")');
             expect(activity).toContain("__paperlingOnSyncResult");
             expectOrder(activity, "window.__paperlingOnSyncResult(false,error,id))return", "window.__paperlingOnLateSyncFailure(error)");
+            // ANDR-24. Even hard links between app-private directories are
+            // forbidden by Android. Never reopen a reserved name to write it.
+            expect(activity).not.toMatch(/\bOs\.link\s*\(/);
+            const exclusive = activity.slice(activity.indexOf("private fun writeExclusive("), activity.indexOf("private fun verifyDownload("));
+            expectOrder(exclusive,
+                "input.use { source ->", "OsConstants.O_WRONLY", "OsConstants.O_CREAT", "OsConstants.O_EXCL",
+                "Os.open(destination.absolutePath, flags, 0x180)", "try {", "Os.fstat(fd).st_ino",
+                "val count = source.read(buffer)", "while (offset < count)", "Os.write(fd, buffer, offset, count - offset)",
+                "if (n <= 0) throw", "offset += n", "Os.fsync(fd)", "inode", "finally", "Os.close(fd)",
+            );
+            expect(exclusive).not.toMatch(/O_TRUNC|\.delete\(|\.renameTo\(|\.outputStream\(/);
             // ANDR-23. Partial reads can span several chunks. Reject truncation,
             // changed bytes and trailing data, including for an empty note.
             const readBack = activity.slice(activity.indexOf("private fun verifyDownload("), activity.indexOf("private fun performSaveToDownloads("));
@@ -215,10 +226,10 @@ describe("Android generated activity (#252/#253/#254)", () => {
                 "if (mirror && bytes.size > maxImportBytes)", "MediaColumns.IS_PENDING, 1",
                 "contentResolver.openOutputStream(uri)", "out.write(bytes)", "out.flush()", "verifyDownload(uri, bytes)",
                 "if (mirror) {", "workingDirFor(uri)",
-                "Os.link(tmpCache.absolutePath, destination.absolutePath)", "cache = destination", "MediaColumns.IS_PENDING, 0",
-                "requireCurrent(start)", "if (contentResolver.update(uri, done, null, null) != 1)", "published = true",
-                "cache?.let { rememberSourceUri(it, uri, true) }", "cache?.delete()",
-                "if (!published || sourceRevision(uri) == digestOf(bytes.inputStream()))", "contentResolver.delete(uri, null, null)",
+                "writeExclusive(destination, bytes.inputStream())", "cache = destination to inode", "MediaColumns.IS_PENDING, 0",
+                "requireCurrent(start)", "publicationStarted = true", "if (contentResolver.update(uri, done, null, null) != 1)",
+                "cache?.let { rememberSourceUri(it.first, uri, true) }", "discardVerifiedRecovery(file, digestOf(bytes.inputStream()), inode)",
+                'if (publicationStarted) throw DocumentFailure("source-unverified", t)', "contentResolver.delete(uri, null, null)",
             );
             expect(download.match(/rememberSourceUri\(/g)).toHaveLength(1);
             // ANDR-09: even death between truncate and the provider's
@@ -226,8 +237,9 @@ describe("Android generated activity (#252/#253/#254)", () => {
             const stage = activity.slice(activity.indexOf("private fun stageOriginal("), activity.indexOf("private fun publishRecovery("));
             expect(stage).toMatch(/if \(provider == null\) target\.inputStream\(\)[^]*openInputStream\(provider\)[^]*digestOf\(original, out\) != expected[^]*out\.fd\.sync\(\)[^]*digestOf\(staged\.inputStream\(\)\) != expected/);
             const publish = activity.slice(activity.indexOf("private fun publishRecovery("), activity.indexOf("private fun discardVerifiedRecovery("));
-            expect(publish).toMatch(/File\(applicationInfo\.dataDir, "notes"\)[^]*File\(notes, "Recovered-"[^]*Os\.link\(staged\.absolutePath, copy\.absolutePath\)[^]*syncDirectory\(notes\)/);
-            expectOrder(publish, "Os.link(", "try {", "syncDirectory(notes)", "catch (error: Exception)",
+            expectOrder(publish, 'File(applicationInfo.dataDir, "notes")', 'File(notes, "Recovered-"',
+                "val inode = writeExclusive(copy, staged.inputStream())", "try {", "digestOf(copy.inputStream()) != expected",
+                "Os.lstat(copy.absolutePath).st_ino != inode", "syncDirectory(notes)", "return copy to inode", "catch (error: Exception)",
                 "discardVerifiedRecovery(copy, expected, inode)", "throw error");
             expectOrder(activity, "private fun discardVerifiedRecovery(", "digestOf(copy.inputStream()) == expected",
                 "Os.lstat(copy.absolutePath).st_ino == inode", "copy.delete()");
@@ -237,7 +249,7 @@ describe("Android generated activity (#252/#253/#254)", () => {
                 "stageOriginal(target, expected)", "digestOf(target.inputStream()) != cacheRevision",
                 "if (sourceRevision(sourceUri) == next)", "reportVerifiedSync(requestId, next)", "return",
                 "stageOriginal(target, expected, sourceUri)", "actual = sourceRevision(sourceUri)", "actual != expected",
-                "publishRecovery(staged, target, expected, inode)", "sourceRevision(sourceUri) != expected",
+                "val (copy, inode) = publishRecovery(staged, target, expected)", "sourceRevision(sourceUri) != expected",
                 "requireCurrent(start)", "catch (error: Exception)",
                 "discardVerifiedRecovery(copy, expected, inode)", "throw error", "openTruncatedOutputStream(sourceUri)",
                 "sourceRevision(sourceUri) != next", "val after = try { sourceRevision(sourceUri) }",
@@ -270,7 +282,7 @@ describe("Android generated activity (#252/#253/#254)", () => {
                 "catch (_: org.json.JSONException)", "privateStaging()", "file.renameTo(preserved)", "throw java.io.IOException",
                 "val damaged = mutableListOf<String>()", "val entry = map.optJSONObject(key)", 'entry?.opt("uri") as? String',
                 'entry?.opt("writable") !is Boolean', "damaged.add(key)", "if (damaged.isNotEmpty())",
-                "Os.link(file.absolutePath, preserved.absolutePath)", "syncDirectory(staging)",
+                "writeExclusive(preserved, file.inputStream())", "syncDirectory(staging)",
                 "for (key in damaged) map.remove(key)", "writeExternalUriMap(map)", "return map",
                 "private fun syncDirectory(", "Os.fsync(dir)", "Os.close(dir)",
                 "private fun writeSyncedJson(", "out.write(", "out.fd.sync()",
