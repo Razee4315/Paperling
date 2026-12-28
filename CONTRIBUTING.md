@@ -63,6 +63,22 @@ in the working directory. Keep those artifacts out of commits. Also check
 keyboard navigation, visible focus and narrow layouts by hand. Android file
 providers and OS credential storage require native verification.
 
+### Testing packaged apps on GitHub
+
+In Actions, select the workflow and choose your branch under **Run workflow**.
+These checks produce test artifacts without publishing a release. The flags
+below also work with `gh workflow run <workflow-file> --ref <branch>`.
+
+| Workflow | What it checks |
+| --- | --- |
+| [Test Build](.github/workflows/test-build.yml) | Windows x64 by default. Add `-f arm64=true` for Windows on ARM, `-f macos=true` for the universal DMG or `-f linux=true` for x86_64 DEB, RPM and AppImage packages. |
+| [Store Package](.github/workflows/store-msix.yml) | Builds both MSIX architectures and tests installation, use, update and removal on Windows x64. |
+| [Android Test Build](.github/workflows/android-build.yml) | Checks the debug-signed ARM64 APK. Add `-f emulator=true` to exercise Settings, typing and system Back on Android 15. |
+| [Nix build](.github/workflows/nix-build.yml) | Builds the flake package. Add `-f smoke=true` to open a Markdown file and capture the packaged window on Linux. |
+
+Use the commit shown on each run to confirm you tested the same revision.
+Keep screenshots and fixture files free of personal data.
+
 ## Code Style
 
 - **TypeScript/React**: Follow the existing code style. Use TypeScript strict mode.

@@ -53,7 +53,7 @@ concurrency:
   group: nix-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
-# A manual run may upload a fixture screenshot. No repository writes.
+# The opt-in window test uploads a fixture screenshot. No repository writes.
 permissions:
   contents: read
 
@@ -82,7 +82,7 @@ jobs:
         timeout-minutes: 5
         run: |
           missing=()
-          for tool in xvfb-run:xvfb xauth:xauth dbus-run-session:dbus-daemon xdotool:xdotool; do
+          for tool in xvfb-run:xvfb xauth:xauth dbus-run-session:dbus-daemon xdotool:xdotool import:imagemagick; do
             command -v "${tool%:*}" >/dev/null || missing+=("${tool#*:}")
           done
           if (( ${#missing[@]} )); then
@@ -112,15 +112,28 @@ jobs:
           kill -0 "$app"
           test "$(xdotool getwindowname "$window")" = "$title"
           echo "Opened $title"
-          if command -v import >/dev/null && timeout 5s import -window "$window" "$RUNNER_TEMP/paperling-window.png"; then
-            echo "screenshot=true" >> "$GITHUB_OUTPUT"
-          fi
+          screenshot="$RUNNER_TEMP/paperling-window.png"
+          # The WebView can set its title just before the first paint.
+          # Give it time to draw and reject an empty or solid-color capture.
+          for attempt in 1 2 3; do
+            if timeout 5s import -silent -window "$window" "$screenshot"; then
+              colors=$(identify -format '%k' "$screenshot")
+              if (( colors > 1 )); then
+                identify -format 'Captured %wx%h with %k colors\n' "$screenshot"
+                exit 0
+              fi
+            fi
+            sleep 1
+          done
+          echo "::error::Failed to capture the rendered $title window (X11 ID $window)"
+          exit 1
           SMOKE
 
       - name: Upload the fixture window
-        if: steps.window.outputs.screenshot == 'true'
+        if: ${{ !cancelled() && (steps.window.outcome == 'success' || steps.window.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: paperling-nix-window
           path: ${{ runner.temp }}/paperling-window.png
+          if-no-files-found: error
           retention-days: 14
