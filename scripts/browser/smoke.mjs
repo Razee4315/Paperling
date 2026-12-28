@@ -219,6 +219,54 @@ function recoveryIncludes(draft) {
         .some((entry) => entry.content === draft);
 }
 
+// UPD-10. Recover an edit on launch so even a slow runner has unsaved
+// work when the four-second update check fires. Use the desktop updater.
+async function updater(page) {
+    const url = base + "?fakefs=1&cli=" + encodeURIComponent(ideas);
+    await page.goto(url);
+    await fileButton(page, "Ideas.md").waitFor();
+    const original = await disk(page, ideas);
+    const edit = "Still writing — café";
+    const draft = original + edit;
+    await button(page, "Edit mode").click();
+    await editorText(page, "Build a better");
+    await page.locator(".cm-content:visible").first().press("ControlOrMeta+End");
+    await page.keyboard.insertText(edit);
+    await page.waitForFunction(recoveryIncludes, draft);
+
+    await page.goto(url + "&update=1");
+    const offer = page.getByRole("dialog", { name: "Update available", exact: true });
+    const prompt = page.getByRole("alertdialog", { name: "Unsaved Changes", exact: true });
+    await focused(offer);
+    await page.evaluate(() => { window.__fakefs.updateFails = true; });
+    await button(offer, "Update now").click();
+    await focused(prompt);
+    await prompt.getByText("Ideas.md", { exact: true }).waitFor();
+    await button(prompt, "Don't Save").click();
+    await offer.getByRole("alert").filter({ hasText: "The installer could not be started" }).waitFor();
+    assert.equal(await page.evaluate(recoveryIncludes, draft), true, "A failed install must restore recovery");
+    await verifyDisk(page, ideas, original);
+    await capture(page, "updater-failed");
+
+    // Discard only authorized the failed attempt. Enable autosave while
+    // the new decision holds it paused so the next write needs no keystroke.
+    await button(offer, "Try Again").click();
+    await focused(prompt);
+    await page.evaluate(() => {
+        localStorage.setItem("paperling:autoSave", "true");
+        window.dispatchEvent(new CustomEvent("paperling:autosave-toggle", { detail: { enabled: true } }));
+    });
+    await button(prompt, "Cancel").click();
+    await prompt.waitFor({ state: "hidden" });
+    await offer.waitFor({ state: "hidden" });
+    await page.waitForFunction(({ path, draft }) => window.__fakefs.read(path) === draft, { path: ideas, draft });
+    await button(page.locator("footer"), "Saved").waitFor();
+    await verifyDisk(page, ideas, draft);
+    const commands = await page.evaluate(() => window.__fakefs.log.map(({ cmd }) => cmd)
+        .filter(cmd => cmd.startsWith("plugin:updater|") || cmd.startsWith("plugin:process|") || cmd === "save_file"));
+    assert.deepEqual(commands, ["plugin:updater|check", "plugin:updater|download", "plugin:updater|install", "save_file"]);
+}
+
 async function firstNote(page) {
     await page.goto(base + "?fakefs=1&store=1");
     const welcome = page.getByRole("heading", { level: 1, name: "Paperling", exact: true });
@@ -1974,6 +2022,7 @@ try {
     browser = await chromium.launch({ channel: "chrome" });
     if (app) {
         await scenario("desktop", 1280, 800, desktop);
+        await scenario("updater", 1024, 768, updater);
         await scenario("first-note", 800, 720, firstNote);
         await scenario("tabs", 1280, 800, tabs);
         for (const format of ["html", "docx"]) {
