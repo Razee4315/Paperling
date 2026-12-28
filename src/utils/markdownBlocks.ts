@@ -50,7 +50,10 @@ const HTML_CLOSE = new RegExp(`</(${HTML_CONTAINERS})\\s*>`, "gi");
 const BLOCK_TAG = /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t>]|\/>|$)/i;
 // Require a tag-name boundary so <https://…> and <name@example.com>
 // stay ordinary Markdown. Quoted attributes can contain angle brackets.
-const TAG_LINE = /^<\/?[a-z][a-z0-9-]*(?:[ \t](?:[^<>"']|"[^"]*"|'[^']*')*)?\/?>$/i;
+const OPEN_TAG_LINE = /^<[a-z][a-z0-9-]*(?:[ \t](?:[^<>"']|"[^"]*"|'[^']*')*)?\/?>$/i;
+// PERF-D6. A complete closing tag allows only whitespace after its name.
+const CLOSE_TAG_LINE = /^<\/[a-z][a-z0-9-]*[ \t]*>$/i;
+const CODE_INDENT = /^(?: {4}| {0,3}\t)/;
 const PARAGRAPH_END = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|(?:=+|-+)[ \t]*$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|(?:-[ \t]*){3,}$)/;
 
 function htmlBlockEnd(trimmed: string, blockStart: boolean): RegExp | "blank" | null {
@@ -59,7 +62,8 @@ function htmlBlockEnd(trimmed: string, blockStart: boolean): RegExp | "blank" | 
     if (trimmed.startsWith("<?")) return /\?>/;
     if (trimmed.startsWith("<![CDATA[")) return /\]\]>/;
     if (/^<![a-z]/i.test(trimmed)) return />/;
-    return BLOCK_TAG.test(trimmed) || (blockStart && TAG_LINE.test(trimmed)) ? "blank" : null;
+    if (BLOCK_TAG.test(trimmed)) return "blank";
+    return blockStart && (OPEN_TAG_LINE.test(trimmed) || CLOSE_TAG_LINE.test(trimmed)) ? "blank" : null;
 }
 
 /** 32-bit FNV-1a; only used for React keys, so collisions merely cost a re-render. */
@@ -129,6 +133,9 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
     let htmlEnd: RegExp | "blank" | null = null;
     let htmlDepth = 0;
     let lastTextLine = -2;
+    let hasListItem = false;
+    // A render chunk can group distinct Markdown blocks, even without a gap.
+    const atBlockStart = (i: number) => lastTextLine !== i - 1 || PARAGRAPH_END.test(lines[i - 1]);
     let start = -1; // first line of the current block, -1 = between blocks
 
     for (let i = 0; i < lines.length; i++) {
@@ -139,6 +146,7 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
         if (start === -1) {
             if (blank) continue;
             start = i;
+            hasListItem = false;
         }
 
         // PERF-D4. A literal footnote in a code example must not force
@@ -161,16 +169,23 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
         // Still track outer containers such as <details> across blank lines.
         if (htmlEnd === "blank" && blank) htmlEnd = null;
         if (!htmlEnd && /^ {0,3}</.test(line)) {
-            // A render chunk can group distinct Markdown blocks. A complete
-            // tag after a heading or code block starts HTML even without a gap.
-            const blockStart = lastTextLine !== i - 1 || PARAGRAPH_END.test(lines[i - 1]);
-            htmlEnd = htmlBlockEnd(trimmed, blockStart);
+            htmlEnd = htmlBlockEnd(trimmed, atBlockStart(i));
+            // Four columns in a loose list can still be paragraph text.
+            // A complete tag following that text cannot interrupt it. Let
+            // the full parser decide this rare case without guessing where
+            // nested items end or splitting a following fence in two.
+            if (hasListItem && htmlEnd === "blank" && !BLOCK_TAG.test(trimmed) &&
+                i > start && CODE_INDENT.test(lines[i - 1])) return null;
         }
         if (htmlEnd) {
             if (htmlEnd === "blank") htmlDepth = Math.max(0, htmlDepth + htmlDepthDelta(line));
             else if (htmlEnd.test(line)) htmlEnd = null;
             continue;
         }
+        // PERF-D6. Indented code leaves the next unindented tag free to
+        // start HTML. Four columns within a paragraph still continue it.
+        if (!blank && CODE_INDENT.test(line) && atBlockStart(i)) continue;
+        if (!hasListItem && LIST_ITEM.test(trimmed)) hasListItem = true;
         const open = line.match(FENCE_OPEN);
         if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
             fence = {

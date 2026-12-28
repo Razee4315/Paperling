@@ -2435,7 +2435,9 @@ function CodeEditorImpl({
             {reviewRequested && !reviewActive && <div role="status" className="p-2 text-sm">{tr("common.loading")}</div>}
             {reviewHost && reviewBar ? createPortal(reviewBar, reviewHost) : reviewBar}
             {showToolbar && !reviewRequested && !isHtmlDoc && (
-                <FormatToolbar getState={getState} apply={applyResult} insert={insertAtCaret} onAIAssist={aiEnabled ? openAIBubble : undefined} />
+                <div className="format-frame">
+                    <FormatToolbar getState={getState} apply={applyResult} insert={insertAtCaret} onAIAssist={aiEnabled ? openAIBubble : undefined} />
+                </div>
             )}
             <div className="flex-1 overflow-hidden relative">
                 <div

@@ -485,11 +485,15 @@ async function desktop(page) {
     await page.waitForFunction(() => window.__fakefs.nextSave === null);
     // Exercise the real Tauri close listener during the native dialog.
     await page.evaluate(() => window.__fakefs.emit("tauri://close-requested", null));
-    await page.getByText("A save is still in progress. Try again when it finishes.", { exact: true }).first().waitFor({ state: "visible" });
+    const notices = page.locator("[data-toast-stack]");
+    const pending = notices.getByText("A save is still in progress. Try again when it finishes.", { exact: true });
+    await pending.waitFor({ state: "visible" });
     assert.equal(await page.locator('[aria-modal="true"]').count(), 1, "Close must not open a second dialog");
     assert.equal(await disk(page, copy), undefined);
     assert.ok(await conflict.isVisible());
     await page.evaluate(() => { window.finishConflictPicker(); delete window.finishConflictPicker; });
+    await notices.getByText("Copy saved — the conflicted file is untouched", { exact: true }).waitFor();
+    assert.equal(await pending.count(), 0, "A completed copy must retire its pending notice");
     const copyBytes = await verifyDisk(page, copy, saved + change);
     const originalBytes = await verifyDisk(page, note, external);
     assert.ok(await conflict.isVisible(), "Saving a copy must leave the conflict open");
@@ -780,6 +784,35 @@ async function tabs(page) {
     await checkCloseFeedback(tab("Close Welcome.md"), "tabs-inactive-close", { inactive: true });
     assert.equal(await fileStrip(page).locator("[data-tab-id]").count(), 2);
     assert.equal(await other.getAttribute("aria-current"), "page", "Pressing Close must leave selection unchanged");
+
+    // MODE-10. The code span folds to the spelling of a link destination
+    // and title. A keystroke in Edit must never overwrite the hidden URL.
+    const path = "C:\\Notes\\Guard.md";
+    const source = '# Guard\n\n`(draft\n"memo")` [See](draft "memo")\n';
+    await page.evaluate(({ path, source }) => {
+        window.__fakefs.write(path, source);
+        window.__fakefs.nextOpen = [path];
+    }, { path, source });
+    await button(page, "Open file").click();
+    await tab("Guard.md").waitFor();
+    const code = page.locator("[data-preview-pane] p code").filter({ hasText: '(draft "memo")' });
+    await code.waitFor();
+    await code.evaluate(async (el) => {
+        const changed = new Promise((done) => document.addEventListener("selectionchange", () => done(), { once: true }));
+        const selection = window.getSelection();
+        selection.setBaseAndExtent(el.firstChild, 1, el.firstChild, 6);
+        await changed;
+    });
+    assert.equal(await page.evaluate(() => window.getSelection().toString()), "draft");
+    await button(page, "Edit mode").click();
+    await checkCaret("Guard.md", "Edit mode", 3, 3);
+    await focused(editor);
+    assert.ok(await page.evaluate(() => window.getSelection().isCollapsed));
+    await page.keyboard.insertText("!");
+    await editorText(page, "(!draft");
+    await button(page, saveNow).press("Enter");
+    await button(page, "Saved").waitFor();
+    await verifyDisk(page, path, source.replace("(draft", "(!draft"));
 }
 
 async function settings(page) {
@@ -1425,6 +1458,24 @@ async function reviewAI(page, split = false) {
     if (!split) assert.ok(documentArea.width >= 320 && documentArea.height >= 155 &&
         documentArea.bottom <= assistant.top + 1, "The document should stay readable above AI");
     await bounds(button(page, "Close Ideas.md"), { minimum: 24 });
+    if (split) {
+        // RLL-16. At 20% beside the AI panel the formatting strip used
+        // ten rows. Check the real Tab order all the way across one row.
+        const strip = page.locator("main [data-split-left] .format-toolbar");
+        const tools = strip.getByRole("button");
+        const frame = await bounds(strip, { hit: false });
+        assert.ok(frame.height <= 56 && frame.width < 120, "Leave room below the narrow toolbar to edit");
+        assert.equal(await tools.count(), 16);
+        await tools.first().focus();
+        for (const [i, tool] of (await tools.all()).entries()) {
+            if (i) await page.keyboard.press("Tab");
+            await focused(tool);
+            await bounds(tool, { parent: frame, minimum: 24 });
+        }
+        assert.ok(await strip.evaluate((el) => el.scrollLeft > 0));
+        await tools.first().focus();
+        await panel.getByRole("textbox", { name: "Describe the change…" }).focus();
+    }
     await capture(page, prefix + "-compose", { assistant, documentArea });
     await button(panel, "Send").click();
     const reject = button(page, "Reject remaining");

@@ -95,6 +95,31 @@ describe("splitMarkdownBlocks (PERF-02)", () => {
         },
     );
 
+    it.each(["    code", "\tcode", "  \tcode\n    second"])(
+        "keeps cross-section footnotes when HTML follows indented code %j (PERF-D6)", (code) => {
+            const note = "Read[^x]\n\n# H\n\n" + code + "\n<span>\n~~~\n</span>\n\n[^x]: real";
+            expect(splitMarkdownBlocks(note)).toBeNull();
+        },
+    );
+
+    it.each(["</span extra>", "</span/>", "text\n    continuation\n<span>", "text\n\tcontinuation\n<span>"])(
+        "keeps a fenced heading literal after %j with default grouping (PERF-D6)", (prefix) => {
+            const example = prefix + "\n~~~\n\n# literal\n\n~~~";
+            expect(splitMarkdownBlocks(example)?.map((block) => block.text)).toEqual([example]);
+        },
+    );
+
+    it("allows whitespace after the name of a complete closing tag", () => {
+        expect(splitMarkdownBlocks("Read[^x]\n\n# H\n</span  >\n~~~\n\n[^x]: real")).toBeNull();
+    });
+
+    it("leaves a tag after an ambiguous loose-list continuation to the full parser", () => {
+        const note = "- item\n\n    continuation\n  <span>\n~~~\n\n# literal\n\n~~~";
+        expect(splitMarkdownBlocks(note)).toBeNull();
+        expect(splitMarkdownBlocks(note, 0)).toBeNull();
+        expect(texts("- item\n\n    continuation\n\n# Real")).toEqual(["- item\n\n    continuation", "# Real"]);
+    });
+
     it.each(["<https://example.com>", "<name@example.com>", "<span>inline</span>", "text\n<span>"])(
         "recognizes a real fence after %s", (text) => {
             const example = text + "\n~~~\n\n[^x]: literal\n~~~";

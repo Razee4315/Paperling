@@ -47,6 +47,38 @@ it("keeps the existing stack when a confirmation cannot displace any error", () 
     expect(result.current.toasts).toBe(errors);
 });
 
+it.each(["saved", "failed", "cancelled"])("retires only the pending notice when a conflict copy is %s (TOAST-03)", (outcome) => {
+    const { result } = renderHook(() => useToast());
+    const copy = Symbol();
+    act(() => {
+        result.current.showToast("Another notice", "info");
+        result.current.showToast("Other file", "success");
+        result.current.showToast("Save in progress", "info", copy);
+    });
+    act(() => {
+        result.current.showToast("Save in progress", "info", copy);
+        result.current.dismissInfo(copy);
+        if (outcome === "saved") result.current.showToast("Copy saved", "success");
+        if (outcome === "failed") result.current.showToast("Copy failed", "error");
+    });
+    const expected = ["Another notice", "Other file"];
+    if (outcome !== "cancelled") expected.push(outcome === "saved" ? "Copy saved" : "Copy failed");
+    expect(result.current.toasts.map((item) => item.message)).toEqual(expected);
+});
+
+it("keeps a save warning renewed by a different operation before the copy finishes", () => {
+    const { result } = renderHook(() => useToast());
+    const copy = Symbol();
+    act(() => result.current.showToast("Save in progress", "info", copy));
+    const original = result.current.toasts;
+    act(() => {
+        result.current.showToast("Save in progress", "info");
+        result.current.dismissInfo(copy);
+    });
+    expect(result.current.toasts).toHaveLength(1);
+    expect(result.current.toasts[0].id).toBe(original[0].id);
+});
+
 it("ignores a queued expiry in the same batch as a refresh, then expires the latest message", () => {
     vi.useFakeTimers();
     const { result } = renderHook(() => useToast());

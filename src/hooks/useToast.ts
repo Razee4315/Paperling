@@ -6,6 +6,8 @@ export interface ToastItem {
     id: number;
     /** Renew the timer without remounting a focused Dismiss button. */
     refreshed?: number;
+    /** The latest operation that asked to display this notice. */
+    owner?: symbol;
     message: string;
     type: ToastType;
     /** Time (ms) the toast stays fully visible before fading out. */
@@ -37,14 +39,14 @@ export function useToast() {
     const [toasts, setToasts] = useState<ToastItem[]>([]);
     const nextId = useRef(0);
 
-    const showToast = useCallback((message: string, type: ToastType = "success") => {
+    const showToast = useCallback((message: string, type: ToastType = "success", owner?: symbol) => {
         const id = nextId.current++;
         setToasts((prev) => {
             const duplicate = prev.findIndex((item) => item.type === type && item.message === message);
             if (duplicate >= 0) {
-                return prev.map((item, i) => i === duplicate ? { ...item, refreshed: id } : item);
+                return prev.map((item, i) => i === duplicate ? { ...item, refreshed: id, owner } : item);
             }
-            const next: ToastItem[] = [...prev, { id, message, type, duration: toastDuration(message, type) }];
+            const next: ToastItem[] = [...prev, { id, message, type, owner, duration: toastDuration(message, type) }];
             if (next.length > MAX_TOASTS) {
                 // A refreshed row can be first on screen and still be the newest.
                 // Evict the oldest non-error first, then the oldest error.
@@ -70,5 +72,14 @@ export function useToast() {
         });
     }, []);
 
-    return { toasts, showToast, dismissToast };
+    // TOAST-03. Another save can renew the same row before cleanup runs.
+    // Match the operation that last showed it, even across a language switch.
+    const dismissInfo = useCallback((owner: symbol) => {
+        setToasts((prev) => {
+            const next = prev.filter((item) => item.type !== "info" || item.owner !== owner);
+            return next.length === prev.length ? prev : next;
+        });
+    }, []);
+
+    return { toasts, showToast, dismissToast, dismissInfo };
 }

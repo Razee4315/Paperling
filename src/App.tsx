@@ -381,7 +381,7 @@ function AppContent() {
   const [previewLine, setPreviewLine] = useState(1);
 
   // Toast notifications (state + show/hide helpers live in a hook).
-  const { toasts, showToast, dismissToast } = useToast();
+  const { toasts, showToast, dismissToast, dismissInfo } = useToast();
 
   // ===== Mobile shell state =====
   // The app-private notes root (Android scoped storage: OS-picked files are
@@ -902,12 +902,12 @@ function AppContent() {
   }, []);
   // A conflict copy never retargets a tab. It still owns its picker
   // and any Downloads write until there is a final receipt. EXT-02.
-  const copyingConflict = useRef(false);
+  const copyingConflict = useRef<symbol | undefined>(undefined);
   const saveStillPending = useCallback(() => {
     if (!copyingConflict.current && !isSaving()) return false;
-    showToast(t("toast.saveInProgress"), "info");
+    showToast(t("toast.saveInProgress"), "info", copyingConflict.current);
     return true;
-  }, [isSaving, showToast]);
+  }, [isSaving, showToast, t]);
 
   const showUnsavedBeforeClose = windowClose?.phase === "prompt";
   const cancelWindowClose = useCallback(() => {
@@ -1089,11 +1089,13 @@ function AppContent() {
     const copyName = (fileName ?? "Untitled.md").replace(/(\.[^.]*)?$/, (ext) => ` (copy)${ext || ".md"}`);
     const text = getLiveNote();
     if (copyingConflict.current) {
-      showToast(t("toast.saveInProgress"), "info");
+      saveStillPending();
       return;
     }
-    copyingConflict.current = true;
+    const copy = Symbol("conflict copy");
+    copyingConflict.current = copy;
     let selected: string | null = null;
+    let receipt: [string, "success" | "error"] | undefined;
     try {
       selected = await promptForSavePath(copyName, dirOf(filePath));
       if (!selected) return;
@@ -1101,26 +1103,28 @@ function AppContent() {
       if (dlCopyName !== null) {
         const normalizedName = normalizeMarkdownFileName(dlCopyName || copyName);
         const res = await saveToDownloads(normalizedName, text, isHtmlPath(normalizedName) ? "text/html" : "text/markdown", false);
-        if (!res.ok) {
-          showToast(res.error || t("toast.couldNotSaveCopy"), "error");
-          return;
-        }
-        showToast(t("toast.copySavedConflict"), "success");
+        receipt = res.ok
+          ? [t("toast.copySavedConflict"), "success"]
+          : [res.error || t("toast.couldNotSaveCopy"), "error"];
         return;
       }
       if (samePath(selected, filePath) || getOpenBuffer(selected) !== null) {
-        showToast(t("toast.targetOpen", { name: selected }), "error");
+        receipt = [t("toast.targetOpen", { name: selected }), "error"];
         return;
       }
       // A conflict copy is always new, even through an alias of the original.
       await saveTextFile(selected, text, { createOnly: true });
-      showToast(t("toast.copySavedConflict"), "success");
+      receipt = [t("toast.copySavedConflict"), "success"];
     } catch (err) {
-      showToast(describeFileError(err, selected ?? copyName, "save"), "error");
+      receipt = [describeFileError(err, selected ?? copyName, "save"), "error"];
     } finally {
-      copyingConflict.current = false;
+      copyingConflict.current = undefined;
+      // TOAST-03. Retire our pending notice before adding the receipt,
+      // so a full stack doesn't evict an unrelated message to fit it.
+      if (!isSaving()) dismissInfo(copy);
+      if (receipt) showToast(...receipt);
     }
-  }, [fileName, filePath, getLiveNote, getOpenBuffer, promptForSavePath, showToast]);
+  }, [dismissInfo, fileName, filePath, getLiveNote, getOpenBuffer, isSaving, promptForSavePath, saveStillPending, showToast, t]);
 
   const handleDiscardAndCloseWindow = useCallback(() => {
     if (windowClose?.phase !== "prompt" || !windowClose.current()) return;

@@ -1185,6 +1185,13 @@ html.mobile .find-bar button {
   html.mobile.kb-open [data-note-sidebar="outline"] [role="status"] img { display: none; }
 }
 
+/* RLL-16. Measure the toolbar alone. The editor also contains fixed
+   popovers that must stay positioned relative to the window. */
+.format-frame {
+  flex: none;
+  container: format-frame / inline-size;
+}
+
 /* Gaps identify groups at compact widths. Only draw dividers when even
    the full set fits on one line. A divider can never wrap by itself. */
 .format-toolbar {
@@ -1225,6 +1232,30 @@ html.mobile .find-bar button {
 .format-toolbar button:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: -3px;
+}
+
+/* A narrow split with a panel open can otherwise spend ten rows on
+   formatting. Keep a visible scrollbar for mouse users and let Tab
+   scroll the focused control into view. */
+@container format-frame (max-width: 280px) {
+  html:not(.mobile) .format-toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-inline: contain;
+    scroll-padding-inline: 8px;
+    scrollbar-width: thin;
+  }
+
+  html:not(.mobile) .format-group {
+    flex-wrap: nowrap;
+    max-width: none;
+  }
+
+  html.touch:not(.mobile) .format-toolbar button {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 /* Formatting toolbar: one horizontally scrollable strip of 44px buttons —
@@ -2279,7 +2310,8 @@ html:not(.mobile) [data-split-left] .cm-scroller {
 }
 
 @container source-pane (max-width: 144px) {
-  .cm-editor .cm-gutters .cm-lineNumbers { display: none; }
+  /* CodeMirror sets display: flex !important on each gutter. */
+  .cm-editor .cm-gutters .cm-lineNumbers { display: none !important; }
 }
 
 /* The current-line band runs the full width of the pane, so it joins the line

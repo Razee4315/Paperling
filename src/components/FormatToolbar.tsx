@@ -117,7 +117,16 @@ export const FormatToolbar = memo(function FormatToolbar({ getState, apply, inse
     return (
         // RLL-15. Let whole groups wrap first. Keep Assist with the insert
         // tools so a lone final action cannot create an extra line.
-        <div className="format-toolbar @container flex flex-wrap items-center px-2 py-px min-h-9 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] no-select shrink-0">
+        <div
+            className="format-toolbar @container flex flex-wrap items-center px-2 py-px min-h-9 bg-[var(--bg-secondary)] border-b border-[var(--border-subtle)] no-select shrink-0"
+            onFocus={({ currentTarget, target }) => {
+                // RLL-16. Native Tab scrolling can leave part of a 44px
+                // touch button outside the strip on a narrow split.
+                if (currentTarget.scrollWidth > currentTarget.clientWidth) {
+                    target.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: "instant" });
+                }
+            }}
+        >
             <div className="format-group">
                 <ToolButton icon="format_h1" title={t("formatToolbar.heading1")} onClick={heading(1)} />
                 <ToolButton icon="format_h2" title={t("formatToolbar.heading2")} onClick={heading(2)} />

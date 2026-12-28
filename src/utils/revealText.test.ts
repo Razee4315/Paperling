@@ -28,14 +28,46 @@ describe("verified Reader selections (MODE-08)", () => {
         const block = "`draft\nmemo` " + link;
         const paragraph = document.createElement("p");
         paragraph.dataset.sourceLine = "1";
+        paragraph.dataset.sourceEndLine = "2";
         paragraph.innerHTML = "<code>draft memo</code> " + rendered;
         const node = paragraph.querySelector("code")!.firstChild!;
         const range = document.createRange();
         range.setStart(node, 0);
         range.setEnd(node, 5);
         const selection = readerCue(range, "draft", 2);
-        expect(selection).toEqual({ run: "draft memo", offset: 0, endLine: 2 });
+        expect(selection).toBeNull();
         expect(readerRange(block, "draft", selection)).toEqual({ from: 0, to: 0 });
+        // A caller with a literal cue must also be safe without DOM context.
+        expect(readerRange(block, "draft", cue("draft memo"))).toEqual({ from: 0, to: 0 });
+    });
+
+    it.each([
+        ['(draft "memo")', '[See](draft "memo")'],
+        ["[draft memo]", "[See][draft memo]"],
+        ["[draft memo]", "![draft memo](map.png)"],
+        ["[draft memo|See]", "[[draft memo|See]]"],
+    ])("rejects a delimiter split across the start of the run in %s and %s", (run, target) => {
+        const block = "`" + run.replace(" ", "\n") + "` " + target;
+        expect(readerRange(block, "draft", cue(run, 1))).toEqual({ from: 0, to: 0 });
+    });
+
+    it("does not treat previous inline code as an outer link", () => {
+        const block = '`]((` `draft\nmemo` [See](/x "))) draft memo")';
+        expect(readerRange(block, "draft", cue("draft memo"))).toEqual({ from: 0, to: 0 });
+    });
+
+    it.each([
+        { html: "<p><code>draft</code></p>", end: 1 },
+        { html: "<pre><code><span>draft</span></code></pre>", end: 3 },
+    ])("preserves unambiguous code in $html regardless of the source offset", ({ html, end }) => {
+        const host = document.createElement("div");
+        host.innerHTML = html;
+        const block = host.firstElementChild!;
+        block.setAttribute("data-source-line", "1");
+        block.setAttribute("data-source-end-line", String(end));
+        const range = document.createRange();
+        range.selectNodeContents(block.querySelector("span") ?? block.querySelector("code")!);
+        expect(readerCue(range, "draft", end + 42)).toEqual({ run: "draft", offset: 0, endLine: end + 42 });
     });
 
     it("never places the selection inside a target when a whole run looks like a link", () => {

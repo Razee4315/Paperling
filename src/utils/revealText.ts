@@ -27,7 +27,14 @@ export function readerCue(range: Range, text: string, endLine: number): ReaderSe
     const run = node.textContent ?? "";
     // Two distinct Markdown strings can render identically. A unique
     // literal in the source alone would then choose the wrong occurrence.
-    const visible = node.parentElement?.closest("[data-source-line]")?.textContent ?? "";
+    const source = node.parentElement?.closest("[data-source-line]");
+    // MODE-10. Markdown folds newlines inside an inline code span. Its
+    // one literal match might be a link target elsewhere in the paragraph.
+    // Compare the two local coordinates, before any frontmatter/chunk offset.
+    const code = node.parentElement?.closest("code");
+    if (code && !code.closest("pre") &&
+        Number(source?.getAttribute("data-source-end-line")) > Number(source?.getAttribute("data-source-line"))) return null;
+    const visible = source?.textContent ?? "";
     const occurrence = visible.indexOf(run);
     if (!run || occurrence < 0 || occurrence !== visible.lastIndexOf(run)) return null;
     const selected = run.slice(from, to);
@@ -46,6 +53,7 @@ function insideLinkTarget(before: string): boolean {
         const ch = before[i];
         if (ch === "(" && (depth || before[i - 1] === "]")) depth++;
         else if (depth && ch === ")") depth--;
+        else if (depth && ch === "`") return true; // The apparent opener may itself be in code.
         else if (depth && ch === "<") return true; // Angle destinations can contain unbalanced parentheses.
         else if (depth === 1 && (ch === '"' || ch === "'") && /\s/.test(before[i - 1])) {
             i = before.indexOf(ch, i + 1);
@@ -71,11 +79,11 @@ export function readerRange(block: string, text: string, cue: ReaderSelection["c
     }
     const { run, offset } = cue;
     if (!run || !Number.isInteger(offset) || offset < 0 || run.slice(offset, offset + text.length) !== text) return start;
-    // An inline code span can itself look like an entire link after
-    // whitespace folding. Its only literal match may include hidden syntax.
-    if (/\[\[|!\[|\]\(|\]\[/.test(run)) return start;
     const at = block.indexOf(run);
     if (at < 0 || block.lastIndexOf(run) !== at) return start;
+    // A run can include a whole link or start halfway through a two-
+    // character delimiter. Include the preceding character in this check.
+    if (/\[\[|!\[|\]\(|\]\[/.test(block.slice(Math.max(0, at - 1), at + run.length))) return start;
     const before = block.slice(0, at);
     if (before.lastIndexOf("[[") > before.lastIndexOf("]]") || insideLinkTarget(before)) return start;
     // MODE-09. A code span folds line breaks to spaces. Its only literal
