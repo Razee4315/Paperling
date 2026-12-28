@@ -61,6 +61,25 @@ describe("renderedPlainText (COPY-03)", () => {
             '<table><tr><td>A</td><td>B</td></tr></table><pre><code>  alpha\n\n  beta</code></pre>';
         expect(renderedPlainText(html)).toBe("Title\nHello world\nnext!\nA\tB\n  alpha\n\n  beta");
     });
+    it("preserves edge cells without copying indentation between HTML cells", () => {
+        const html = "<table>\n  <tr>\n    <th></th>\n    <th>A|B</th>\n    <th></th>\n  </tr>\n" +
+            "  <tr><td>1</td><td></td><td>3</td></tr>\n</table>";
+        expect(renderedPlainText(html)).toBe("\tA|B\t\n1\t\t3");
+        expect(renderedPlainText("<table><tr><td></td><td></td></tr></table>")).toBe("\t");
+    });
+
+    it("discards formatting tabs while keeping cell separators outside paragraph wrappers", () => {
+        expect(renderedPlainText("<div>\n\t<p>A</p>\n\t<p>B</p>\n</div>")).toBe("A\nB");
+        const row = "<tr><td>\n\t<p>A</p>\n</td><td><div>B</div></td><td>C</td></tr>";
+        expect(renderedPlainText("<table>" + row + "</table>")).toBe("A\tB\tC");
+    });
+
+    it("strips synthetic block boundaries but keeps code edge newlines", () => {
+        const html = "<pre><code>\n  <span>alpha</span>\n\n</code></pre>";
+        expect(renderedPlainText(html)).toBe("\n  alpha\n\n");
+        expect(renderedPlainText("<p>before</p>" + html)).toBe("before\n\n  alpha\n\n");
+    });
+
     it("copies task states and one readable copy of a formula", () => {
         expect(renderedPlainText('<li><input type="checkbox" checked>done</li><li><input type="checkbox">open</li>')).toBe("[x] done\n[ ] open");
         expect(renderedPlainText('<span class="katex"><span>x<annotation encoding="application/x-tex">x^2</annotation></span><span aria-hidden="true">x2</span></span>')).toBe("x^2");

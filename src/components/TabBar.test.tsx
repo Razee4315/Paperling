@@ -54,6 +54,9 @@ describe("TabBar unsaved indicator", () => {
         expect(bullet("notes.md").textContent).toBe("•");
         expect(bullet("notes.md").className).not.toContain("invisible");
         expect(bullet("other.md").className).toContain("invisible");
+        const close = screen.getByRole("button", { name: "Close notes.md" });
+        expect(close.querySelector("[data-dot]")).toBeNull();
+        expect(close).toHaveTextContent("close");
         expect(screen.getByText("notes.md")).toBeInTheDocument();
 
         // Accessible name exposes unsaved state for screen readers.

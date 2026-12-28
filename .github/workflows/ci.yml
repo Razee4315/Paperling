@@ -106,6 +106,24 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
 
+      # OSV also scans dormant entries in Cargo.lock. Check normal and build
+      # edges independently for each shipped target (RUSTSEC-2026-0724).
+      - name: Verify the active D-Bus stacks
+        if: ${{ !cancelled() && matrix.platform == 'ubuntu-24.04' && steps.frontend.outcome == 'success' }}
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-pc-windows-msvc \
+                        x86_64-apple-darwin aarch64-apple-darwin aarch64-linux-android; do
+            echo "D-Bus dependencies for $target"
+            tree=$(cargo tree --locked --target "$target" --edges normal,build --prefix none)
+            grep -E '^(zbus|zbus_names|zvariant|dbus-secret-service|secret-service) v' <<< "$tree" | sort -u || true
+            if grep -q '^zbus v4\.' <<< "$tree"; then
+              echo "::error::zbus 4 is active on $target. Review RUSTSEC-2026-0724 before shipping."
+              exit 1
+            fi
+          done
+
       - name: Set up Node for third-party notices
         if: ${{ !cancelled() && matrix.platform == 'ubuntu-24.04' && steps.frontend.outcome == 'success' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -126,6 +144,10 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      - name: Check the bundled notices match the lockfiles
+        if: ${{ !cancelled() && steps.notices.outcome == 'success' }}
+        run: git diff --exit-code -- src/assets/third-party-notices.txt
+
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -140,6 +162,12 @@ jobs:
       - run: bun install --frozen-lockfile
       - working-directory: scripts/browser
         run: bun install --frozen-lockfile --ignore-scripts
+      - name: Provide East Asian fonts for language and UTF-8 checks
+        run: |
+          if ! fc-list :lang=zh | grep -q .; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fi
       - name: Exercise desktop and mobile layouts with fixture files
         id: smoke
         timeout-minutes: 12

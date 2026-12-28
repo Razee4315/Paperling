@@ -28,34 +28,60 @@ export function renderedPlainText(html: string): string {
     root.querySelectorAll("img").forEach((node) => node.replaceWith(node.alt));
     root.querySelectorAll('input[type="checkbox"]').forEach((node) => node.replaceWith(node.hasAttribute("checked") ? "[x] " : "[ ] "));
     root.querySelectorAll("br").forEach((node) => node.replaceWith("\n"));
-    root.querySelectorAll("td, th").forEach((node) => { if (node.nextElementSibling) node.after("\t"); });
+    // Whitespace between cells is HTML formatting. Tabs *between* our
+    // rendered cells carry information, including an empty first/last cell.
+    root.querySelectorAll("table, thead, tbody, tfoot, tr").forEach((part) => {
+        for (const child of Array.from(part.childNodes)) {
+            if (child.nodeType === Node.TEXT_NODE && !child.textContent?.trim()) child.remove();
+        }
+    });
+    const separators = new WeakSet<Node>();
+    root.querySelectorAll("td, th").forEach((node) => {
+        if (!node.nextElementSibling) return;
+        const tab = document.createTextNode("\t");
+        separators.add(tab);
+        node.after(tab);
+    });
     root.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, dt, dd, tr, pre, blockquote, hr, div, section, summary").forEach((node) => {
+        if (node.parentElement?.closest("pre")) return;
+        const cell = node.parentElement;
+        if (cell?.matches("td, th") && cell.childElementCount === 1 &&
+            Array.from(cell.childNodes).every((n) => n === node || !n.textContent?.trim())) {
+            // A paragraph wrapping the whole cell isn't a second row.
+            if (node.matches("p, div")) {
+                for (const n of Array.from(cell.childNodes)) if (n !== node) n.remove();
+                return;
+            }
+        }
         node.before("\n");
         node.after("\n");
     });
     // Do not collapse indentation or blank lines in fenced code.
     const chunks: string[] = [];
     let outside = "";
-    const flush = () => {
+    const flush = (last = false) => {
         if (outside) {
             const lines = outside.split("\n");
-            chunks.push(lines.map((line, i) => {
+            let value = lines.map((line, i) => {
                 if (i > 0) line = line.trimStart();
                 return i < lines.length - 1 ? line.trimEnd() : line;
-            }).join("\n").replace(/\n+/g, "\n"));
+            }).join("\n").replace(/\n+/g, "\n");
+            if (chunks.length === 0) value = value.replace(/^\n+/, "");
+            if (last) value = value.replace(/\n+$/, "");
+            if (value) chunks.push(value);
         }
         outside = "";
     };
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
         const text = walker.currentNode.textContent ?? "";
-        if (walker.currentNode.parentElement?.closest("pre")) {
+        if (separators.has(walker.currentNode) || walker.currentNode.parentElement?.closest("pre")) {
             flush();
             chunks.push(text);
         } else outside += text;
     }
-    flush();
-    return chunks.join("").replace(/^\n+|\n+$/g, "");
+    flush(true);
+    return chunks.join("");
 }
 
 export async function writeRichClipboard(html: string, text: string): Promise<void> {

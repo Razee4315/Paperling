@@ -144,7 +144,8 @@ const listeners = new Map<string, Set<number>>();
 
 interface Hooks {
     nextOpen: string[] | string | null;
-    nextSave: string | null;
+    nextSave: string | null | Promise<string | null>;
+    captureExport?: (path: string, bytes: Uint8Array) => void;
     nextAsk: boolean | null;
     latencyMs: number;
     log: { cmd: string; args: unknown }[];
@@ -349,6 +350,7 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
             err("Images are not available in the fake backend");
             break;
         case "write_export_file":
+            hooks.captureExport?.(a.path, Uint8Array.from(a.data));
             return null;
         // ---- plugins ----
         case "plugin:event|listen": {

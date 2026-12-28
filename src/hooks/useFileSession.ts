@@ -886,7 +886,9 @@ export function useFileSession({
     };
     const inUse = () => tabsRef.current.some((tab) => tab.id !== tabId && samePath(tab.filePath, path));
     if (!stillOurs()) return false;
-    if (!viaDownloads && downloads.current.has(tabId)) {
+    // A second Ctrl+S must not write to the source or disown a successful
+    // Save As while the picker, confirmation or receipt is pending.
+    if (!viaDownloads && (downloads.current.has(tabId) || (same && isReserved(tabId, originalPath)))) {
       showToast(t("toast.saveInProgress"), "info");
       return false;
     }
@@ -894,7 +896,8 @@ export function useFileSession({
       showToast(t("toast.targetOpen", { name }), "error");
       return false;
     }
-    const request = manualSaves.current.prepare(tabId, originalPath, !same);
+    const sourceKey = originalPath === null ? null : pathKey(originalPath);
+    const request = manualSaves.current.prepare(tabId, sourceKey, !same);
     let committed = false;
     if (same) request.claim();
     else pendingTargets.current.add(key);
@@ -926,7 +929,9 @@ export function useFileSession({
       });
       // Only the latest Save As can retarget a tab. An older same-file
       // write still establishes the baseline for that file.
-      if (!same) await request.waitForNewerCopies();
+      if (!same) {
+        for (let waiting = request.newerCopy(); waiting; waiting = request.newerCopy()) await waiting;
+      }
       if ((!same && !request.isCurrent()) || !stillOurs() || inUse()) {
         // The picked copy was written. Keep all current drafts and their
         // baselines in place, even if a restore/rename landed mid-write.
@@ -949,7 +954,7 @@ export function useFileSession({
       request.release(committed);
       if (!same) pendingTargets.current.delete(key);
     }
-  }, [checkTabDiskChanged, getTabSaveData, markTabSaved, parkRejectedWrite, showToast]);
+  }, [checkTabDiskChanged, getTabSaveData, isReserved, markTabSaved, parkRejectedWrite, showToast]);
 
   // Ask where an untitled buffer should live: the injected strategy when the
   // shell provides one (mobile name prompt), otherwise the OS save panel.
@@ -1030,6 +1035,9 @@ export function useFileSession({
         originalPath ? dirOf(originalPath) : lastUsedDirectory(getRecentFiles()),
       );
       if (!choice || (options.stillWanted && !options.stillWanted())) return null;
+      // The picker may resolve to the current file. Release only its own
+      // reservation so a concurrent copy still protects the source.
+      if (reservation && samePath(choice, originalPath)) retargets.current.delete(reservation);
       const path = await writeSelection(tabId, originalPath, choice, text, defaultName);
       if (path && options.announce) {
         const name = path.replace(/\\/g, "/").split("/").pop() || path;

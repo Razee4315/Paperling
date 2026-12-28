@@ -64,8 +64,8 @@ rustix = { version = "1", features = ["fs"] }
 # second app (and racing it for the session-restore state).
 tauri-plugin-single-instance = "2"
 # OS keychain for the AI API key (SECURITY-01). Pure-Rust backends: Windows
-# Credential Manager, macOS Keychain, and Linux Secret Service (zbus + crypto-rust,
-# no system C libs needed at build time). Mobile stores the key in an
+# Credential Manager, macOS Keychain, and Linux Secret Service (synchronous
+# dbus-secret-service + crypto-rust). Mobile stores the key in an
 # app-private data file instead (commands.rs) — keyring has no mobile backend.
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 # Dev-tooling bridge for UI automation (screenshots, DOM inspection) from

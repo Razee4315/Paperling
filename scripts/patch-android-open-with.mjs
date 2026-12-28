@@ -1011,8 +1011,12 @@ const ACTIVITY_BODY = `\
     return dir
   }
 
-  private fun isOpenMirror(file: File): Boolean =
-    file.absolutePath in openMirrors || canonicalPathOf(file) in openMirrors
+  private fun isOpenMirror(file: File): Boolean {
+    // Use the same cache-root aliases as eviction, including on the
+    // second check after a provider read.
+    val live = protectedMirrors()
+    return file.absolutePath in live || canonicalPathOf(file) in live
+  }
 
   // ANDR-11: a provider can rename a document without changing its URI.
   // Preserve the live path (or the most recent compatible mirror) instead
@@ -1333,10 +1337,24 @@ const ADAPTIVE_ICON_XML = `\
 </adaptive-icon>
 `;
 
+// AGP loads the app module's .pro files. The webview discovers these
+// methods by name and runtime annotation, including on an anonymous object.
+const bridgeRulesPath = join(genDir, "app", "paperling-bridge.pro");
+const bridgeRules = `-keepattributes RuntimeVisibleAnnotations
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface public <methods>;
+}
+`;
+const existingRules = existsSync(bridgeRulesPath);
+if (existingRules && lf(readTemplate(bridgeRulesPath)) !== bridgeRules) {
+    fail("Unexpected Android bridge rules. Regenerate the Android project.", "", bridgeRulesPath);
+}
+
 // All checks succeeded. Refresh generated XML even on a repeat run, e.g.
 // after an interrupted copy left old backup rules or missing round artwork.
 const xmlDir = join(resDir, "xml");
 const adaptiveDir = join(resDir, "mipmap-anydpi-v26");
+if (!existingRules) writeFileSync(bridgeRulesPath, bridgeRules, { flag: "wx" });
 mkdirSync(xmlDir, { recursive: true });
 mkdirSync(adaptiveDir, { recursive: true });
 writeFileSync(join(xmlDir, "paperling_backup_rules.xml"), BACKUP_RULES_XML);

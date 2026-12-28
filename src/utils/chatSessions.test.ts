@@ -192,6 +192,20 @@ describe("chat context", () => {
         expect(chatScope("https://example.test", null, "a")).not.toBe(chatScope("https://example.test", null, "b"));
     });
 
+    it("keeps stale answers readable without sending either half after reload", () => {
+        const first = [{ role: "user", content: "first" }, { role: "assistant", content: "ok" }] as const;
+        const last = [{ role: "user", content: "last" }, { role: "assistant", content: "done" }] as const;
+        const stored = session({ messages: [
+            ...first, { role: "user", content: "old question" },
+            { role: "assistant", content: "obsolete", excludeFromContext: true }, ...last,
+        ] });
+        const [reopened] = sanitizeSessions(JSON.parse(JSON.stringify([stored])));
+        expect(reopened.messages).toEqual(stored.messages);
+        expect(completedTurns(reopened.messages, 0)).toEqual([]);
+        expect(completedTurns(reopened.messages, 1)).toEqual(last);
+        expect(completedTurns(reopened.messages, 2)).toEqual([...first, ...last]);
+    });
+
     it("never supplies unfinished replies to a later prompt", () => {
         const pair = [{ role: "user", content: "one" }, { role: "assistant", content: "complete" }] as const;
         const rows = interruptedReply([...pair, { role: "user", content: "two" }, { role: "assistant", content: "half" }]);

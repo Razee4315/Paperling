@@ -148,8 +148,16 @@ fn prepare_store_profile(data: &std::path::Path) -> std::io::Result<()> {
         .truncate(false)
         .open(lock_path)?;
     lock.lock()?;
-    if !begin_store_profile(data)? || windows_package::another_copy_is_running() {
+    if !begin_store_profile(data)? {
         return Ok(());
+    }
+    // A recently closed website copy may still own its mutex. Give it a
+    // short grace period before handing off to a live instance.
+    if windows_package::another_copy_is_running() {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if windows_package::another_copy_is_running() {
+            return Ok(());
+        }
     }
     let mut selected = None;
     let mut import = || -> std::io::Result<()> {
@@ -157,15 +165,26 @@ fn prepare_store_profile(data: &std::path::Path) -> std::io::Result<()> {
             .map(std::path::PathBuf::from)
             .filter(|dir| dir.is_absolute())
             .ok_or_else(|| std::io::Error::other("Missing local application folder"))?;
-        attempt_import(data, &local, &mut selected, crate::commands::copy_ai_key_to_store_copy)
+        attempt_import(
+            data,
+            &local,
+            &mut selected,
+            windows_package::another_copy_is_running,
+            crate::commands::copy_ai_key_to_store_copy,
+        )
     };
     loop {
         for _ in 0..20 {
             match import() {
                 Ok(()) => return Ok(()),
-                // Only "in use by another program" passes by itself; a full disk
-                // doesn't, and trying it 20 times just keeps the window away.
-                Err(error) if !matches!(error.raw_os_error(), Some(32 | 33)) => break,
+                // Retry file sharing violations and a changing snapshot.
+                // Permanent errors (e.g. a full disk) go straight to the UI.
+                Err(error)
+                    if error.kind() != std::io::ErrorKind::Interrupted
+                        && !matches!(error.raw_os_error(), Some(32 | 33)) =>
+                {
+                    break
+                }
                 Err(_) => std::thread::sleep(std::time::Duration::from_millis(250)),
             }
         }
@@ -227,9 +246,13 @@ fn begin_store_profile(data: &std::path::Path) -> std::io::Result<bool> {
 }
 
 #[cfg(any(target_os = "windows", test))]
+mod profile;
+
+#[cfg(any(target_os = "windows", test))]
 struct ImportSource {
     profile: std::path::PathBuf,
     databases: Vec<&'static str>,
+    required: profile::Required,
     website: bool,
 }
 
@@ -240,7 +263,10 @@ fn import_source(local: &std::path::Path) -> std::io::Result<Option<ImportSource
     }
     // Recover the former Store fallback once if it contains a profile.
     // Always run in LocalState, even when the old source still exists.
-    for (folder, website) in [("com.saqla.marklite.store", false), ("com.saqla.marklite", true)] {
+    for (folder, website) in [
+        ("com.saqla.marklite.store", false),
+        ("com.saqla.marklite", true),
+    ] {
         let root = local.join(folder);
         let profile = root.join("EBWebView");
         let default = profile.join("Default");
@@ -251,22 +277,23 @@ fn import_source(local: &std::path::Path) -> std::io::Result<Option<ImportSource
             continue;
         }
         let databases = databases(&default)?;
-        let mut initialized = website;
-        if !website {
-            // An empty skeleton from an abandoned Store launch has no
-            // user data to prefer over the website profile. Preserve even
-            // unfamiliar entries when there is any doubt.
-            for name in &databases {
-                if std::fs::read_dir(default.join(name))?.next().transpose()?.is_some() {
-                    initialized = true;
-                    break;
-                }
-            }
+        if databases.is_empty() {
+            continue;
         }
-        if initialized && !databases.is_empty() {
+        let required = profile::Inventory::read(&default, &databases)?.required;
+        // Empty folders and diagnostic logs from an abandoned Store
+        // launch must not take precedence over real website settings.
+        let populated = required.iter().any(|data| {
+            !matches!(
+                data,
+                profile::Content::Current(_) | profile::Content::Manifest(_)
+            )
+        });
+        if website || populated {
             return Ok(Some(ImportSource {
                 profile,
                 databases,
+                required,
                 website,
             }));
         }
@@ -282,30 +309,44 @@ fn attempt_import(
     data: &std::path::Path,
     local: &std::path::Path,
     selected: &mut Option<ImportSource>,
+    is_running: impl Fn() -> bool,
     copy_key: impl FnOnce() -> bool,
 ) -> std::io::Result<()> {
     if selected.is_none() {
         *selected = import_source(local)?;
     }
     if let Some(source) = selected.as_ref() {
-        finish_import(data, source, copy_key)?;
+        finish_import(data, source, is_running, copy_key)?;
     }
     Ok(())
+}
+
+// A website launch between profile publication and credential adoption
+// leaves the durable key blocker in place, even if a copy already started.
+#[cfg(any(target_os = "windows", test))]
+fn copy_while_idle(is_running: impl Fn() -> bool, copy: impl FnOnce() -> bool) -> bool {
+    !is_running() && copy() && !is_running()
 }
 
 #[cfg(any(target_os = "windows", test))]
 fn finish_import(
     data: &std::path::Path,
     source: &ImportSource,
+    is_running: impl Fn() -> bool,
     copy_key: impl FnOnce() -> bool,
 ) -> std::io::Result<()> {
-    let copied_settings =
-        import_profile(&source.profile, &data.join("EBWebView"), &source.databases)?;
+    let copied_settings = import_profile(
+        &source.profile,
+        &data.join("EBWebView"),
+        &source.databases,
+        &source.required,
+        &is_running,
+    )?;
     // Only this import can pair the website's credential with the settings
     // just copied. On failure keep the marker until an explicit key change.
     // Neither a prior Store copy nor history alone carries the website's
     // server settings. Its Local Storage must actually have been copied.
-    if source.website && copied_settings && copy_key() {
+    if source.website && copied_settings && copy_while_idle(is_running, copy_key) {
         let _ = clear_key_blocker(data);
     }
     Ok(())
@@ -346,7 +387,8 @@ fn clear_staged_import(stage: &std::path::Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(stage)? {
         let entry = entry?;
         if entry.file_name() != IMPORT_MARK
-            && (entry.file_name() != "Default" || !profile_directory(&entry.path())?) {
+            && (entry.file_name() != "Default" || !profile_directory(&entry.path())?)
+        {
             return Ok(());
         }
     }
@@ -362,6 +404,8 @@ fn import_profile(
     from: &std::path::Path,
     to: &std::path::Path,
     expected: &[&str],
+    required: &profile::Required,
+    is_running: impl FnOnce() -> bool,
 ) -> std::io::Result<bool> {
     if profile_directory(to)? {
         return Err(std::io::ErrorKind::AlreadyExists.into());
@@ -376,7 +420,13 @@ fn import_profile(
     std::fs::create_dir(&unfinished)?;
     let result = (|| {
         std::fs::File::create_new(unfinished.join(IMPORT_MARK))?.sync_all()?;
-        let copied_settings = copy_profile(from, &unfinished, expected)?;
+        let copied_settings = copy_profile(from, &unfinished, expected, required)?;
+        if is_running() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "Another copy opened during import",
+            ));
+        }
         std::fs::rename(&unfinished, to)?;
         let _ = std::fs::remove_file(to.join(IMPORT_MARK));
         Ok(copied_settings)
@@ -397,57 +447,14 @@ fn copy_profile(
     from: &std::path::Path,
     to: &std::path::Path,
     expected: &[&str],
+    required: &profile::Required,
 ) -> std::io::Result<bool> {
-    let default = from.join("Default");
-    if !profile_directory(from)? || !profile_directory(&default)? {
+    if !profile_directory(from)? || expected.is_empty() {
         return Err(std::io::ErrorKind::NotFound.into());
     }
-    // Staging cleanup can take time. A database that disappeared during
-    // that step was not optional when we selected this profile.
-    if expected.is_empty() || databases(&default)? != expected {
-        return Err(std::io::Error::other("Profile changed before import"));
-    }
-    let mut copied_settings = false;
-    for &name in expected {
-        let copied = copy_tree(&default.join(name), &to.join("Default").join(name))?;
-        if name == "Local Storage" {
-            copied_settings = copied;
-        }
-    }
-    if databases(&default)? != expected {
-        return Err(std::io::Error::other("Profile changed during import"));
-    }
-    Ok(copied_settings)
-}
-
-#[cfg(any(target_os = "windows", test))]
-fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<bool> {
-    std::fs::create_dir_all(to)?;
-    let mut copied_data = false;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        let source = entry.path();
-        let meta = plain_metadata(&source)?.ok_or(std::io::ErrorKind::NotFound)?;
-        if meta.is_dir() {
-            copied_data |= copy_tree(&source, &target)?;
-        } else {
-            let copied = std::fs::copy(&source, target)?;
-            if copied != meta.len() {
-                return Err(std::io::Error::other("Profile changed during import"));
-            }
-            // Diagnostic LOG, LOCK, CURRENT and MANIFEST files alone do
-            // not qualify as settings. Only nonempty numbered LevelDB
-            // logs and tables count. JS separately checks the bound key.
-            copied_data |= copied > 0 && from.file_name().is_some_and(|n| n == "leveldb")
-                && source.file_name().and_then(|name| name.to_str())
-                    .and_then(|name| name.split_once('.')).is_some_and(|(number, ext)| {
-                        !number.is_empty() && number.bytes().all(|ch| ch.is_ascii_digit())
-                            && matches!(ext, "log" | "ldb" | "sst")
-                    });
-        }
-    }
-    Ok(copied_data)
+    let default = from.join("Default");
+    let inventory = profile::Inventory::read(&default, expected)?;
+    inventory.copy_to(&default, &to.join("Default"), expected, required)
 }
 
 #[cfg(target_os = "windows")]
@@ -594,17 +601,94 @@ mod tests {
         ));
     }
 
+    fn manifest(dir: &Path, suffix: &str) {
+        let name = format!("MANIFEST-{suffix}");
+        std::fs::write(dir.join(&name), "manifest").unwrap();
+        std::fs::write(dir.join("CURRENT"), format!("{name}\n")).unwrap();
+    }
+
+    #[test]
+    fn torn_manifest_cannot_publish_even_if_an_older_generation_remains() {
+        let dir = test_dir("manifest");
+        let storage = dir.join("com.saqla.marklite/EBWebView/Default/Local Storage/leveldb");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::write(storage.join("000001.log"), "settings").unwrap();
+        manifest(&storage, "000001");
+        let source = import_source(&dir).unwrap().unwrap();
+        assert!(begin_store_profile(&dir).unwrap());
+        let retry = || {
+            let result = finish_import(&dir, &source, || false, || panic!("invalid profile"));
+            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+            assert!(!dir.join("EBWebView").exists());
+            assert!(!dir.join("EBWebView.importing").exists());
+            assert!(!key_read_allowed(&dir));
+        };
+        let current = storage.join("CURRENT");
+        std::fs::remove_file(&current).unwrap();
+        retry();
+        for invalid in [
+            "",
+            "../MANIFEST-000001\n",
+            "MANIFEST-000001",
+            "MANIFEST-000002\n",
+        ] {
+            std::fs::write(&current, invalid).unwrap();
+            retry();
+        }
+        std::fs::write(storage.join("MANIFEST-000002"), "").unwrap();
+        retry();
+        manifest(&storage, "000002");
+        finish_import(&dir, &source, || false, || true).unwrap();
+        assert!(key_read_allowed(&dir));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_website_instance_prevents_publication_before_key_import() {
+        let dir = test_dir("handoff");
+        let storage = dir.join("com.saqla.marklite/EBWebView/Default/Local Storage/leveldb");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::write(storage.join("000001.log"), "settings").unwrap();
+        manifest(&storage, "000001");
+        let source = import_source(&dir).unwrap().unwrap();
+        assert!(begin_store_profile(&dir).unwrap());
+        let error = finish_import(
+            &dir,
+            &source,
+            || {
+                assert!(dir
+                    .join("EBWebView.importing/Default/Local Storage/leveldb/CURRENT")
+                    .is_file());
+                true
+            },
+            || panic!("website running"),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+        assert!(!dir.join("EBWebView").exists());
+        assert!(!dir.join("EBWebView.importing").exists());
+        assert!(!key_read_allowed(&dir));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn settings_and_history_are_copied_and_the_original_stays() {
         let dir = test_dir("copy");
         let (old, new) = (dir.join("old"), dir.join("new"));
         let storage = old.join("Default/Local Storage/leveldb");
         std::fs::create_dir_all(&storage).unwrap();
+        manifest(&storage, "000001");
         std::fs::write(storage.join("000003.log"), "settings").unwrap();
         std::fs::create_dir_all(old.join("Default/Cache")).unwrap();
         std::fs::write(old.join("Default/Cache/data_0"), "cache").unwrap();
 
-        copy_profile(&old, &new, &["Local Storage"]).unwrap();
+        copy_profile(
+            &old,
+            &new,
+            &["Local Storage"],
+            &super::profile::Required::new(),
+        )
+        .unwrap();
         let copied = new.join("Default/Local Storage/leveldb/000003.log");
         assert_eq!(std::fs::read_to_string(copied).unwrap(), "settings");
         assert!(!new.join("Default/Cache").exists());
@@ -623,10 +707,18 @@ mod tests {
         std::fs::write(old.join("Default/IndexedDB/whole"), "2").unwrap();
         let unfinished = dir.join("EBWebView.importing/Default/IndexedDB");
         std::fs::create_dir_all(&unfinished).unwrap();
-        std::fs::File::create_new(dir.join("EBWebView.importing").join(super::IMPORT_MARK)).unwrap();
+        std::fs::File::create_new(dir.join("EBWebView.importing").join(super::IMPORT_MARK))
+            .unwrap();
         std::fs::write(unfinished.join("half"), "1").unwrap();
 
-        import_profile(&old, &new, &["IndexedDB"]).unwrap();
+        import_profile(
+            &old,
+            &new,
+            &["IndexedDB"],
+            &super::profile::Required::new(),
+            || false,
+        )
+        .unwrap();
         assert!(new.join("Default/IndexedDB/whole").exists());
         assert!(!new.join("Default/IndexedDB/half").exists());
         assert!(!dir.join("EBWebView.importing").exists());
@@ -652,17 +744,103 @@ mod tests {
     #[test]
     fn an_empty_legacy_database_does_not_hide_a_website_profile() {
         let dir = test_dir("empty-legacy");
+        let leveldb = dir.join("com.saqla.marklite.store/EBWebView/Default/Local Storage/leveldb");
+        std::fs::create_dir_all(&leveldb).unwrap();
+        std::fs::write(leveldb.join("LOCK"), "").unwrap();
+        std::fs::write(leveldb.join("LOG"), "started").unwrap();
+        manifest(&leveldb, "000001");
+        std::fs::write(leveldb.join("000030.dbtmp"), "uncommitted").unwrap();
+        std::fs::write(leveldb.join("000001.log"), "").unwrap();
         let db = dir.join("com.saqla.marklite.store/EBWebView/Default/IndexedDB");
         std::fs::create_dir_all(&db).unwrap();
         let web = dir.join("com.saqla.marklite/EBWebView/Default/Local Storage/leveldb");
         std::fs::create_dir_all(&web).unwrap();
+        manifest(&web, "000001");
         std::fs::write(web.join("000003.ldb"), "website").unwrap();
+        std::fs::create_dir(db.join("app.indexeddb.leveldb")).unwrap();
+        std::fs::write(leveldb.join("000001.log"), "data").unwrap();
+        assert!(!import_source(&dir).unwrap().unwrap().website);
+        std::fs::write(leveldb.join("000001.log"), "").unwrap();
         let source = import_source(&dir).unwrap().unwrap();
         assert!(source.website);
         assert!(begin_store_profile(&dir).unwrap());
-        finish_import(&dir, &source, || true).unwrap();
+        finish_import(&dir, &source, || false, || true).unwrap();
         assert!(key_read_allowed(&dir));
         assert!(db.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn retries_require_the_populated_origin_but_allow_rotating_logs_and_buckets() {
+        let dir = test_dir("nested");
+        let web = dir.join("com.saqla.marklite/EBWebView/Default");
+        let storage = web.join("Local Storage/leveldb");
+        let origin = web.join("IndexedDB/paperling.indexeddb.leveldb");
+        let blobs = web.join("IndexedDB/paperling.indexeddb.blob");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::create_dir_all(&origin).unwrap();
+        std::fs::create_dir_all(blobs.join("1/a")).unwrap();
+        manifest(&storage, "000001");
+        std::fs::write(storage.join("000003.log"), "settings").unwrap();
+        manifest(&origin, "000001");
+        std::fs::write(origin.join("000001.ldb"), "history").unwrap();
+        std::fs::write(blobs.join("1/a/file"), "record").unwrap();
+        assert!(begin_store_profile(&dir).unwrap());
+        let mut selected = None;
+        let staging = dir.join("EBWebView.importing");
+        std::fs::write(&staging, "blocked").unwrap();
+        let mut attempt = || attempt_import(&dir, &dir, &mut selected, || false, || true);
+        assert!(attempt().is_err());
+        std::fs::remove_file(&staging).unwrap();
+        std::fs::remove_dir_all(&storage).unwrap();
+        assert!(attempt().is_err());
+        std::fs::create_dir(&storage).unwrap();
+        std::fs::write(storage.join("LOG"), "startup").unwrap();
+        manifest(&storage, "000004");
+        assert!(attempt().is_err());
+        std::fs::write(storage.join("000004.ldb"), "settings").unwrap();
+        std::fs::remove_file(origin.join("000001.ldb")).unwrap();
+        assert!(attempt().is_err());
+        assert!(!staging.exists());
+        assert!(!dir.join("EBWebView").exists());
+        assert!(!key_read_allowed(&dir));
+        std::fs::write(origin.join("000002.ldb"), "history").unwrap();
+        std::fs::rename(blobs.join("1/a"), blobs.join("1/b")).unwrap();
+        attempt().unwrap();
+        let installed = dir.join("EBWebView/Default");
+        assert!(installed.join("Local Storage/leveldb/000004.ldb").is_file());
+        assert!(installed
+            .join("IndexedDB/paperling.indexeddb.blob/1/b/file")
+            .is_file());
+        assert!(key_read_allowed(&dir));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_change_after_inventory_is_retryable_even_if_all_databases_remain() {
+        let dir = test_dir("mid-copy");
+        let default = dir.join("Default");
+        let db = default.join("IndexedDB");
+        std::fs::create_dir_all(&db).unwrap();
+        std::fs::write(db.join("data"), "history").unwrap();
+        let expected = ["IndexedDB"];
+        let before = super::profile::Inventory::read(&default, &expected).unwrap();
+        std::fs::write(db.join("new"), "arrived").unwrap();
+        let error = before
+            .copy_to(&default, &dir.join("staging"), &expected, &before.required)
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+        std::fs::write(db.join("data"), "").unwrap();
+        let truncated = super::profile::Inventory::read(&default, &expected).unwrap();
+        assert!(truncated
+            .copy_to(&default, &dir.join("retry"), &expected, &before.required)
+            .is_err());
+        std::fs::remove_file(db.join("data")).unwrap();
+        let after = super::profile::Inventory::read(&default, &expected).unwrap();
+        assert!(after
+            .copy_to(&default, &dir.join("retry"), &expected, &before.required)
+            .is_err());
+        assert!(!dir.join("retry").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -676,7 +854,14 @@ mod tests {
         // skipped, publishing the first database as a complete profile.
         std::fs::write(old.join("Default/IndexedDB"), "not a directory").unwrap();
 
-        assert!(import_profile(&old, &new, &["Local Storage", "IndexedDB"]).is_err());
+        assert!(import_profile(
+            &old,
+            &new,
+            &["Local Storage", "IndexedDB"],
+            &super::profile::Required::new(),
+            || false
+        )
+        .is_err());
         assert!(!new.with_extension("importing").exists());
         assert!(!new.exists());
         assert!(old.join("Default/Local Storage/a").exists());
@@ -690,6 +875,7 @@ mod tests {
         std::fs::create_dir(&data).unwrap();
         let storage = dir.join("com.saqla.marklite/EBWebView/Default/Local Storage/leveldb");
         std::fs::create_dir_all(&storage).unwrap();
+        manifest(&storage, "000001");
         std::fs::write(storage.join("000001.ldb"), "website").unwrap();
         let source = import_source(&dir).unwrap().unwrap();
         assert!(source.website);
@@ -697,11 +883,16 @@ mod tests {
         assert!(!key_read_allowed(&data));
         // Simulate a restart after creating the marker but before the copy.
         assert!(begin_store_profile(&data).unwrap());
-        finish_import(&data, &source, || {
-            assert!(data.join("EBWebView/Default/Local Storage").is_dir());
-            assert!(!key_read_allowed(&data));
-            false
-        })
+        finish_import(
+            &data,
+            &source,
+            || false,
+            || {
+                assert!(data.join("EBWebView/Default/Local Storage").is_dir());
+                assert!(!key_read_allowed(&data));
+                false
+            },
+        )
         .unwrap();
         // Profile is now complete. Never retry against the later website
         // configuration or accept a key left by an earlier Store install.
@@ -715,14 +906,49 @@ mod tests {
     }
 
     #[test]
-    fn successful_matching_import_allows_key_reads() {
-        let dir = test_dir("matched-key");
+    fn a_website_launch_during_key_transfer_keeps_the_marker() {
+        let dir = test_dir("active-website");
         let storage = dir.join("com.saqla.marklite/EBWebView/Default/Local Storage/leveldb");
         std::fs::create_dir_all(&storage).unwrap();
+        manifest(&storage, "000001");
         std::fs::write(storage.join("000001.log"), "settings").unwrap();
         let source = import_source(&dir).unwrap().unwrap();
         assert!(begin_store_profile(&dir).unwrap());
-        finish_import(&dir, &source, || true).unwrap();
+        let running = std::cell::Cell::new(false);
+        finish_import(
+            &dir,
+            &source,
+            || running.get(),
+            || {
+                running.set(true);
+                true
+            },
+        )
+        .unwrap();
+        assert!(running.get());
+        assert!(!super::copy_while_idle(
+            || running.get(),
+            || panic!("active website")
+        ));
+        assert!(!key_read_allowed(&dir));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn successful_matching_import_allows_key_reads() {
+        let dir = test_dir("matched-key");
+        // Abandoned origin with no records must not block unrelated data.
+        let empty =
+            dir.join("com.saqla.marklite/EBWebView/Default/IndexedDB/empty.indexeddb.leveldb");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(empty.join("MANIFEST-000001"), "metadata").unwrap();
+        let storage = dir.join("com.saqla.marklite/EBWebView/Default/Local Storage/leveldb");
+        std::fs::create_dir_all(&storage).unwrap();
+        manifest(&storage, "000001");
+        std::fs::write(storage.join("000001.log"), "settings").unwrap();
+        let source = import_source(&dir).unwrap().unwrap();
+        assert!(begin_store_profile(&dir).unwrap());
+        finish_import(&dir, &source, || false, || true).unwrap();
         assert!(key_read_allowed(&dir));
         assert!(!dir.join(KEY_BLOCKER).exists());
         std::fs::remove_dir_all(&dir).ok();
@@ -747,7 +973,7 @@ mod tests {
             std::fs::create_dir(&data).unwrap();
             assert!(begin_store_profile(&data).unwrap());
             let source = import_source(&dir).unwrap().unwrap();
-            finish_import(&data, &source, || panic!("no settings")).unwrap();
+            finish_import(&data, &source, || false, || panic!("no settings")).unwrap();
             assert!(data.join("EBWebView/Default/IndexedDB/history").is_file());
             assert!(!key_read_allowed(&data));
         }
@@ -771,7 +997,15 @@ mod tests {
         let staging = dir.join("EBWebView.importing");
         std::fs::write(&staging, "blocked").unwrap();
         let mut selected = None;
-        let mut attempt = || attempt_import(&dir, &dir, &mut selected, || panic!("wrong source"));
+        let mut attempt = || {
+            attempt_import(
+                &dir,
+                &dir,
+                &mut selected,
+                || false,
+                || panic!("wrong source"),
+            )
+        };
         assert!(attempt().is_err());
         std::fs::remove_file(staging).unwrap();
         std::fs::remove_dir(old.join("IndexedDB")).unwrap();
@@ -805,8 +1039,16 @@ mod tests {
         let source = import_source(&dir).unwrap().unwrap();
         assert!(!source.website);
         assert!(begin_store_profile(&dir).unwrap());
-        finish_import(&dir, &source, || panic!("wrong credential source")).unwrap();
-        assert!(dir.join("EBWebView/Default/Local Storage/settings").is_file());
+        finish_import(
+            &dir,
+            &source,
+            || false,
+            || panic!("wrong credential source"),
+        )
+        .unwrap();
+        assert!(dir
+            .join("EBWebView/Default/Local Storage/settings")
+            .is_file());
         assert!(old.join("settings").is_file());
         assert!(!key_read_allowed(&dir));
         std::fs::remove_dir_all(&dir).ok();
@@ -824,7 +1066,14 @@ mod tests {
         let installed = dir.join("EBWebView");
         std::fs::write(&installed, "existing").unwrap();
         assert!(begin_store_profile(&dir).is_err());
-        assert!(import_profile(&web, &installed, &["IndexedDB"]).is_err());
+        assert!(import_profile(
+            &web,
+            &installed,
+            &["IndexedDB"],
+            &super::profile::Required::new(),
+            || false
+        )
+        .is_err());
         assert_eq!(std::fs::read_to_string(&installed).unwrap(), "existing");
         std::fs::create_dir(dir.join(KEY_BLOCKER)).unwrap();
         assert!(!key_read_allowed(&dir));
@@ -840,7 +1089,14 @@ mod tests {
         let db = old.join("Default/IndexedDB");
         std::fs::create_dir_all(&db).unwrap();
         std::os::unix::fs::symlink(dir.join("missing"), db.join("external")).unwrap();
-        assert!(import_profile(&old, &new, &["IndexedDB"]).is_err());
+        assert!(import_profile(
+            &old,
+            &new,
+            &["IndexedDB"],
+            &super::profile::Required::new(),
+            || false
+        )
+        .is_err());
         assert!(!new.exists());
         assert!(!new.with_extension("importing").exists());
         std::fs::remove_dir_all(&dir).ok();
@@ -856,7 +1112,7 @@ mod tests {
         let source = import_source(&dir).unwrap().unwrap();
         assert!(begin_store_profile(&dir).unwrap());
         std::fs::remove_dir(db).unwrap();
-        assert!(finish_import(&dir, &source, || panic!("no profile")).is_err());
+        assert!(finish_import(&dir, &source, || false, || panic!("no profile")).is_err());
         assert!(!dir.join("EBWebView").exists());
         assert!(!dir.join("EBWebView.importing").exists());
         assert!(!key_read_allowed(&dir));

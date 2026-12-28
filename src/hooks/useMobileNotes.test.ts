@@ -8,7 +8,7 @@ afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
 describe("mobile notes directory", () => {
   it("lets the user retry without retyping the name after a storage failure", async () => {
-    vi.mocked(invoke).mockRejectedValueOnce("unavailable").mockRejectedValueOnce("still unavailable")
+    vi.mocked(invoke).mockRejectedValueOnce("unavailable").mockResolvedValueOnce({ path: "   " })
       .mockResolvedValueOnce({ path: "/data/notes" });
     const notify = vi.fn();
     const { result } = renderHook(() => useMobileNotes(true, notify));
@@ -18,6 +18,7 @@ describe("mobile notes directory", () => {
     const choice = { destination: "notes" as const, name: "typed" };
     await act(() => result.current.handleSaveAsConfirm(choice));
     expect(result.current.saveAsRequest).not.toBeNull();
+    expect(notify).toHaveBeenCalledTimes(2);
     await act(() => result.current.handleSaveAsConfirm(choice));
     expect(await answer).toBe("/data/notes/typed.md");
     expect(result.current.saveAsRequest).toBeNull();

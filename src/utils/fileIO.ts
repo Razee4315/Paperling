@@ -142,12 +142,19 @@ export function retargetEncodings(oldPath: string, newPath: string | null): void
     // entries. Absence on the source is meaningful too. Clear the destination
     // subtree first, except for a case-only rename with the same path key.
     if (newKey !== null && newKey !== oldKey) {
-        for (const table of [openedRevisions, ownMtimes, encodings, bomPaths]) {
+        for (const table of [openedRevisions, ownMtimes, encodings, bomPaths, providerReceipts]) {
             for (const key of [...table.keys()]) {
                 if (key !== newKey && !key.startsWith(`${newKey}/`)) continue;
                 table.delete(key);
                 if (table === encodings) changed = true;
             }
+        }
+    }
+    // A receipt acknowledges a particular provider URI and mirror.
+    // A moved path alone does not establish that identity.
+    if (oldKey !== newKey) {
+        for (const key of providerReceipts.keys()) {
+            if (key === oldKey || key.startsWith(`${oldKey}/`)) providerReceipts.delete(key);
         }
     }
     for (const table of [openedRevisions, ownMtimes] as const) {

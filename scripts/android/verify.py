@@ -137,6 +137,11 @@ def validate_project():
     signing = gradle.read_text()
     check("PAPERLING-RELEASE-SIGNING" in signing and 'signingConfigs.getByName("debug")' in signing,
           "Missing Gradle test signing fallback")
+    rules = PROJECT / "app/paperling-bridge.pro"
+    check(('include("**/*.pro")' in signing or rules.name in signing) and rules.is_file()
+          and "-keepattributes RuntimeVisibleAnnotations" in rules.read_text()
+          and "@android.webkit.JavascriptInterface public <methods>;" in rules.read_text(),
+          "Missing Android bridge keep rules")
     manifest = MAIN / "AndroidManifest.xml"
     validate_manifest(XML.parse(manifest).getroot())
     validate_rules()
@@ -149,7 +154,7 @@ def validate_project():
           "Missing edge-to-edge or IME insets support")
 
     def snapshot():
-        files = [gradle, PROJECT / ".paperling-icons-padded", manifest, *activities]
+        files = [gradle, rules, PROJECT / ".paperling-icons-padded", manifest, *activities]
         files.extend(p for p in (MAIN / "res").rglob("*") if p.is_file())
         return {p: hashlib.sha256(p.read_bytes()).digest() for p in files}
 
@@ -170,23 +175,94 @@ def has_bridge_class(dex):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "classes.dex"
         path.write_bytes(dex)
-        listing = subprocess.check_output([DEXDUMP, path], text=True, errors="replace")
-    method = re.compile(r"name\s*:\s*'(\w+)'\s+type\s*:\s*'(\([^']*\)[^']+)'\s+access\s*:[^\n]*\bPUBLIC\b")
-    return any(METHODS.items() <= set(method.findall(block))
-               for block in re.split(r"(?m)^Class #\d+", listing)[1:])
+        listing = subprocess.check_output([DEXDUMP, "-a", path], text=True, errors="replace")
+    return bridge_in_listing(listing)
+
+
+def bridge_in_listing(listing):
+    # dexdump -a prints annotation sets before the definitions of the same
+    # class number. It identifies annotated members by name, so reject
+    # ambiguous overloads. Class, field and parameter annotations don't count.
+    method = re.compile(r"name\s*:\s*'(\w+)'\s+type\s*:\s*'(\([^']*\)[^']+)'\s+access\s*:\s*([^\n]+)")
+    interface = re.compile(r"(?m)^[ \t]*VISIBILITY_RUNTIME[ \t]+Landroid/webkit/JavascriptInterface;")
+    marked = set()
+    parts = re.split(r"(?m)^Class #(\d+)[ \t]+(annotations:|-)[ \t]*$", listing)
+    for index, kind, body in zip(parts[1::3], parts[2::3], parts[3::3]):
+        if kind == "annotations:":
+            names = []
+            for group in re.split(r"(?m)^Annotations on ", body):
+                member = re.match(r"method #\d+ '([^']+)'[ \t]*\n", group)
+                if member and interface.search(group):
+                    names.append(member[1])
+            if sorted(names) == sorted(METHODS):
+                marked.add(index)
+        elif index in marked:
+            members = [(name, desc, access) for name, desc, access in method.findall(body) if name in METHODS]
+            if (sorted((name, desc) for name, desc, _ in members) == sorted(METHODS.items())
+                    and all("PUBLIC" in flags and "STATIC" not in flags and "ABSTRACT" not in flags
+                            for _, _, flags in members)):
+                return True
+    return False
+
+
+def test_bridge_listing():
+    header = "Class #3 annotations:\nAnnotations on class\n  VISIBILITY_RUNTIME Lother;\n"
+    runtime = "VISIBILITY_RUNTIME Landroid/webkit/JavascriptInterface;"
+    notes = "".join(f"Annotations on method #{i} '{name}'\n  {runtime}\n"
+                    for i, name in enumerate(METHODS))
+    body = "Class #3            -\n  Class descriptor : 'La/b$1;'\n" + "".join(
+        f"  name : '{name}'\n  type : '{desc}'\n  access : 0x0011 (PUBLIC FINAL)\n"
+        for name, desc in METHODS.items())
+    check(bridge_in_listing(header + notes + body), "Bridge fixture not recognized")
+    for edited in (notes.replace(runtime, "VISIBILITY_BUILD Landroid/webkit/JavascriptInterface;", 1),
+                   notes.replace("'openDocument'", "'openDocument' parameters"),
+                   notes.replace("method #1", "field #1")):
+        check(not bridge_in_listing(header + edited + body), "Invalid bridge annotation accepted")
+    for edited in (body.replace("Class #3", "Class #4"), body.replace("()V", "()I", 1),
+                   body.replace("FINAL", "STATIC", 1), body + body.partition(";\n")[2]):
+        check(not bridge_in_listing(header + notes + edited), "Invalid bridge method accepted")
+
+
+def check_signer(signature, expected):
+    # apksigner may use "Signer #1" or a v3 SDK range. Accept exactly one
+    # certificate and bind it to this build's debug key, independent of the
+    # human-readable signer label and distinguished-name formatting.
+    digests = [line.rsplit(":", 1)[-1].strip().lower() for line in signature.splitlines()
+               if line.lstrip().startswith("Signer ") and " certificate SHA-256 digest:" in line]
+    check(digests == [expected], f"Expected one matching Android debug certificate, found {len(digests)}")
+
+
+def test_signer_formats():
+    fingerprint = "ab" * 32
+    lines = [f"{label} certificate SHA-256 digest: {fingerprint}\n" for label in
+             ("Signer #1", "Signer (minSdkVersion=28, maxSdkVersion=2147483647)")]
+    for line in lines:
+        check_signer(line, fingerprint)
+    stamp = lines[0].replace("Signer #1", "Source Stamp Signer")
+    check_signer(lines[0].replace(fingerprint, fingerprint.upper()) + stamp, fingerprint)
+    for invalid in ("", stamp, lines[0] + lines[1], lines[1].replace(fingerprint, "ba" * 32)):
+        try:
+            check_signer(invalid, fingerprint)
+        except SystemExit:
+            continue
+        sys.exit("::error::Unexpected signer accepted by APK verifier")
 
 
 def validate_apk(apk):
-    # Android's verifier checks signing schemes for all supported SDKs.
-    # The debug key can rotate after cache eviction. Report its fingerprint
-    # for comparing test installs without opening any signing credential.
+    # SDK verification must succeed before checking its signing certificate.
     signature = subprocess.check_output(
         [SIGNER, "verify", "--verbose", "--print-certs", apk], text=True)
-    names = re.findall(r"^Signer #\d+ certificate DN: (.+)$", signature, re.M)
-    check(len(names) == 1 and re.search(r"(?:^|,\s*)CN=Android Debug(?:,|$)", names[0]),
-          "Expected one Android debug signer")
-    fingerprint = re.search(r"^Signer #1 certificate SHA-256 digest: ([a-fA-F0-9]{64})$", signature, re.M)
-    check(fingerprint, "Missing test certificate fingerprint")
+    # Export only the public certificate from AGP's standard CI debug store.
+    # Its well-known Android SDK defaults are unrelated to release signing.
+    store = Path.home() / ".android/debug.keystore"
+    check(store.is_file() and not store.is_symlink(), "Missing runner debug signing store")
+    cert = subprocess.check_output([
+        "keytool", "-exportcert", "-keystore", store, "-alias", "androiddebugkey",
+        "-storepass", "android",
+    ], stdin=subprocess.DEVNULL)
+    fingerprint = hashlib.sha256(cert).hexdigest()
+    check_signer(signature, fingerprint)
+    print(f"Verified test certificate SHA-256: {fingerprint}")
 
     manifest = subprocess.check_output([ANALYZER, "manifest", "print", apk])
     validate_manifest(XML.fromstring(manifest), apk)
@@ -205,6 +281,7 @@ def validate_apk(apk):
         # Callback names are JavaScript literals. Native methods, in
         # contrast, must be defined on the same bridge object.
         missing = {"PaperlingAndroid", "__paperlingConfirmFinish", "__paperlingOpenFile",
+                   "__paperlingBack", "__paperlingPendingErrors", "paperling:device-file-error",
                    "__paperlingOnSaveResult", "__paperlingOnSyncResult", "__paperlingOnLateSyncFailure"}
         bridge = False
         for entry in archive.namelist():
@@ -213,12 +290,15 @@ def validate_apk(apk):
                 missing = {name for name in missing if name.encode() not in dex}
                 bridge = bridge or has_bridge_class(dex)
         check(not missing, f"Missing Android callback literals in DEX: {sorted(missing)}")
-        check(bridge, "No class defines all public Android bridge methods with the expected signatures")
+        check(bridge, "No class defines the expected eight runtime-annotated Android bridge methods")
 
     with apk.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     print(f"{apk.name}: {PACKAGE} {VERSION}, min SDK {MIN_SDK}, ARM64")
-    print(f"APK SHA-256: {digest}\nTest certificate SHA-256: {fingerprint[1]}")
+    print(f"APK SHA-256: {digest}")
+    with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+        summary.write(f"### {apk.name}\n\nARM64 test APK for {PACKAGE} {VERSION}, min SDK {MIN_SDK}.\n\n"
+                      f"- APK SHA-256 `{digest}`\n- Debug certificate SHA-256 `{fingerprint}`\n\n")
 
 
 def stage_apks():
@@ -238,6 +318,8 @@ def stage_apks():
 
 
 if sys.argv[1:] == ["project"]:
+    test_signer_formats()
+    test_bridge_listing()
     validate_project()
 elif sys.argv[1:] == ["apk"]:
     stage_apks()

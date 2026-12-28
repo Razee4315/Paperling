@@ -28,7 +28,7 @@ export const ModeToggle = memo(function ModeToggle({ mode, onSetMode }: ModeTogg
         <div
             // Dock alongside the tabs. Reserve space in the row itself so the
             // switch never obscures text, selections or horizontal scrollbars.
-            className="@container flex-none self-stretch w-[clamp(6.5rem,43%,17rem)]"
+            className="@container flex-none self-stretch w-[clamp(6.5rem,51%,17rem)]"
             role="group"
             aria-label={t("modeToggle.group")}
             // The welcome tour points here (TOUR-02).
@@ -45,13 +45,13 @@ export const ModeToggle = memo(function ModeToggle({ mode, onSetMode }: ModeTogg
                             aria-label={t(m.ariaKey)}
                             aria-pressed={active}
                             title={shortcut ? t(m.titleKey, { shortcut }) : t(m.ariaKey)}
-                            className={`btn-press flex-1 flex items-center justify-center gap-1 ${IS_TOUCH ? "h-11" : "h-7"} px-1 @[12rem]:px-1.5 focus-visible:-outline-offset-4 min-w-0 rounded-[var(--radius-sm)] whitespace-nowrap text-xs ${active
+                            className={`btn-press flex-auto flex items-center justify-center gap-1 ${IS_TOUCH ? "h-11" : "h-7"} px-1 @[12rem]:px-1.5 focus-visible:-outline-offset-4 min-w-0 rounded-[var(--radius-sm)] whitespace-nowrap text-xs ${active
                                 ? "bg-[var(--bg-hover)] text-[var(--text-primary)] font-semibold inset-ring-1 inset-ring-[var(--accent-ink)]"
                                 : "text-[var(--text-secondary)] font-medium hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                 }`}
                         >
                             <span className="material-symbols-outlined text-[18px]" aria-hidden="true">{m.icon}</span>
-                            <span className="hidden @[12rem]:inline truncate">{t(m.labelKey)}</span>
+                            <span className="hidden @[13rem]:inline truncate">{t(m.labelKey)}</span>
                         </button>
                     );
                 })}

@@ -124,6 +124,41 @@ describe("file navigation (NAV-16)", () => {
     expect(seen).toHaveLength(1);
   });
 
+  it("keeps the HTML pane ready for focus when switching from Split to Reader", () => {
+    const { result, rerender } = renderHook(
+      ({ mode }: { mode: ViewMode }) => useDocumentNavigation("a", mode, false, 1),
+      { initialProps: { mode: "split" as ViewMode } },
+    );
+    const pane = document.createElement("section");
+    pane.dataset.htmlPreview = "";
+    pane.tabIndex = -1;
+    document.body.append(pane);
+    try {
+      ready("preview", 0);
+      rerender({ mode: "preview" });
+      result.current.requestDocumentFocus();
+      expect(pane).toHaveFocus();
+    } finally { pane.remove(); }
+  });
+
+  it("does not move focus out of a menu when a lazy tab finishes loading", () => {
+    const { result } = mount("code");
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    window.addEventListener("paperling:focus-document", record);
+    try {
+      result.current.requestDocumentFocus();
+      document.body.append(menu);
+      ready("editor", 0);
+      menu.remove();
+      ready("editor", 0);
+      expect(seen).toEqual([]);
+    } finally {
+      window.removeEventListener("paperling:focus-document", record);
+      menu.remove();
+    }
+  });
+
   it("retains source jumps while HTML preview has no line listener", () => {
     const { result, rerender } = renderHook(
       ({ mode }: { mode: ViewMode }) => useDocumentNavigation("a", mode, false, 1),

@@ -861,8 +861,11 @@ function AppContent() {
     closingSave.current = true;
     try { await saveAndClose(); } finally { closingSave.current = false; }
   }, []);
+  // A conflict copy never retargets a tab. It still owns its picker
+  // and any Downloads write until there is a final receipt. EXT-02.
+  const copyingConflict = useRef(false);
   const saveStillPending = useCallback(() => {
-    if (!isSaving()) return false;
+    if (!copyingConflict.current && !isSaving()) return false;
     showToast(t("toast.saveInProgress"), "info");
     return true;
   }, [isSaving, showToast]);
@@ -1002,20 +1005,26 @@ function AppContent() {
     // "page.html (copy).md". EXT-22.
     const copyName = (fileName ?? "Untitled.md").replace(/(\.[^.]*)?$/, (ext) => ` (copy)${ext || ".md"}`);
     const text = getLiveNote();
-    const selected = await promptForSavePath(copyName, dirOf(filePath));
-    if (!selected) return;
-    const dlCopyName = parseDownloadsSentinel(selected);
-    if (dlCopyName !== null) {
-      const normalizedName = normalizeMarkdownFileName(dlCopyName || copyName);
-      const res = await saveToDownloads(normalizedName, text, isHtmlPath(normalizedName) ? "text/html" : "text/markdown", false);
-      if (!res.ok) {
-        showToast(res.error || t("toast.couldNotSaveCopy"), "error");
-        return;
-      }
-      showToast(t("toast.copySavedConflict"), "success");
+    if (copyingConflict.current) {
+      showToast(t("toast.saveInProgress"), "info");
       return;
     }
+    copyingConflict.current = true;
+    let selected: string | null = null;
     try {
+      selected = await promptForSavePath(copyName, dirOf(filePath));
+      if (!selected) return;
+      const dlCopyName = parseDownloadsSentinel(selected);
+      if (dlCopyName !== null) {
+        const normalizedName = normalizeMarkdownFileName(dlCopyName || copyName);
+        const res = await saveToDownloads(normalizedName, text, isHtmlPath(normalizedName) ? "text/html" : "text/markdown", false);
+        if (!res.ok) {
+          showToast(res.error || t("toast.couldNotSaveCopy"), "error");
+          return;
+        }
+        showToast(t("toast.copySavedConflict"), "success");
+        return;
+      }
       if (samePath(selected, filePath) || getOpenBuffer(selected) !== null) {
         showToast(t("toast.targetOpen", { name: selected }), "error");
         return;
@@ -1024,7 +1033,9 @@ function AppContent() {
       await saveTextFile(selected, text, { createOnly: true });
       showToast(t("toast.copySavedConflict"), "success");
     } catch (err) {
-      showToast(describeFileError(err, selected, "save"), "error");
+      showToast(describeFileError(err, selected ?? copyName, "save"), "error");
+    } finally {
+      copyingConflict.current = false;
     }
   }, [fileName, filePath, getLiveNote, getOpenBuffer, promptForSavePath, showToast]);
 
@@ -1382,7 +1393,10 @@ function AppContent() {
   }, []);
   const closeTOC = useCallback(() => setRightPanel((v) => v === "toc" ? null : v), []);
   const closeBacklinks = useCallback(() => setRightPanel((v) => v === "backlinks" ? null : v), []);
-  const closeAIPanel = useCallback(() => setRightPanel((v) => v === "ai" ? null : v), []);
+  const closeAIPanel = useCallback(() => {
+    setRightPanel((v) => v === "ai" ? null : v);
+    if (!IS_MOBILE) requestDocumentFocus();
+  }, [requestDocumentFocus]);
   const closeFileExplorer = useCallback(() => setShowFileExplorer(false), []);
   // MODE-04: on the phone Files and Outline are full-screen sheets. Tapping
   // Edit while one was open switched the note underneath it, so the button
@@ -2585,6 +2599,7 @@ function AppContent() {
         // first tabs underneath. RLL-03.
         <nav
           aria-label={t("tabBar.openFiles")}
+          data-ai-docked={showAIPanel || undefined}
           className="flex min-w-0 shrink-0 items-center bg-[var(--bg-titlebar)]"
           style={{
             paddingLeft: !IS_MOBILE && showFileExplorer ? SIDEBAR_WIDTH : 0,
@@ -2678,6 +2693,7 @@ function AppContent() {
           )}
           <main
             ref={splitContainerRef}
+            data-ai-docked={(!zenActive && showAIPanel) || undefined}
             aria-label={fileName ?? undefined}
             className="flex-1 overflow-hidden flex flex-row"
             // Reserve space on the right for the AI panel so editor/preview reflow

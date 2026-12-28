@@ -107,6 +107,20 @@ describe("AI settings", () => {
         expect(key.value).toBe("new-key");
     });
 
+    it("keeps accessible names stable and describes invalid input separately", async () => {
+        await open();
+        const { t } = await import("../i18n");
+        const address = screen.getByRole("textbox", { name: t("settings.aiEndpoint") });
+        const history = screen.getByRole("spinbutton", { name: t("settings.aiHistoryDepth") });
+        expect(history).toHaveAccessibleDescription(t("settings.aiHistoryHint"));
+        fireEvent.change(address, { target: { value: "not a URL" } });
+        expect(address).toHaveAccessibleName(t("settings.aiEndpoint"));
+        expect(address).toHaveAccessibleDescription(t("settings.aiEndpointInvalid"));
+        fireEvent.change(address, { target: { value: "https://example.test/v1" } });
+        expect(address).not.toHaveAttribute("aria-describedby");
+        expect(address).toHaveAttribute("aria-invalid", "false");
+    });
+
     it("disconnects if the new endpoint is invalid and never stores pasted credentials", async () => {
         const { unmount } = await open();
         fireEvent.click(screen.getByRole("button", { name: "OpenAI" }));

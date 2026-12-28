@@ -17,6 +17,8 @@ export interface ChatSessionMessage {
     content: string;
     /** Retained as a visibly incomplete preview, never fed into a new request. */
     interrupted?: true;
+    /** A completed answer to an obsolete request remains readable locally. */
+    excludeFromContext?: true;
 }
 
 export interface ChatSession {
@@ -71,8 +73,25 @@ export function saveChatDraft(scope: string, id: string, value: string): void {
     if (value) drafts.set(key, value);
     if (drafts.size > MAX_SESSIONS) drafts.delete(drafts.keys().next().value!);
 }
+// A correction replaces later turns. Restore one only in the same chat,
+// with the same question still at the same position. Never persist it.
+interface QuestionDraft { index: number; original: string; text: string }
+const corrections = new Map<string, QuestionDraft>();
+export function questionDraft(scope: string, id: string, messages: ChatSessionMessage[]): QuestionDraft | undefined {
+    const draft = corrections.get(draftKey(scope, id));
+    if (!draft) return;
+    const message = messages[draft.index];
+    return message?.role === "user" && message.content === draft.original ? draft : undefined;
+}
+export function saveQuestionDraft(scope: string, id: string, value?: QuestionDraft): void {
+    const key = draftKey(scope, id);
+    corrections.delete(key);
+    if (value && value.text.length + value.original.length <= MAX_TOTAL_CHARS) corrections.set(key, value);
+    if (corrections.size > MAX_SESSIONS) corrections.delete(corrections.keys().next().value!);
+}
 export function clearChatDrafts(): void {
     drafts.clear();
+    corrections.clear();
 }
 
 /** A disconnected reply or unanswered question isn't a complete turn.
@@ -82,7 +101,8 @@ export function completedTurns(messages: readonly ChatSessionMessage[], turns: n
     for (let i = messages.length - 1; i > 0 && result.length < turns * 2; i--) {
         const answer = messages[i];
         const question = messages[i - 1];
-        if (answer.role !== "assistant" || answer.interrupted || !answer.content.trim() || question.role !== "user") continue;
+        if (answer.role !== "assistant" || answer.interrupted || answer.excludeFromContext ||
+            !answer.content.trim() || question.role !== "user") continue;
         result.unshift(question, answer);
         i--;
     }
@@ -109,7 +129,7 @@ export function deriveTitle(messages: readonly ChatSessionMessage[]): string {
     const text = first?.content.replace(/\s+/g, " ").trim() ?? "";
     if (!text) return "New chat";
     if (text.length <= TITLE_MAX) return text;
-    const cut = text.slice(0, TITLE_MAX);
+    const cut = text.slice(0, TITLE_MAX).replace(/[\uD800-\uDBFF]$/, "");
     const lastSpace = cut.lastIndexOf(" ");
     // Only break on a space if it leaves a reasonable amount of the label.
     return (lastSpace > TITLE_MAX * 0.6 ? cut.slice(0, lastSpace) : cut).trimEnd() + "…";
@@ -194,6 +214,7 @@ export function sanitizeSessions(raw: unknown): ChatSession[] {
                 role: message.role,
                 content: message.content,
                 ...(message.role === "assistant" && message.interrupted === true ? { interrupted: true as const } : {}),
+                ...(message.role === "assistant" && message.excludeFromContext === true ? { excludeFromContext: true as const } : {}),
             });
         }
         ok.push({

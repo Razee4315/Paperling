@@ -79,14 +79,31 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
 const DELTA_METADATA = new Set(["role", "content", "reasoning", "reasoning_content", "refusal", "tool_calls", "function_call"]);
 
+// A refusal or tool call is not a completed edit, even if the provider
+// includes a sentence of text and leaves out its finish reason.
+function assistantMessage(value: unknown): Record<string, unknown> {
+    if (!isRecord(value) || "text" in value || (value.role !== undefined && value.role !== "assistant") ||
+        (value.tool_calls != null && !(Array.isArray(value.tool_calls) && value.tool_calls.length === 0)) ||
+        value.function_call != null || value.refusal != null) {
+        throw new Error(t("aiError.dropped"));
+    }
+    return value;
+}
+
+function messageText(value: unknown): string {
+    const { content } = assistantMessage(value);
+    if (typeof content !== "string") throw new Error(t("aiError.dropped"));
+    return content;
+}
+
 // AI-33: an unreadable delta followed by [DONE] used to count as success.
 // Ignore explicit usage, role and filter metadata. A text-like frame that
 // does not conform to the protocol must invalidate the entire proposal.
 function streamDelta(data: Completion, ended: boolean): string | undefined {
     const dropped = () => new Error(t("aiError.dropped"));
     if (data.message !== undefined) {
-        if (data.choices !== undefined || typeof data.message?.content !== "string") throw dropped();
-        return data.message.content;
+        if (data.choices !== undefined) throw dropped();
+        return messageText(data.message);
     }
     if (data.choices !== undefined && !Array.isArray(data.choices)) throw dropped();
     if (!data.choices?.length) {
@@ -96,11 +113,9 @@ function streamDelta(data: Completion, ended: boolean): string | undefined {
     const choice = data.choices[0];
     if (data.choices.length !== 1 || !isRecord(choice) || choice.message !== undefined || "text" in choice ||
         (choice.index !== undefined && choice.index !== 0)) throw dropped();
-    const delta = choice.delta;
     const filtered = isRecord(choice.content_filter_results);
-    if (delta === undefined && (ended || filtered)) return;
-    if (!isRecord(delta) || (delta.role !== undefined && delta.role !== "assistant") ||
-        delta.tool_calls != null || delta.function_call != null || delta.refusal != null) throw dropped();
+    if (choice.delta === undefined && (ended || filtered)) return;
+    const delta = assistantMessage(choice.delta);
     if (typeof delta.content === "string") return delta.content;
     if (delta.content != null || Object.keys(delta).some((name) => !DELTA_METADATA.has(name))) throw dropped();
     if (delta.role === "assistant" || typeof delta.reasoning_content === "string" ||
@@ -220,7 +235,7 @@ export async function streamChat(
             }
             sawOllama = true;
             complete = checkFinish(frame);
-            append(frame.message?.content);
+            if (frame.message !== undefined) append(messageText(frame.message));
             return;
         }
         if (/^(?:event|retry|id)?:/.test(trimmed)) return; // SSE metadata or a comment
@@ -246,7 +261,7 @@ export async function streamChat(
                 model: cfg.model.trim(),
                 // Pasted prompts or older history can include the same data
                 // URLs as the active document. Filter all outgoing turns.
-                messages: messages.map((m) => ({ ...m, content: omitEmbeddedImages(m.content) })),
+                messages: messages.map(({ role, content }) => ({ role, content: omitEmbeddedImages(content) })),
                 temperature: opts.temperature ?? 0.4,
                 stream: true,
             }),
@@ -295,7 +310,16 @@ export async function streamChat(
         if (!complete || reason === null || data.done_reason === null) {
             throw new Error(t("aiError.dropped"));
         }
-        append(data.choices?.[0]?.message?.content ?? data.message?.content);
+        if (data.choices !== undefined) {
+            if (!Array.isArray(data.choices) || data.choices.length !== 1) throw new Error(t("aiError.dropped"));
+            const choice = data.choices[0];
+            if (!isRecord(choice) ||
+                data.message !== undefined || choice.delta !== undefined || "text" in choice ||
+                (choice.index !== undefined && choice.index !== 0)) throw new Error(t("aiError.dropped"));
+            append(messageText(choice.message));
+        } else {
+            append(messageText(data.message));
+        }
     }
     if (!complete) throw new Error(t("aiError.dropped"));
     if (!full.trim()) throw new Error(t("aiError.empty"));
@@ -317,11 +341,66 @@ export const ASK_SYSTEM_PROMPT =
     "the whole document unless explicitly asked.";
 
 export const MAX_CONTEXT_CHARS = 100_000;
-// AI-28: a quoted HTML attribute can contain a wrapped payload. Stopping at
-// whitespace leaked the rest of the image. Bare Markdown reference URLs, on
-// the other hand, end at whitespace: retain the next paragraph or title.
+// A data URI can be an HTML attribute, a Markdown destination or a
+// reference. Keep delimiters outside the redacted span. In particular a
+// balanced "(...)" inside an SVG transform is part of the image.
+function inlineImageEnd(text: string, start: number, opener: string): number {
+    let end = start;
+    // A raw SVG may contain nested images, comments, CDATA or ">" in
+    // attribute values. Don't let an apparent closing tag inside one of
+    // those expose a suffix. An incomplete XML image consumes the rest.
+    const xml = /\s*</y;
+    xml.lastIndex = start;
+    if (xml.test(text)) {
+        const element = /<!--|<!\[CDATA\[|<\?|<\/?svg\b/gi;
+        element.lastIndex = start;
+        let level = 0;
+        let tag: RegExpExecArray | null;
+        while ((tag = element.exec(text)) !== null) {
+            const stop = tag[0] === "<!--" ? "-->" : tag[0] === "<![CDATA[" ? "]]>" : tag[0] === "<?" ? "?>" : "";
+            if (stop) {
+                const close = text.indexOf(stop, element.lastIndex);
+                if (close < 0) return text.length;
+                element.lastIndex = close + stop.length;
+                continue;
+            }
+            let quote = "";
+            let i = element.lastIndex;
+            for (; i < text.length; i++) {
+                if (quote) {
+                    if (text[i] === quote) quote = "";
+                } else if (text[i] === '"' || text[i] === "'") quote = text[i];
+                else if (text[i] === ">") break;
+            }
+            if (i === text.length) break;
+            element.lastIndex = i + 1;
+            if (tag[0][1] === "/") level--;
+            else if (text[i - 1] !== "/") level++;
+            if (!level) return i + 1;
+        }
+        return text.length;
+    }
+    let depth = 0;
+    for (; end < text.length; end++) {
+        const ch = text[end];
+        if (ch === ">" || ch === "<") break;
+        if (opener === "<") {
+            if (ch === "\n" || ch === "\r") break;
+            continue;
+        }
+        if (/\s/.test(ch)) break;
+        if (opener === "=") continue; // unquoted HTML attribute
+        if (ch === "(") depth++;
+        if (ch === ")") {
+            if (!depth) break;
+            depth--;
+        }
+    }
+    return end;
+}
+
 function* embeddedImages(text: string): Generator<[number, number]> {
-    const header = /data:image\/[a-z0-9.+-]+(?:;[^;,\s"'<>]+)*;\s*base64\s*,/gi;
+    const header = /data:image\/[a-z0-9.+-]+(?:\s*;\s*[^;,\s"'<>]+)*\s*,/gi;
     const bare = /\s*[a-z0-9+/_=%-]*/iy;
     const wrapped = /[a-z0-9+/_=%\s-]*/iy;
     let match: RegExpExecArray | null;
@@ -329,11 +408,17 @@ function* embeddedImages(text: string): Generator<[number, number]> {
         let before = match.index - 1;
         while (before >= 0 && /\s/.test(text[before])) before--;
         const opener = text[before];
-        const quoted = opener === '"' || opener === "'";
+        let attribute = before - 1;
+        while (attribute >= 0 && /\s/.test(text[attribute])) attribute--;
+        const quoted = (opener === '"' || opener === "'") && (text[attribute] === "=" ||
+            (!/[\r\n]/.test(text.slice(before + 1, match.index)) &&
+                (before === 0 || /[\s(>:]/.test(text[before - 1]))));
         const closingQuote = quoted ? text.indexOf(opener, header.lastIndex) : -1;
         let end: number;
         if (closingQuote >= 0) {
             end = closingQuote;
+        } else if (!/;\s*base64\s*,$/i.test(match[0])) {
+            end = inlineImageEnd(text, header.lastIndex, opener);
         } else {
             const payload = quoted || opener === "(" || opener === "<" ? wrapped : bare;
             payload.lastIndex = header.lastIndex;
@@ -367,40 +452,99 @@ export function omitEmbeddedImages(text: string, start = 0, end = text.length): 
     return parts.join("") + text.slice(copied, end);
 }
 
-function asSelection(note: string, text: string, start?: number): string {
-    if (start === undefined) {
-        if (!/data:image\//i.test(note)) return asDocument(text);
-        start = note.indexOf(text);
-        if (start < 0 || note.indexOf(text, start + 1) >= 0) return asDocument("image-omitted");
+type Span = readonly [number, number];
+interface ContextPart {
+    block: string;
+    supplied: Span[];
+    clipped: boolean;
+    imagesOmitted: boolean;
+}
+
+interface ChatContext {
+    source: string;
+    document: ContextPart;
+    selection?: ContextPart;
+    partial: boolean;
+}
+
+// Only copied text confers permission to propose edits. Markers, omitted
+// images and text after the cutoff are never part of a source span. Scan
+// against the complete note even when a selection starts inside an image.
+function contextPart(note: string, start: number, end: number): ContextPart {
+    const pieces: string[] = [];
+    const supplied: Span[] = [];
+    let remaining = MAX_CONTEXT_CHARS;
+    let cursor = start;
+    let clipped = false;
+    let imagesOmitted = false;
+    const copyThrough = (until: number) => {
+        let cut = Math.min(until, cursor + remaining);
+        if (cut < until) {
+            clipped = true;
+            if (cut > cursor && (/[\uD800-\uDBFF]/.test(note[cut - 1]) ||
+                (note[cut - 1] === "\r" && note[cut] === "\n"))) cut--;
+        }
+        if (cursor < cut) {
+            pieces.push(note.slice(cursor, cut));
+            supplied.push([cursor, cut]);
+            remaining -= cut - cursor;
+        }
+    };
+    for (const [left, right] of embeddedImages(note)) {
+        if (left >= end) break;
+        if (right <= cursor) continue;
+        copyThrough(Math.max(cursor, left));
+        if (clipped) break;
+        imagesOmitted = true;
+        const marker = "image-omitted";
+        if (remaining < marker.length) {
+            clipped = true;
+            break;
+        }
+        pieces.push(marker);
+        remaining -= marker.length;
+        cursor = Math.min(right, end);
     }
-    if (!Number.isInteger(start) || start < 0 || !note.startsWith(text, start)) return asDocument("image-omitted");
-    return asDocument(omitEmbeddedImages(note, start, start + text.length));
+    if (!clipped) copyThrough(end);
+    if (clipped) pieces.push("\n\n[... document truncated at " + MAX_CONTEXT_CHARS.toLocaleString() + " characters ...]");
+    return { block: "<document>\n" + pieces.join("") + "\n</document>", supplied, clipped, imagesOmitted };
 }
 
-/** Wrap untrusted document text in tags (avoids colliding with the doc's own ``` fences)
- *  while stripping inline base64 images and capping huge payloads. */
-function asDocument(note: string): string {
-    const cleaned = omitEmbeddedImages(note);
-    const clipped = cleaned.length > MAX_CONTEXT_CHARS
-        ? `${cleaned.slice(0, MAX_CONTEXT_CHARS)}\n\n[... document truncated at ${MAX_CONTEXT_CHARS.toLocaleString()} characters ...]`
-        : cleaned;
-    return `<document>\n${clipped}\n</document>`;
+export function prepareChatContext(note: string, passage = "", start?: number): ChatContext {
+    const document = contextPart(note, 0, note.length);
+    let selection: ContextPart | undefined;
+    if (passage.trim()) {
+        // A selection notification can lag behind the active tab. Without
+        // an offset, grant extra context only for an unambiguous occurrence.
+        const at = start ?? note.indexOf(passage);
+        if (Number.isInteger(at) && at >= 0 && note.startsWith(passage, at) &&
+            (start !== undefined || note.indexOf(passage, at + 1) < 0)) {
+            selection = contextPart(note, at, at + passage.length);
+        }
+    }
+    return { source: note, document, selection, partial: document.clipped || document.imagesOmitted };
 }
 
-export function buildAskMessages(
-    history: ChatMessage[],
-    note: string,
-    selection: string,
-    userInput: string,
-    selectionStart?: number,
-): ChatMessage[] {
-    const ctx = selection.trim()
-        ? `Current document:\n${asDocument(note)}\n\nThe user has selected this passage:\n${asSelection(note, selection, selectionStart)}`
-        : `Current document:\n${asDocument(note)}`;
+// A panel reuses its exact disclosure snapshot. Other callers can supply a
+// note directly and still receive the same selection and image protections.
+type ChatInput = [context: ChatContext, question: string] |
+    [note: string, selection: string, question: string, selectionStart?: number];
+
+function requestText(input: ChatInput, agent: boolean): string {
+    const [ctx, text] = input.length === 2
+        ? input
+        : [prepareChatContext(input[0], input[1], input[3]), input[2]] as const;
+    const label = agent ? "The user's current selection:" : "The user has selected this passage:";
+    const selected = ctx.selection ? "\n\n" + label + "\n" + ctx.selection.block : "";
+    return "Current document:\n" + ctx.document.block + selected + "\n\n---\n" +
+        (agent ? "Request: " : "Question: ") + text;
+}
+
+export function buildAskMessages(history: ChatMessage[], ...input: ChatInput): ChatMessage[] {
     return [
         { role: "system", content: ASK_SYSTEM_PROMPT },
         ...history,
-        { role: "user", content: `${ctx}\n\n---\nQuestion: ${userInput}` },
+        { role: "user", content: requestText(input, false) },
     ];
 }
 
@@ -427,20 +571,11 @@ export const AGENT_SYSTEM_PROMPT =
     "- Preserve the user's Markdown style, heading levels, and voice.\n" +
     "- Never wrap blocks in ``` fences. Output nothing after the final block.";
 
-export function buildAgentMessages(
-    history: ChatMessage[],
-    note: string,
-    selection: string,
-    userInput: string,
-    selectionStart?: number,
-): ChatMessage[] {
-    const ctx = selection.trim()
-        ? `Current document:\n${asDocument(note)}\n\nThe user's current selection:\n${asSelection(note, selection, selectionStart)}`
-        : `Current document:\n${asDocument(note)}`;
+export function buildAgentMessages(history: ChatMessage[], ...input: ChatInput): ChatMessage[] {
     return [
         { role: "system", content: AGENT_SYSTEM_PROMPT },
         ...history,
-        { role: "user", content: `${ctx}\n\n---\nRequest: ${userInput}` },
+        { role: "user", content: requestText(input, true) },
     ];
 }
 
@@ -461,8 +596,16 @@ export interface EditResult {
  * line endings and trailing horizontal whitespace as a conservative fallback,
  * preserving offsets into the source. Never guess between duplicate passages.
  */
-export function parseEdits(response: string, currentDoc: string): EditResult {
+export function parseEdits(response: string, currentDoc: string, context = prepareChatContext(currentDoc)): EditResult {
     let doc = currentDoc;
+    const crlf = currentDoc.includes("\r\n");
+    const changes: Array<{ from: number; to: number; delta: number }> = [];
+    const visible = context.partial
+        ? [...context.document.supplied, ...(context.selection?.supplied ?? [])] : null;
+    const marker = /image-omitted|\[\.\.\. document truncated at /;
+    // A response is bounded by bytes, but thousands of tiny failed blocks
+    // could still search a multi-megabyte note once each.
+    const maxBlocks = 64;
     let applied = 0;
     let failed = 0;
     // AI-26: an empty replacement can end immediately after the divider.
@@ -496,9 +639,30 @@ export function parseEdits(response: string, currentDoc: string): EditResult {
         if (divider === -1 || ambiguous) { failed++; continue; }
         const search = lines.slice(from, divider).join("\n");
         const replace = lines.slice(divider + 1, i).join("\n");
+        if (applied + failed >= maxBlocks || context.source !== currentDoc ||
+            (visible && (marker.test(search) || marker.test(replace)))) {
+            failed++;
+            continue;
+        }
         const range = uniqueEditRange(doc, search);
         if (!range) { failed++; continue; }
-        const replacement = doc.includes("\r\n") ? replace.replace(/\n/g, "\r\n") : replace;
+        const replacement = crlf ? replace.replace(/\n/g, "\r\n") : replace;
+        if (visible) {
+            // A previous edit may shift a match, introduce a duplicate or
+            // remove the other occurrence. Require uniqueness in both texts
+            // and an unmodified span copied from the original attachment.
+            const original = changes.length ? uniqueEditRange(currentDoc, search) : range;
+            if (!original) { failed++; continue; }
+            const [from, to] = original;
+            if (!visible.some(([left, right]) => left <= from && right >= to) ||
+                changes.some((change) => change.from < to && change.to > from)) {
+                failed++;
+                continue;
+            }
+            const shift = changes.reduce((n, change) => n + (change.to <= from ? change.delta : 0), 0);
+            if (range[0] !== from + shift || range[1] !== to + shift) { failed++; continue; }
+            changes.push({ from, to, delta: replacement.length - (to - from) });
+        }
         doc = doc.slice(0, range[0]) + replacement + doc.slice(range[1]);
         applied++;
     }
@@ -513,8 +677,11 @@ function uniqueEditRange(doc: string, search: string): [number, number] | null {
         const index = text.indexOf(needle);
         return index >= 0 && text.indexOf(needle, index + 1) < 0 ? index : -1;
     };
+    // SEARCH blocks are split at LF. Preserve a leading CRLF as a pair
+    // even when the remainder happened to match without normalization.
+    const alignStart = (at: number) => at > 0 && doc[at] === "\n" && doc[at - 1] === "\r" ? at - 1 : at;
     const exact = uniqueIndex(doc, search);
-    if (exact >= 0) return [exact, exact + search.length];
+    if (exact >= 0) return [alignStart(exact), exact + search.length];
     // A single line without trailing whitespace cannot gain a match from
     // line-ending normalization. Avoid scanning a large unrelated note.
     if (!search.includes("\n") && !/[ \t]$/.test(search)) return null;
@@ -553,5 +720,5 @@ function uniqueEditRange(doc: string, search: string): [number, number] | null {
         /^[\p{L}\p{N}\p{M}\p{Pc}]/u.test(source.normalized.slice(at, at + 2));
     if (cutsWord(index) || cutsWord(end)) return null;
     if (/[ \t]$/.test(search) && end < source.normalized.length && source.normalized[end] !== "\n") return null;
-    return [source.offset(index), source.offset(end - 1) + 1];
+    return [alignStart(source.offset(index)), source.offset(end - 1) + 1];
 }

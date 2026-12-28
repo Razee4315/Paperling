@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { buildAgentMessages, buildAskMessages, maskKeyLikeStrings, omitEmbeddedImages, parseEdits, streamChat, type ChatMessage } from "./aiChat";
+import { buildAgentMessages, buildAskMessages, maskKeyLikeStrings, omitEmbeddedImages, parseEdits, prepareChatContext, MAX_CONTEXT_CHARS, streamChat, type ChatMessage } from "./aiChat";
 import { aiFetch } from "./aiTransport";
 import type { AIConfig } from "./aiAssist";
 
@@ -65,6 +65,24 @@ describe("streamChat", () => {
         }
         streamResponse(200, ['{"choices":[{"message":{"content":"short"},"finish_reason":"length"}]}']);
         await expect(streamChat(messages, cfg)).rejects.toThrow(/too long/);
+    });
+
+    it("rejects mixed tool calls, refusals and wrong roles before showing an edit in any response format", async () => {
+        for (const extra of [{ tool_calls: [{}] }, { function_call: {} }, { refusal: "declined" }, { role: "user" }]) {
+            const message = { content: "replace the note", ...extra };
+            for (const body of [
+                JSON.stringify({ choices: [{ message }] }),
+                JSON.stringify({ message }),
+                JSON.stringify({ message, done: true }) + "\n",
+                "data: " + JSON.stringify({ message }) + "\ndata: [DONE]\n",
+                "data: " + JSON.stringify({ choices: [{ delta: message }] }) + "\ndata: [DONE]\n",
+            ]) {
+                const onToken = vi.fn();
+                streamResponse(200, [body]);
+                await expect(streamChat(messages, cfg, { onToken })).rejects.toThrow();
+                expect(onToken).not.toHaveBeenCalled();
+            }
+        }
     });
 
     it("requires a finished Ollama response even when the HTTP stream ends cleanly", async () => {
@@ -149,6 +167,7 @@ describe("streamChat", () => {
             { choices: [{ delta: { content: [] } }] },
             { choices: [{ delta: { text: "lost" }, finish_reason: "stop" }] },
             { choices: [{ delta: { role: "assistant", text: "lost" } }] },
+            { choices: [{ delta: { content: "part", text: "lost" } }] },
             { choices: [{ text: "lost", finish_reason: "stop" }] },
             { choices: [{ delta: { tool_calls: [{}] } }] },
             { choices: [{ message: { content: "not a delta" } }] },
@@ -269,6 +288,63 @@ describe("maskKeyLikeStrings", () => {
 
 describe("parseEdits", () => {
     const block = (s: string, r: string) => `<<<<<<< SEARCH\n${s}\n=======\n${r}\n>>>>>>> REPLACE`;
+
+    it("does not edit a guessed tail unless the user selected that passage", () => {
+        const note = "x".repeat(MAX_CONTEXT_CHARS) + "\nconfidential tail";
+        const reply = block("confidential tail", "done");
+        expect(parseEdits(reply, note)).toMatchObject({ applied: 0, failed: 1, proposedDoc: note });
+        const tail = prepareChatContext(note, "confidential tail", note.indexOf("confidential"));
+        expect(parseEdits(reply, note, tail)).toMatchObject({
+            applied: 1, proposedDoc: "x".repeat(MAX_CONTEXT_CHARS) + "\ndone",
+        });
+        expect(parseEdits(reply, note + "!", tail).applied).toBe(0);
+    });
+
+    it("keeps omitted image bytes outside edits, even for selections inside the payload", () => {
+        const image = "data:image/png;base64,PRIVATEBYTES";
+        const note = "first ![alt](" + image + ") last";
+        const ctx = prepareChatContext(note, "PRIVATE", note.indexOf("PRIVATE"));
+        expect(ctx.partial).toBe(true);
+        expect(ctx.selection?.supplied).toEqual([]);
+        for (const find of ["PRIVATE", image, note]) {
+            expect(parseEdits(block(find, "unsafe"), note, ctx).applied).toBe(0);
+        }
+        expect(parseEdits(block("last", "image-omitted"), note, ctx).applied).toBe(0);
+        const result = parseEdits([
+            block("first", "a longer introduction"), block("last", "end"),
+            block("longer", "shorter"), block("end", "unsafe"),
+        ].join("\n"), note, ctx);
+        expect(result).toMatchObject({ applied: 2, failed: 2, proposedDoc: "a longer introduction ![alt](" + image + ") end" });
+    });
+
+    it("requires unique original and live matches on partial notes, including normalized lines", () => {
+        const note = "alpha   \r\nbravo\r\nfirst same\r\nsame ![](data:image/png;base64,SECRET)";
+        const result = parseEdits([
+            block("first same", "unique"), block("same", "ambiguous"), block("alpha\nbravo", "A\nB"),
+        ].join("\n"), note);
+        expect(result).toMatchObject({ applied: 2, failed: 1 });
+        expect(result.proposedDoc).toBe("A\r\nB\r\nunique\r\nsame ![](data:image/png;base64,SECRET)");
+    });
+
+    it("does not split CRLF at the start of exact or normalized edits before a selected tail", () => {
+        const padding = "x".repeat(MAX_CONTEXT_CHARS);
+        for (const extra of ["", "   \r\nline"]) {
+            const note = "P\r\nold" + extra + "\r\n" + padding + "\r\ntail";
+            const ctx = prepareChatContext(note, "tail", note.lastIndexOf("tail"));
+            const edits = block(extra ? "\nold\nline" : "\nold", "\nlonger") + "\n" + block("tail", "END");
+            expect(parseEdits(edits, note, ctx)).toMatchObject({
+                proposedDoc: "P\r\nlonger\r\n" + padding + "\r\nEND", applied: 2, failed: 0,
+            });
+            expect(parseEdits(edits, note, prepareChatContext(note, "tail", 0)))
+                .toMatchObject({ applied: 1, failed: 1 });
+        }
+    });
+
+    it("limits repeated searches and reports skipped blocks", () => {
+        const many = Array.from({ length: 70 }, (_, i) => block("item " + i + ".", "done."));
+        const note = many.map((_, i) => "item " + i + ".").join(" ");
+        expect(parseEdits(many.join("\n"), note)).toMatchObject({ applied: 64, failed: 6 });
+    });
 
     it("applies a single SEARCH/REPLACE block", () => {
         const doc = "# Title\n\nHello world.\n";
@@ -394,9 +470,9 @@ describe("buildAskMessages", () => {
     });
 
     it("includes the selected passage when present", () => {
-        const msgs = buildAskMessages([], "full document text", "the selected bit", "what is this");
+        const msgs = buildAskMessages([], "full document text including the selected bit", "the selected bit", "what is this");
         const last = msgs[msgs.length - 1];
-        expect(last.content).toContain("the selected bit");
+        expect(last.content.match(/the selected bit/g)).toHaveLength(2);
         expect(last.content.toLowerCase()).toContain("selected");
     });
 
@@ -406,12 +482,69 @@ describe("buildAskMessages", () => {
             const prompt = (selection: string, start?: number) => build([], note, selection, "question", start).at(-1)!.content;
             const inside = note.lastIndexOf("Example");
             expect(prompt("SecretTail", note.indexOf("SecretTail"))).not.toContain("SecretTail");
-            expect(prompt(note.slice(inside), inside)).toContain('image-omitted"> after');
+            expect(prompt(note.slice(inside), inside).match(/image-omitted"> after/g)).toHaveLength(2);
             expect(prompt("Example", inside).match(/Example/g)).toHaveLength(1);
             expect(prompt("Example", 0).match(/Example/g)).toHaveLength(2);
             expect(prompt("Example").match(/Example/g)).toHaveLength(1);
             expect(prompt("SecretTail", 0)).not.toContain("SecretTail");
         }
+    });
+
+    it("clips notes and selections independently without splitting a character or image marker", () => {
+        const prefix = "x".repeat(MAX_CONTEXT_CHARS - 1);
+        const note = prefix + "🌻\r\nend";
+        const ctx = prepareChatContext(note, note, 0);
+        expect(ctx.document.clipped).toBe(true);
+        expect(ctx.selection?.clipped).toBe(true);
+        expect(ctx.document.supplied).toEqual([[0, prefix.length]]);
+        expect(ctx.document.block).not.toContain("\uD83C");
+        expect(ctx.selection?.block).not.toContain("\uD83C");
+        expect(prepareChatContext(prefix + "\r\nend").document.supplied).toEqual([[0, prefix.length]]);
+        const clipped = prepareChatContext(prefix + "data:image/png;base64,AA");
+        expect(clipped.document.clipped).toBe(true);
+        expect(clipped.document.imagesOmitted).toBe(true);
+        expect(clipped.document.block).not.toContain("image-");
+    });
+
+    it("strips percent-encoded image URLs and omits stale selections without losing the next line", () => {
+        const note = "![label](data:image/svg+xml;charset=utf-8,%3Csvg%3EPRIVATE%3C/svg%3E)\nnext";
+        expect(omitEmbeddedImages(note)).toBe("![label](image-omitted)\nnext");
+        const context = prepareChatContext(note, "PRIVATE", note.indexOf("PRIVATE"));
+        expect(buildAgentMessages([], context, "summarize").at(-1)!.content).not.toContain("PRIVATE");
+        expect(prepareChatContext("new", "old").selection).toBeUndefined();
+        expect(prepareChatContext("a > a", "a").selection).toBeUndefined();
+    });
+
+    it.each([
+        ["![](", "%3Csvg%3E(1)PRIVATE%3C/svg%3E", ")"],
+        ["![](<", "%3Csvg%3E(a) PRIVATE%3C/svg%3E", ">)"],
+        ["![](", '<svg xmlns="http://www.w3.org/2000/svg"><svg/><text>PRIVATE</text></svg>', ")"],
+        ["![](", '<svg id="PRIVATE"/>', ")"],
+        ["![](", "<svg><!-- </svg> --><text>PRIVATE</text></svg>", ")"],
+        ["![](", "<!-- generated --><svg>PRIVATE</svg>", ")"],
+        ["![](", '<svg id="x>y"><![CDATA[</svg>]]>PRIVATE</svg>', ")"],
+        ["![](", "%3Csvg%20id='PRIVATE'%3E", ")"],
+        ["<img src=", "abc)PRIVATE", " alt=icon>"],
+    ])("strips complete image data in %s, including selections", (open, data, close) => {
+        const note = open + "data:image/svg+xml;utf8," + data + close + " after";
+        expect(omitEmbeddedImages(note)).toBe(open + "image-omitted" + close + " after");
+        const ctx = prepareChatContext(note, "PRIVATE", note.indexOf("PRIVATE"));
+        expect(ctx.selection?.supplied).toEqual([]);
+        for (const build of [buildAskMessages, buildAgentMessages]) {
+            expect(JSON.stringify(build([], ctx, "explain"))).not.toContain("PRIVATE");
+        }
+    });
+
+    it("recognizes quoted HTML even when an attribute and the payload wrap across lines", () => {
+        const note = '<img src="\r\ndata:image/png;base64,QUJD\r\nUFJJVkFURQ=="> after';
+        expect(omitEmbeddedImages(note)).toBe('<img src="\r\nimage-omitted"> after');
+        expect(prepareChatContext(note, "UFJJVkFURQ").selection?.supplied).toEqual([]);
+        expect(omitEmbeddedImages("![](data:image/svg+xml,<svg><!-- </svg> PRIVATE")).toBe("![](image-omitted");
+    });
+
+    it("keeps the paragraphs surrounding a bare image", () => {
+        const note = 'She said "hi"\n\ndata:image/png;base64,AAAA\n\nA paragraph "bye"';
+        expect(omitEmbeddedImages(note)).toBe('She said "hi"\n\nimage-omitted\n\nA paragraph "bye"');
     });
 
     it("omits embedded images from HTML, reference and titled-image contexts", () => {

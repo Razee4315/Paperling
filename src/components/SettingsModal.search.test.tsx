@@ -14,7 +14,7 @@ const search = (query: string) =>
 
 /** Everything in the right-hand pane under its title. */
 const paneText = (container: HTMLElement) =>
-    container.querySelector(".settings-shell > div:last-child > div")?.textContent ?? "";
+    container.querySelector('[role="region"][aria-labelledby]')?.textContent ?? "";
 
 describe("settings search (SET-07)", () => {
     it("finds a setting by the name printed on it", () => {

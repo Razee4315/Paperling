@@ -1,8 +1,8 @@
-import { Fragment, memo, useLayoutEffect, useState, useRef, useEffect, useCallback } from "react";
+import { Fragment, memo, useMemo, useLayoutEffect, useState, useRef, useEffect, useCallback } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { streamChat, buildAskMessages, buildAgentMessages, parseEdits, MAX_CONTEXT_CHARS } from "../utils/aiChat";
+import { streamChat, buildAskMessages, buildAgentMessages, parseEdits, prepareChatContext, MAX_CONTEXT_CHARS } from "../utils/aiChat";
 import type { AIConfig } from "../utils/aiAssist";
 import {
     getAIHistoryTurns,
@@ -20,6 +20,8 @@ import {
     completedTurns,
     interruptedReply,
     saveChatDraft,
+    questionDraft,
+    saveQuestionDraft,
     deriveTitle,
     makeSessionId,
     fitsChatHistory,
@@ -139,7 +141,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
     readOnly,
     streaming,
     copied,
-    canRegenerate,
+    regenerateHint,
+    retryHistory,
     onEdit,
     onRegenerate,
     onCopy,
@@ -150,7 +153,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
     readOnly: boolean;
     streaming: boolean;
     copied: boolean;
-    canRegenerate: boolean;
+    regenerateHint?: string;
+    retryHistory?: string;
     onEdit: (idx: number) => void;
     onRegenerate: (text: string, idx: number) => void;
     onCopy: (idx: number, content: string) => void;
@@ -162,9 +166,17 @@ const ChatMessageRow = memo(function ChatMessageRow({
             {m.role === "user" ? (
                 <div className="max-w-[85%] px-3 py-2 rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-text)] text-sm whitespace-pre-wrap break-words">
                     {m.content}
-                    {!readOnly && <div className="flex gap-2 mt-1 text-xs">
+                    {!readOnly && <div className="flex flex-wrap items-center gap-x-2 mt-1 text-xs">
                         <button disabled={busy} onClick={() => onEdit(i)} aria-label={t("aiPanel.editMessage", { number: i + 1 })} className="min-h-7 px-1 underline disabled:opacity-40">{t("modeToggle.code")}</button>
-                        {canRegenerate && <button disabled={busy} onClick={() => onRegenerate(m.content, i)} aria-label={t("aiPanel.regenerateReply")} className="min-h-7 px-1 underline disabled:opacity-40">{t("aiPanel.regenerate")}</button>}
+                        {regenerateHint && <>
+                            <button disabled={busy} title={regenerateHint} aria-describedby="ai-retry-context"
+                                onClick={() => onRegenerate(m.content, i)} aria-label={t("aiPanel.regenerateReply")}
+                                className="min-h-7 px-1 underline disabled:opacity-40">{t("aiPanel.regenerate")}</button>
+                            <span id="ai-retry-context">
+                                <span className="sr-only">{regenerateHint}</span>
+                                <span aria-hidden="true">{retryHistory}</span>
+                            </span>
+                        </>}
                     </div>}
                 </div>
             ) : (
@@ -175,6 +187,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
                                 {streaming ? <span className="whitespace-pre-wrap break-words">{m.content}</span> :
                                     <Markdown remarkPlugins={AI_REMARK_PLUGINS} components={AI_MARKDOWN_COMPONENTS}>{m.content}</Markdown>}
                             </div>
+                            {m.excludeFromContext && <p className="mt-2 text-xs text-[var(--text-secondary)]">{t("aiPanel.excludedReply")}</p>}
                             {m.interrupted && <p className="mt-2 text-xs text-[var(--text-secondary)]">{t("aiPanel.interrupted")}</p>}
                             {!busy && (
                                 <div className="flex justify-end gap-1 mt-1">
@@ -212,7 +225,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
 });
 
 function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath, selectionText, selectionStart, aiConfig, onProposeEdit, reviewActive = false, docKey, width, onWidthChange, maxWidth }: AIPanelProps & { scope: string }) {
-    useI18n();
+    const { locale } = useI18n();
     const [sessions, setSessions] = useState(getChatSessions);
     const storedRef = useRef(sessions);
     const [initial] = useState(() => {
@@ -223,6 +236,7 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
             id: current?.id ?? makeSessionId(),
             messages: current?.messages ?? [],
             draft: blank || (current ? chatDraft(scope, current.id) : ""),
+            edit: current && fitsChatHistory(current) ? questionDraft(scope, current.id, current.messages) : undefined,
         };
     });
     const [sessionId, setSessionId] = useState(initial.id);
@@ -237,7 +251,7 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
     const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
     const [historyError, setHistoryError] = useState(false);
     const [replyReady, setReplyReady] = useState(false);
-    const [input, setInput] = useState(initial.draft);
+    const [input, setInput] = useState(initial.edit?.text ?? initial.draft);
     // Read by callbacks that must see the newest list without being rebuilt on
     // every change (and without a self-triggering effect dependency).
     const sessionsRef = useRef(sessions);
@@ -258,7 +272,7 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
     }, []);
     // Ref twin of `input` so the open-effect can restore the draft without
     // re-running on every keystroke.
-    const inputDraftRef = useRef(initial.draft);
+    const inputDraftRef = useRef(initial.edit?.text ?? initial.draft);
     const [mode, setMode] = useState<"ask" | "agent">("ask");
     const proposalBlocked = reviewActive && mode === "agent";
     const [busy, setBusy] = useState(false);
@@ -273,14 +287,21 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const stopButtonRef = useRef<HTMLButtonElement>(null);
     const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
-    const [editingIndex, setEditingIndex] = useState<number | null>(null);
-    const savedDraftRef = useRef("");
-    const [replyReview, setReplyReview] = useState<{ index: number; text: string; note: string; docKey: string | null | undefined } | null>(null);
+    const [editingIndex, setEditingIndex] = useState<number | null>(initial.edit?.index ?? null);
+    const savedDraftRef = useRef(initial.draft);
+    const [replyReview, setReplyReview] = useState<{ index: number; text: string; note: string; docKey: string | null | undefined; partial: boolean } | null>(null);
     const noteRef = useRef(note);
     noteRef.current = note;
     const getNoteRef = useRef(getNote);
     getNoteRef.current = getNote;
     const readNote = useCallback(() => (getNoteRef.current ? getNoteRef.current() : (noteRef.current ?? "")), []);
+    // The note prop can be deferred while typing. Reuse the display snapshot
+    // across composer keystrokes and streaming tokens, but compare it to the
+    // live note before each send, including editing and regeneration.
+    const [refresh, setRefresh] = useState(0);
+    const attachment = useMemo(() => prepareChatContext(readNote(), selectionText, selectionStart),
+        [note, getNote, readNote, selectionText, selectionStart, refresh]);
+    const limit = getAIHistoryTurns();
     const contextRef = useRef({ docKey, reviewActive, onProposeEdit });
     contextRef.current = { docKey, reviewActive, onProposeEdit };
     const messagesRef = useRef(messages);
@@ -388,6 +409,25 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
         const text = (retry?.text ?? input).trim();
         if (readOnly || !text || busy || abortRef.current || proposalBlocked) return;
         if (!configured) { setError(t("aiError.notSetUp")); return; }
+        const prior = retry?.history ?? (editingIndex == null ? messages : messages.slice(0, editingIndex));
+        const currentNote = readNote();
+        const prepared = currentNote === attachment.source
+            ? attachment : prepareChatContext(currentNote, selectionText, selectionStart);
+        const actualLimit = getAIHistoryTurns();
+        const history = completedTurns(prior, actualLimit);
+        // Never silently add a newly valid selection or extra history to
+        // a request, or send a clipped note without telling the user.
+        if (prepared.document.clipped !== attachment.document.clipped ||
+            prepared.document.imagesOmitted !== attachment.document.imagesOmitted ||
+            !!prepared.selection !== !!attachment.selection ||
+            prepared.selection?.clipped !== attachment.selection?.clipped ||
+            prepared.selection?.imagesOmitted !== attachment.selection?.imagesOmitted ||
+            (limit !== actualLimit && completedTurns(prior, limit).length !== history.length)) {
+            setRefresh((n) => n + 1);
+            setError(t("aiPanel.contextChanged"));
+            inputRef.current?.focus();
+            return;
+        }
         // A focused regeneration or send button may disappear or become
         // disabled. Keep the draft available throughout generation.
         inputRef.current?.focus();
@@ -403,7 +443,6 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
             setInput(draft);
             saveChatDraft(scope, messages.length ? sessionId : "", draft);
         }
-        const prior = retry?.history ?? (editingIndex == null ? messages : messages.slice(0, editingIndex));
         const replacingTranscript = !!retry || editingIndex != null;
         // AI-09 (#230): replacing an existing conversation is transactional.
         // A partial stream is useful for a new question, but must never erase a
@@ -412,20 +451,17 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
         const restoreTranscript = () => {
             setMessages(messages);
             if (editingIndex != null) {
+                savedDraftRef.current = inputDraftRef.current;
                 setEditingIndex(editingIndex);
-                setInput(text);
-                inputDraftRef.current = text;
-                if (inputRef.current) inputRef.current.value = text;
+                setInput(input);
+                inputDraftRef.current = input;
+                if (inputRef.current) inputRef.current.value = input;
             }
         };
         setEditingIndex(null);
         // AI-37: sending, retrying or switching chats never dismisses the
         // editor's pending review. Keep the optional full-reply review too
         // until a replacement answer has succeeded.
-
-        // Prior turns as plain Q/A (no document) — the doc is attached only to the
-        // newest user turn by buildAskMessages.
-        const history = completedTurns(prior, getAIHistoryTurns());
 
         const withUser: UIMessage[] = [...prior, { role: "user", content: text }, { role: "assistant", content: "" }];
         const assistantIdx = withUser.length - 1;
@@ -478,15 +514,9 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
         ctrl.signal.addEventListener("abort", onAbort, { once: true });
         let proposal: string | undefined;
         try {
-            const currentNote = readNote();
-            // Selection notifications can lag a tab switch. Send a passage
-            // only when it belongs to the current live note.
-            const passage = selectionText && (selectionStart === undefined
-                ? currentNote.includes(selectionText)
-                : currentNote.startsWith(selectionText, selectionStart)) ? selectionText : "";
             const msgs = mode === "agent"
-                ? buildAgentMessages(history, currentNote, passage, text, selectionStart)
-                : buildAskMessages(history, currentNote, passage, text, selectionStart);
+                ? buildAgentMessages(history, prepared, text)
+                : buildAskMessages(history, prepared, text);
             const full = await streamChat(msgs, aiConfig, {
                 maxChars: MAX_TOTAL_CHARS,
                 signal: ctrl.signal,
@@ -512,29 +542,39 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
             pendingDelta = "";
             if (!full.trim()) throw new Error(t("aiError.empty"));
             let answer = full;
+            const stale = contextRef.current.docKey !== docKey || readNote() !== currentNote;
+            const excluded = stale || (mode === "agent" && contextRef.current.reviewActive);
+            if (replacingTranscript && excluded) {
+                throw new Error(t(mode === "agent" && contextRef.current.reviewActive
+                    ? "toast.reviewAiFirst" : "aiPanel.docChangedDuring"));
+            }
             setReplyReview(null);
             // Retain the final explanation and count in place of raw edit
             // blocks only when they refer to the document that was sent.
             if (mode === "agent") {
                 if (contextRef.current.reviewActive) {
                     setError(t("toast.reviewAiFirst"));
-                } else if (readNote() !== currentNote || contextRef.current.docKey !== docKey) {
+                } else if (stale) {
                     setError(t("aiPanel.docChangedDuring"));
                 } else {
-                    const res = parseEdits(full, currentNote);
+                    const res = parseEdits(full, currentNote, prepared);
                     if (res.hasEdits && res.applied > 0) {
                         answer = `${res.explanation ? res.explanation + "\n\n" : ""}${t("aiPanel.proposed", { count: res.applied })}${res.failed ? `\n\n${t("aiPanel.notApplied", { count: res.failed })}` : ""}`;
                         proposal = res.proposedDoc;
                     } else if (res.hasEdits) {
                         answer = t("aiPanel.noneMatched");
                     } else {
-                        setReplyReview({ index: assistantIdx, text: full, note: currentNote, docKey });
+                        setReplyReview({ index: assistantIdx, text: full, note: currentNote, docKey, partial: prepared.partial });
                     }
                 }
             }
             // A compact shell closes the panel on proposal. Its layout
             // cleanup can run before React commits the queued message render.
-            const completed: UIMessage[] = [...withUser.slice(0, assistantIdx), { role: "assistant", content: answer }];
+            const completed: UIMessage[] = [...withUser.slice(0, assistantIdx), {
+                role: "assistant", content: answer,
+                ...(excluded ? { excludeFromContext: true as const } : {}),
+            }];
+            if (editingIndex != null) saveQuestionDraft(scope, sessionId);
             latestTranscriptRef.current.messages = completed;
             setMessages(completed);
             setReplyReady(true);
@@ -579,7 +619,7 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
         // Finish cancellation bookkeeping first, so a synchronous unmount
         // cannot mark this complete reply as interrupted or restore a retry.
         if (proposal !== undefined) contextRef.current.onProposeEdit?.(proposal);
-    }, [readOnly, scope, sessionId, input, busy, configured, messages, editingIndex, readNote, docKey, selectionText, selectionStart, aiConfig, mode, proposalBlocked]);
+    }, [readOnly, scope, sessionId, input, busy, configured, messages, editingIndex, readNote, docKey, selectionText, selectionStart, aiConfig, mode, proposalBlocked, attachment, limit]);
 
     const sendRef = useRef(send);
     sendRef.current = send;
@@ -614,6 +654,7 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
         void sendRef.current({ text, history: messagesRef.current.slice(0, idx) });
     }, []);
     const cancelEdit = () => {
+        saveQuestionDraft(scope, sessionId);
         setEditingIndex(null);
         setInput(savedDraftRef.current);
         inputDraftRef.current = savedDraftRef.current;
@@ -639,12 +680,13 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
         commitSession(sessionId, messages);
     }, [busy, messages, sessionId, commitSession]);
 
-    const restoreDraft = useCallback((id: string, value: string, owner: string | undefined) => {
+    const restoreDraft = useCallback((id: string, value: string, owner: string | undefined, edit?: ReturnType<typeof questionDraft>) => {
         setSessionScope(owner);
         setSessionId(id);
-        setInput(value);
-        inputDraftRef.current = value;
-        savedDraftRef.current = "";
+        setEditingIndex(edit?.index ?? null);
+        setInput(edit?.text ?? value);
+        inputDraftRef.current = edit?.text ?? value;
+        savedDraftRef.current = value;
         setCopiedIdx(null);
         setSetupError(null);
         setError(null);
@@ -670,7 +712,9 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
         if (!target) return;
         const original = resetRequest();
         commitSession(sessionId, original ?? messages);
-        restoreDraft(id, target.scope === scope ? chatDraft(scope, id) : "", target.scope);
+        const storedArchive = storedRef.current.some((row) => row.id === id && !fitsChatHistory(row));
+        const edit = target.scope === scope && !storedArchive ? questionDraft(scope, id, target.messages) : undefined;
+        restoreDraft(id, target.scope === scope ? chatDraft(scope, id) : "", target.scope, edit);
         setMessages(target.messages);
     }, [scope, commitSession, sessionId, messages, resetRequest, restoreDraft]);
 
@@ -680,7 +724,10 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
         const target = sessionsRef.current.find((session) => session.id === id);
         const next = removeSession(storedRef.current, id);
         if (!setChatSessions(next, storedRef.current, id)) { setHistoryError(true); return; }
-        if (target?.scope) saveChatDraft(target.scope, id, "");
+        if (target?.scope) {
+            saveChatDraft(target.scope, id, "");
+            saveQuestionDraft(target.scope, id);
+        }
         storedRef.current = next;
         unsavedRef.current.delete(id);
         refreshHistory();
@@ -779,6 +826,19 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
         }
     }
 
+    const priorLabel = (end: number) => t("aiPanel.priorTurns", {
+        count: completedTurns(messages.slice(0, end), limit).length / 2,
+    });
+    const attached = t(attachment.selection ? "aiPanel.attachedSelection" : "aiPanel.attachedNote");
+    const destination = aiDestination(aiConfig.endpoint);
+    const clipped = attachment.document.clipped || attachment.selection?.clipped
+        ? t("aiPanel.partialContext", { count: MAX_CONTEXT_CHARS.toLocaleString(locale) }) : "";
+    const omitted = attachment.document.imagesOmitted || attachment.selection?.imagesOmitted
+        ? t("aiPanel.imagesOmitted") : "";
+    // Regenerate sends only the turns that preceded its question.
+    const retryHint = lastUserIdx < 0 ? undefined :
+        [destination, attached, priorLabel(lastUserIdx), clipped, omitted].filter(Boolean).join(" · ");
+
     // Enter-to-send is a desktop convention. On a phone the return key is where
     // newline lives (there is no Shift to hold), and Enter-that-sends posts
     // half a thought repeatedly — so on mobile Enter inserts a newline and the
@@ -788,13 +848,14 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (!IS_MOBILE && e.key === "Enter" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
             e.preventDefault();
-            send();
+            if (!e.repeat) void send();
         }
     };
 
     return (
         <aside
             ref={asideRef}
+            data-ai-panel=""
             role="complementary"
             aria-label={t("titleBar.aiAssistant")}
             data-panel="right"
@@ -892,7 +953,7 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
             <div className="px-3 py-1.5 shrink-0 border-b border-[var(--border-subtle)] flex flex-wrap items-center gap-1.5">
                 <span className="material-symbols-outlined text-[13px] text-[var(--text-muted)]" aria-hidden="true">description</span>
                 <span title={filePath || fileName} className="truncate text-[11px] text-[var(--text-muted)] min-w-0">{fileName || t("aiPanel.untitled")}</span>
-                {selectionText.trim() && (
+                {attachment.selection && (
                     <span className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[var(--accent-ink)] text-[11px] shrink-0">{t("aiPanel.selection")}</span>
                 )}
                 <div className="ml-auto flex items-center gap-0.5 bg-[var(--bg-input)] rounded-[var(--radius-sm)] p-0.5 border border-[var(--border-subtle)] shrink-0">
@@ -917,6 +978,7 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
             {/* Messages */}
             <div
                 ref={scrollRef}
+                data-ai-messages=""
                 onScroll={(e) => {
                     const el = e.currentTarget;
                     stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
@@ -925,7 +987,7 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
                 className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-3"
             >
                 {!configured && !messages.length ? (
-                    <div className="flex flex-col items-center justify-center h-full text-center gap-3 text-sm text-[var(--text-secondary)]">
+                    <div className="flex flex-col items-center justify-center min-h-full text-center gap-3 text-sm text-[var(--text-secondary)]">
                         <span className="material-symbols-outlined text-[32px] opacity-40" aria-hidden="true">key</span>
                         <p>{t("aiPanel.connect")}</p>
                         <button
@@ -937,7 +999,7 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
                         </button>
                     </div>
                 ) : messages.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center h-full text-center gap-1.5 px-6">
+                    <div className="flex flex-col items-center justify-center min-h-full text-center gap-1.5 px-6">
                         <img
                             src={mascotWizard}
                             alt=""
@@ -964,15 +1026,16 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
                                 readOnly={readOnly || !configured}
                                 streaming={archived || (busy && i === messages.length - 1)}
                                 copied={copiedIdx === i}
-                                canRegenerate={i === lastUserIdx}
+                                regenerateHint={i === lastUserIdx ? retryHint : undefined}
+                                retryHistory={i === lastUserIdx ? priorLabel(i) : undefined}
                                 onEdit={editMessage}
                                 onRegenerate={handleRegenerate}
                                 onCopy={copyReply}
                             />
                             {!busy && replyReview?.index === i && (
                                 <div className="px-3 py-2 text-xs text-[var(--text-secondary)] bg-[var(--bg-input)] rounded-[var(--radius-sm)]">
-                                    <p role="status">{t("aiPanel.noEdits")}</p>
-                                    <button disabled={reviewActive} className="mt-2 underline text-[var(--text-primary)] disabled:opacity-50" onClick={() => {
+                                    <p role="status">{t(replyReview.partial ? "aiPanel.noEditsPartial" : "aiPanel.noEdits")}</p>
+                                    {!replyReview.partial && <button disabled={reviewActive} className="mt-2 underline text-[var(--text-primary)] disabled:opacity-50" onClick={() => {
                                         if (contextRef.current.reviewActive) return;
                                         if (readNote() !== replyReview.note || contextRef.current.docKey !== replyReview.docKey) {
                                             setError(t("aiPanel.docChangedReview"));
@@ -982,7 +1045,7 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
                                         }
                                         onProposeEdit?.(replyReview.text);
                                         setReplyReview(null);
-                                    }}>{t("aiPanel.reviewFull")}</button>
+                                    }}>{t("aiPanel.reviewFull")}</button>}
                                 </div>
                             )}
                         </Fragment>
@@ -1031,6 +1094,9 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
                                 inputDraftRef.current = value;
                                 setInput(value);
                                 if (editingIndex == null) saveChatDraft(scope, messages.length ? sessionId : "", value);
+                                else saveQuestionDraft(scope, sessionId, {
+                                    index: editingIndex, original: messages[editingIndex].content, text: value,
+                                });
                             }}
                             onKeyDown={onKeyDown}
                             rows={1}
@@ -1043,19 +1109,19 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
                                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">stop</span>
                             </button>
                         ) : (
-                            <button onClick={() => void send()} disabled={proposalBlocked || !input.trim()} title={t(proposalBlocked ? "toast.reviewAiFirst" : "aiPanel.sendTitle")} aria-label={t("aiPanel.send")} className="shrink-0 w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-text)] flex items-center justify-center enabled:hover:opacity-90 enabled:active:scale-95 transition-all disabled:opacity-30 disabled:cursor-not-allowed">
+                            <button aria-describedby="ai-destination" onClick={() => void send()} disabled={proposalBlocked || !input.trim()} title={t(proposalBlocked ? "toast.reviewAiFirst" : "aiPanel.sendTitle")} aria-label={t("aiPanel.send")} className="shrink-0 w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-text)] flex items-center justify-center enabled:hover:opacity-90 enabled:active:scale-95 transition-all disabled:opacity-30 disabled:cursor-not-allowed">
                                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_upward</span>
                             </button>
                         )}
                     </div>
                     {/* Said before every message, not only in Settings. AI-18. */}
                     <div id="ai-destination" className="px-1 pt-1.5 text-[11px] break-words text-[var(--text-secondary)]">
-                        <p>{aiDestination(aiConfig.endpoint)}</p>
-                        {(note ?? readNote()).length > MAX_CONTEXT_CHARS && (
-                            <p>{t("aiPanel.partialContext", { count: MAX_CONTEXT_CHARS })}</p>
-                        )}
+                        <p>{destination}</p>
+                        <p>{attached} · {priorLabel(editingIndex ?? (busy ? lastUserIdx : messages.length))}</p>
+                        {clipped && <p>{clipped}</p>}
+                        {omitted && <p>{omitted}</p>}
                     </div>
-                    <p className="px-1 pt-0.5 text-[10px] text-[var(--text-muted)] no-select">
+                    <p data-ai-hints="" className="px-1 pt-0.5 text-[10px] text-[var(--text-muted)] no-select">
                         {IS_MOBILE ? (
                             t("aiPanel.tapToSend")
                         ) : (

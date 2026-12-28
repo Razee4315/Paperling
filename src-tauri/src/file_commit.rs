@@ -128,25 +128,50 @@ fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
     renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(Into::into)
 }
 
+/// Match std's support for long Windows paths when calling MoveFileW
+/// directly. Normalize relative paths and dots before adding a verbatim
+/// prefix. Neither endpoint should be resolved through a directory link.
 #[cfg(windows)]
-fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::{core::HSTRING, Win32::Storage::FileSystem::MoveFileW};
-    if [from, to]
-        .iter()
-        .any(|p| p.as_os_str().encode_wide().any(|c| c == 0))
-    {
+fn move_path(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Component, Prefix};
+
+    if path.as_os_str().encode_wide().any(|unit| unit == 0) {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
+    let absolute = std::path::absolute(path)?;
+    let units: Vec<_> = absolute.as_os_str().encode_wide().collect();
+    // MAX_PATH includes the trailing NUL. Leave short and already
+    // namespaced paths under their existing parsing rules.
+    if units.len() < 260 {
+        return Ok(absolute);
+    }
+    let Some(Component::Prefix(prefix)) = absolute.components().next() else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    let mut extended = match prefix.kind() {
+        Prefix::Disk(_) => OsString::from(r"\\?\"),
+        Prefix::UNC(_, _) => OsString::from(r"\\?\UNC\"),
+        _ => return Ok(absolute),
+    };
+    if matches!(prefix.kind(), Prefix::UNC(_, _)) {
+        extended.push(OsString::from_wide(&units[2..]));
+    } else {
+        extended.push(absolute.as_os_str());
+    }
+    Ok(extended.into())
+}
+
+#[cfg(windows)]
+fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use windows::{core::HSTRING, Win32::Storage::FileSystem::MoveFileW};
+    let from = HSTRING::from(move_path(from)?.as_os_str());
+    let to = HSTRING::from(move_path(to)?.as_os_str());
     // SAFETY: HSTRING owns the NUL-terminated buffers throughout this synchronous call.
     // MoveFileW, unlike std::fs::rename, fails when the destination exists.
-    unsafe {
-        MoveFileW(
-            &HSTRING::from(from.as_os_str()),
-            &HSTRING::from(to.as_os_str()),
-        )
-    }
-    .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xffff))
+    unsafe { MoveFileW(&from, &to) }
+        .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xffff))
 }
 
 #[cfg(not(any(
@@ -387,6 +412,53 @@ fn verify_observed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn extended_moves_preserve_unicode_and_unc_prefixes() {
+        let suffix = r"東京\notes\".repeat(32);
+        let drive = format!(r"C:\{suffix}file.md");
+        let unc = format!(r"\\server\share\{suffix}file.md");
+        let drive_long = format!(r"\\?\{drive}");
+        let unc_long = format!(r"\\?\UNC\server\share\{suffix}file.md");
+        for (input, expected) in [(&drive, &drive_long), (&unc, &unc_long)] {
+            let actual = move_path(Path::new(input)).unwrap();
+            assert_eq!(actual, Path::new(expected));
+            assert_eq!(move_path(&actual).unwrap(), actual);
+        }
+        let short = Path::new(r"C:\notes\file.md");
+        assert_eq!(move_path(short).unwrap(), short);
+        assert!(move_path(Path::new("bad\0path")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn long_exclusive_moves_refuse_collisions_and_keep_both_versions() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("paperling-long-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        use std::os::windows::ffi::OsStrExt;
+        // Exercise a long staging name with a short destination on typical
+        // runners, and both names above MAX_PATH in a deeper directory.
+        let room = 236_usize.saturating_sub(root.as_os_str().encode_wide().count() + 1);
+        let nested = root.join("a".repeat(room.max(1)));
+        for dir in [&nested, &nested.join("c".repeat(110))] {
+            fs::create_dir_all(dir).unwrap();
+            let source = dir.join(format!("{}.tmp", "字".repeat(110)));
+            let target = dir.join("note.md");
+            fs::write(&source, b"saved").unwrap();
+            move_new(&source, &target).unwrap();
+            assert!(!source.exists());
+            fs::write(&source, b"draft").unwrap();
+            assert_eq!(
+                move_new(&source, &target).unwrap_err().kind(),
+                std::io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(fs::read(&source).unwrap(), b"draft");
+            assert_eq!(fs::read(&target).unwrap(), b"saved");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn streamed_revisions_match_reads_across_chunk_boundaries() {

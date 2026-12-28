@@ -10,12 +10,42 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 import { ask, save } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
-import { exportToHTML, exportToDocx, exportToPDF, generateHTML, prepareDocxHtml, prepareExportHtml, printHtmlDocument } from "./exportUtils";
+import { exportToHTML, exportToDocx, exportToPDF, embedKatexFonts, generateHTML, prepareDocxHtml, prepareExportHtml, printHtmlDocument } from "./exportUtils";
 import { describeExportError, ReadyMadeError } from "./fileErrors";
 import { setRemoteImages } from "./persistence";
 import { t } from "../i18n";
 
 const invokeMock = invoke as Mock;
+
+describe("embedded math fonts (EXPORT-07)", () => {
+    const main = '@font-face{font-family:KaTeX_Main;src:url(fonts/KaTeX_Main-Regular.woff2);font-weight:400}';
+    const math = '@font-face {font-family:"KaTeX_Math";src: url("./fonts/KaTeX_Math-Italic.woff2") format("woff2"), url(old.ttf);font-style:italic}';
+    const css = main + math + ".katex{font-family:KaTeX_Main}.katex .mathnormal{font-family:KaTeX_Math}";
+    const fonts = new Map([["KaTeX_Main-Regular.woff2", "data:font/woff2;base64,AAAA"],
+        ["KaTeX_Math-Italic.woff2", "data:font/woff2;base64,BBBB"]]);
+    const plain = '<span class="katex">x</span>';
+    const italic = "<span class='katex'><span class='mathnormal'>E</span></span>";
+
+    it("retains descriptors after src, including when two exports finish out of order", () => {
+        const full = embedKatexFonts(css, italic, fonts);
+        expect(full).toContain("AAAA");
+        expect(full).toContain("BBBB");
+        expect(full).toContain("font-style:italic");
+        expect(full).toContain("font-weight:400");
+        expect(full).not.toMatch(/fonts\/|old\.ttf/);
+        const subset = embedKatexFonts(css, plain, fonts);
+        expect(subset).toContain("AAAA");
+        expect(subset).not.toContain("BBBB");
+    });
+
+    it("does not silently emit a formula missing an expected face", () => {
+        const partial = new Map(fonts);
+        partial.delete("KaTeX_Math-Italic.woff2");
+        expect(() => embedKatexFonts(css, italic, partial)).toThrow(ReadyMadeError);
+        expect(() => embedKatexFonts(css.replace(math, ""), italic, fonts)).toThrow(ReadyMadeError);
+        expect(() => embedKatexFonts(css.replace(".woff2", ".otf"), italic, fonts)).toThrow(ReadyMadeError);
+    });
+});
 
 describe("generateHTML", () => {
     it("wraps the content in a standalone HTML document", () => {

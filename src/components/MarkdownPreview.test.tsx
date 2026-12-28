@@ -473,8 +473,13 @@ describe("extended markdown syntax", () => {
     it("renders the chemistry extension on the same KaTeX instance as the document", async () => {
         const { container } = renderPreview("Water is $\\ce{H2O}$.");
         await waitFor(() => expect(container.querySelector(".katex .katex-html")).toBeTruthy(), { timeout: 10000 });
-        const visible = container.querySelector(".katex-html")!.textContent ?? "";
-        expect(visible.replace(/\s/g, "")).toContain("H2O");
+        // KaTeX includes an invisible spacing glyph and zero-width markers
+        // in textContent. Verify the subscript and the surrounding elements
+        // independently so raw TeX or an ordinary baseline 2 cannot pass.
+        const formula = container.querySelector(".katex-html")!;
+        expect(formula.textContent).toMatch(/H.*2.*O/u);
+        expect(formula.querySelector(".msupsub")?.textContent).toContain("2");
+        expect(formula.textContent).not.toContain("\\ce");
         expect(container.querySelector(".katex-error")).toBeNull();
     }, 15000);
 

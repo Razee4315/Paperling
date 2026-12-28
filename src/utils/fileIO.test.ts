@@ -784,6 +784,27 @@ describe("fileIO Android source write-back (#305, ANDR-02)", () => {
     expect(fileHistory.record).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["deleted", "moved", "replaced"])("invalidates a provider receipt when its mirror is %s", async (action) => {
+    const cache = "a".repeat(64);
+    const provider = "b".repeat(64);
+    const sync = vi.fn((_path: string, _text: string, id: string, _expected: string) => {
+      win.__paperlingOnSyncResult!(true, null, id, provider);
+    });
+    win.PaperlingAndroid = { syncToSource: sync };
+    let writes = 0;
+    (invoke as Mock).mockReset().mockImplementation(async (cmd: string) => {
+      if (cmd === "encode_document") return null;
+      if (!writes++) throw new Error("local mirror unavailable");
+      return 42;
+    });
+    const save = () => saveTextFile(CACHE_PATH, "B", { openDocument: true, expectedRevision: cache });
+    await expect(save()).rejects.toThrow();
+    if (action === "replaced") retargetEncodings(NOTES_PATH, CACHE_PATH);
+    else retargetEncodings(CACHE_PATH, action === "moved" ? NOTES_PATH : null);
+    await expect(save()).resolves.toBe(42);
+    expect(sync.mock.calls.map(call => call[3])).toEqual([cache, cache]);
+  });
+
   it.each([false, true])("checks both revisions after a provider-only save (external change: %s)", async (external) => {
     const cache = "a".repeat(64);
     const provider = "b".repeat(64);

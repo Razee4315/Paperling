@@ -3,7 +3,7 @@ import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AIPanel } from "./AIPanel";
 import { streamChat } from "../utils/aiChat";
-import { getChatSessions } from "../utils/persistence";
+import { getChatSessions, setAIHistoryTurns } from "../utils/persistence";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { chatScope, clearChatDrafts, MAX_TOTAL_CHARS } from "../utils/chatSessions";
 import { t } from "../i18n";
@@ -50,6 +50,26 @@ it("edits in the composer, cancels without changing history, then replaces later
     expect(outgoing).toHaveLength(2);
     expect(outgoing[1].content).toContain("corrected");
     await waitFor(() => expect(getChatSessions()[0].messages.map((message) => message.content)).toEqual(["corrected", "answer"]));
+});
+
+it("resumes an unsent correction only in its original scope and preserves the ordinary draft", async () => {
+    vi.mocked(streamChat).mockResolvedValue("answer");
+    const { rerender } = render(<AIPanel {...props} />);
+    await send("original");
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "ordinary" } });
+    fireEvent.click(screen.getByRole("button", { name: "Edit message 1" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "my correction" } });
+    rerender(<AIPanel {...props} docKey="another" />);
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    expect(JSON.stringify(getChatSessions())).not.toMatch(/ordinary|my correction/);
+    rerender(<AIPanel {...props} />);
+    expect(screen.getByRole("textbox")).toHaveValue("my correction");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+    expect(screen.getByRole("textbox")).toHaveValue("ordinary");
+    rerender(<AIPanel {...props} docKey="another" />);
+    rerender(<AIPanel {...props} />);
+    expect(screen.queryByRole("button", { name: "Cancel edit" })).toBeNull();
+    expect(screen.getByRole("textbox")).toHaveValue("ordinary");
 });
 
 it("disables regeneration and other edit buttons until a draft edit is finished", async () => {
@@ -158,7 +178,153 @@ it("leaves a review that appeared during generation untouched and retains the co
     rerender(<AIPanel {...props} reviewActive onProposeEdit={propose} />);
     await act(async () => finish(proposal));
     expect(propose).not.toHaveBeenCalled();
-    expect(getChatSessions()[0].messages.at(-1)).toEqual({ role: "assistant", content: proposal });
+    expect(getChatSessions()[0].messages.at(-1)).toEqual({
+        role: "assistant", content: proposal, excludeFromContext: true,
+    });
+    expect(screen.getByText(t("aiPanel.excludedReply"))).toBeInTheDocument();
+});
+
+it.each(["ask", "agent"])("keeps stale replies readable but out of later %s requests after reopening", async (mode) => {
+    let finish!: (text: string) => void;
+    const propose = vi.fn();
+    vi.mocked(streamChat).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+        .mockResolvedValueOnce("fresh");
+    const panel = (note: string) => <AIPanel {...props} note={note} onProposeEdit={propose} />;
+    const first = render(panel("old text"));
+    fireEvent.click(screen.getByRole("button", { name: "agent" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "private question" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    first.rerender(panel("current"));
+    await act(async () => { finish(proposal); });
+    expect(propose).not.toHaveBeenCalled();
+    first.unmount();
+    render(panel("current"));
+    expect(screen.getByText(t("aiPanel.excludedReply"))).toBeInTheDocument();
+    expect(getChatSessions()[0].messages.at(-1)?.content).toBe(proposal);
+    fireEvent.click(screen.getByRole("button", { name: mode }));
+    await send("next");
+    const request = vi.mocked(streamChat).mock.calls.at(-1)![0];
+    expect(request.map((m) => m.role)).toEqual(["system", "user"]);
+    expect(request[1].content).toContain("current");
+    expect(JSON.stringify(request)).not.toMatch(/old text|private question|Final explanation|excludeFromContext/);
+});
+
+it("describes actual included turns for new questions, edits and regeneration", async () => {
+    vi.mocked(streamChat).mockResolvedValue("reply");
+    render(<AIPanel {...props} selectionText="text" selectionStart={4} />);
+    const context = (count: number) => t("aiPanel.priorTurns", { count });
+    const input = screen.getByRole("textbox");
+    expect(input).toHaveAccessibleDescription(/Includes this note and selection/);
+    await send("first");
+    await send("second");
+    expect(document.getElementById("ai-destination")).toHaveTextContent(context(2));
+    const regenerate = screen.getByRole("button", { name: "Regenerate reply" });
+    expect(regenerate.title).toContain(context(1));
+    expect(regenerate).toHaveAccessibleDescription(expect.stringContaining(context(1)));
+    await act(async () => { fireEvent.click(regenerate); });
+    expect(vi.mocked(streamChat).mock.calls.at(-1)![0].map((m) => m.role))
+        .toEqual(["system", "user", "assistant", "user"]);
+    fireEvent.click(screen.getByRole("button", { name: "Edit message 1" }));
+    expect(document.getElementById("ai-destination")).toHaveTextContent(context(0));
+    await send("revised");
+    expect(vi.mocked(streamChat).mock.calls.at(-1)![0].map((m) => m.role)).toEqual(["system", "user"]);
+});
+
+it.each(["note", "review", "ask"])("restores the original transcript and correction on stale replacement (%s)", async (change) => {
+    const propose = vi.fn();
+    let finish!: (reply: string) => void;
+    vi.mocked(streamChat).mockResolvedValueOnce("answer one").mockResolvedValueOnce("answer two")
+        .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const view = render(<AIPanel {...props} onProposeEdit={propose} />);
+    await send("first");
+    await send("second");
+    const original = getChatSessions()[0].messages;
+    if (change !== "ask") fireEvent.click(screen.getByRole("button", { name: "agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit message 1" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "correction " } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "later draft" } });
+    view.rerender(<AIPanel {...props} note={change === "review" ? props.note : "changed"}
+        reviewActive={change === "review"} onProposeEdit={propose} />);
+    await act(async () => { finish(proposal); });
+    expect(propose).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox")).toHaveValue("correction ");
+    expect(screen.getByText("answer one")).toBeInTheDocument();
+    expect(screen.getByText("answer two")).toBeInTheDocument();
+    expect(getChatSessions()[0].messages).toEqual(original);
+    view.unmount();
+    render(<AIPanel {...props} />);
+    expect(getChatSessions()[0].messages).toEqual(original);
+    expect(screen.getByRole("textbox")).toHaveValue("correction ");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+    expect(screen.getByRole("textbox")).toHaveValue("later draft");
+});
+
+it("pauses Enter when a pending selection becomes valid and keeps the draft", async () => {
+    let current = "old";
+    vi.mocked(streamChat).mockResolvedValue("ok");
+    render(<AIPanel {...props} getNote={() => current} selectionText="added" selectionStart={4} />);
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "explain" } });
+    current = "old added";
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(streamChat).not.toHaveBeenCalled();
+    expect(input).toHaveValue("explain");
+    expect(input).toHaveAccessibleDescription(/Includes this note and selection/);
+    fireEvent.keyDown(input, { key: "Enter", repeat: true });
+    expect(streamChat).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+    expect(vi.mocked(streamChat).mock.calls[0][0].at(-1)?.content.match(/added/g)).toHaveLength(2);
+});
+
+it("does not regenerate with additional history until the count is visible", async () => {
+    setAIHistoryTurns(0);
+    vi.mocked(streamChat).mockResolvedValue("ok");
+    render(<AIPanel {...props} />);
+    await send("first");
+    await send("next");
+    const retry = screen.getByRole("button", { name: "Regenerate reply" });
+    setAIHistoryTurns(1);
+    fireEvent.click(retry);
+    expect(streamChat).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(t("aiPanel.contextChanged"))).toBeInTheDocument();
+    expect(retry.title).toContain(t("aiPanel.priorTurns", { count: 1 }));
+    await act(async () => { fireEvent.click(retry); });
+    expect(vi.mocked(streamChat).mock.calls[2][0]).toHaveLength(4);
+});
+
+it("protects a clipped note even when the visible snapshot lags behind live edits", async () => {
+    const propose = vi.fn();
+    let current = "old text";
+    vi.mocked(streamChat).mockResolvedValueOnce("# Replacement").mockResolvedValueOnce(proposal);
+    render(<AIPanel {...props} getNote={() => current} onProposeEdit={propose} />);
+    fireEvent.click(screen.getByRole("button", { name: "agent" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "rewrite" } });
+    current = "x".repeat(100_001) + "old text";
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(streamChat).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox")).toHaveValue("rewrite");
+    expect(screen.getByText(t("aiPanel.contextChanged"))).toBeInTheDocument();
+    await send("rewrite");
+    expect(screen.getByText(t("aiPanel.noEditsPartial"))).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: t("aiPanel.reviewFull") })).toBeNull();
+    await send("edit an omitted passage");
+    expect(propose).not.toHaveBeenCalled();
+    expect(screen.getByText(t("aiPanel.noneMatched"))).toBeInTheDocument();
+});
+
+it("suppresses full replacement when omitting image data but keeps targeted edits", async () => {
+    const propose = vi.fn();
+    const image = "![alt](data:image/png;base64," + "A".repeat(100_001) + ")";
+    vi.mocked(streamChat).mockResolvedValueOnce("# Replacement").mockResolvedValueOnce(proposal);
+    render(<AIPanel {...props} note={"old text " + image} onProposeEdit={propose} />);
+    expect(screen.getByText(t("aiPanel.imagesOmitted"))).toBeInTheDocument();
+    expect(screen.queryByText(t("aiPanel.partialContext", { count: (100_000).toLocaleString('en') }))).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "agent" }));
+    await send("rewrite");
+    expect(screen.queryByRole("button", { name: t("aiPanel.reviewFull") })).toBeNull();
+    await send("edit old text");
+    expect(propose).toHaveBeenCalledWith("new text " + image);
 });
 
 it("explains a reply without edits and offers a review only after an explicit click", async () => {
@@ -416,7 +582,7 @@ it("warns before sending a clipped note and reports when the transcript cannot b
     const fail = rejectChatStorage();
     try {
         render(<AIPanel {...props} note={"x".repeat(100_001)} />);
-        expect(screen.getByText(t("aiPanel.partialContext", { count: 100_000 }))).toBeInTheDocument();
+        expect(screen.getByText(t("aiPanel.partialContext", { count: (100_000).toLocaleString('en') }))).toBeInTheDocument();
         await send("summarize");
         expect(screen.getByText(t("aiPanel.historyFailed"))).toBeInTheDocument();
         expect(screen.getByText("answer")).toBeInTheDocument();

@@ -73,6 +73,25 @@ it("protects trailing backslashes in an existing Markdown label", () => {
     expect(edit?.selStart).toBe(edit?.text.length);
 });
 
+it("does not turn a tab-delimited URL with empty neighbors into a link", () => {
+    const text = "\thttps://example.org\t";
+    expect(pasteUrlOnSelection(st("title", 0, 5), text)).toBeNull();
+    expect(pasteUrlAutolink(st("", 0), text)).toBeNull();
+});
+
+it("keeps tabbed Markdown tables and fenced samples intact", () => {
+    expect(pasteTsvAsTable(st("", 0), "| A\t| B |\n| ---\t| --- |\n| c\t| d |")).toBeNull();
+    expect(pasteTsvAsTable(st("", 0), "~~~\tts\nvalue\t42\n~~~\t")).toBeNull();
+});
+
+it("retains empty TSV cells and recognizes CR line endings", () => {
+    const text = "a\tb\t\r\n\t2\t3\r\n";
+    const table = "| a | b |  |\n| --- | --- | --- |\n|  | 2 | 3 |";
+    for (const source of [text, text.replace(/\n/g, "")]) {
+        expect(pasteTsvAsTable(st("", 0), source)?.text).toContain(table);
+    }
+});
+
 describe("TSV paste boundaries (TABLE-09)", () => {
     const tsv = "名前\t数\r\n猫\t1\r\n";
     const table = "| 名前 | 数 |\n| --- | --- |\n| 猫 | 1 |";

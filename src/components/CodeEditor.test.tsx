@@ -99,7 +99,7 @@ describe("auto-close brackets (#313, EDIT-04)", () => {
     function typeChar(view: EditorView, ch: string) {
         const pos = view.state.selection.main.head;
         for (const handler of view.state.facet(EditorView.inputHandler)) {
-            if (handler(view, pos, pos, ch, () => view.state.doc.toString())) return;
+            if (handler(view, pos, pos, ch, () => view.state.update(view.state.replaceSelection(ch)))) return;
         }
         view.dispatch({ changes: { from: pos, to: pos, insert: ch }, selection: { anchor: pos + ch.length }, userEvent: "input.type" });
     }
@@ -274,6 +274,77 @@ describe("AI review editing boundaries", () => {
         expect(onReviewResolve).toHaveBeenCalledWith(first);
         act(() => { expect(undo(view)).toBe(true); });
         expect(view.state.doc.toString()).toBe(original);
+    });
+
+    it.each(["none", "partial", "echoed", "stale", "final"])("restores only accepted history after leaving a review (%s)", async (variant) => {
+        const { acceptChunk, getChunks } = await import("@codemirror/merge");
+        const { undo, redo } = await import("@codemirror/commands");
+        const old = "old one\n" + "unchanged\n".repeat(24) + "old two\n";
+        const typed = old + "mine";
+        const first = typed.replace("old one", "new one");
+        const proposal = first.replace("old two", "new two");
+        const props = { onChange: vi.fn(), onReviewResolve: vi.fn() };
+        const { container, rerender } = render(
+            <CodeEditor {...props} content={old} docKey="a" docSwapId={1} />,
+        );
+        const view = mountedEditor(container);
+        act(() => { view.dispatch({ changes: { from: old.length, insert: "mine" }, userEvent: "input.type" }); });
+        rerender(<CodeEditor {...props} content={typed} docKey="a" docSwapId={1} reviewDoc={proposal} />);
+        await waitFor(() => expect(view.state.doc.toString()).toBe(proposal));
+        const chunks = getChunks(view.state)!.chunks;
+        expect(chunks).toHaveLength(2);
+        props.onChange.mockClear();
+        if (variant !== "none") {
+            act(() => { acceptChunk(view, chunks[0].fromB); });
+            expect(props.onChange.mock.calls).toEqual([[first]]);
+        }
+        if (variant === "final") {
+            const last = getChunks(view.state)!.chunks[0];
+            act(() => { acceptChunk(view, last.fromB); });
+            expect(props.onChange).toHaveBeenLastCalledWith(proposal);
+            props.onChange.mockClear();
+            // Leave and restore before the pending auto-completion frame.
+            rerender(<CodeEditor {...props} content="other" docKey="b" docSwapId={2} />);
+            rerender(<CodeEditor {...props} content={proposal} docKey="a" docSwapId={3} />);
+            expect(view.state.doc.toString()).toBe(proposal);
+            expect(view.state.readOnly).toBe(false);
+            act(() => { expect(undo(view)).toBe(true); });
+            await act(async () => {
+                await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+            });
+            expect(view.state.doc.toString()).toBe(typed);
+            expect(props.onChange.mock.calls).toEqual([[typed]]);
+            expect(props.onReviewResolve).not.toHaveBeenCalled();
+            return;
+        }
+        if (variant === "echoed") {
+            rerender(<CodeEditor {...props} content={first} docKey="a" docSwapId={1} reviewDoc={proposal} />);
+        }
+        props.onChange.mockClear();
+        rerender(<CodeEditor {...props} content="other" docKey="b" docSwapId={2} />);
+        expect(view.state.doc.toString()).toBe("other");
+        expect(view.state.readOnly).toBe(false);
+        expect(undo(view)).toBe(false);
+        const returning = variant === "none" ? typed : variant === "stale" ? first.replace("mine", "your") : first;
+        rerender(<CodeEditor {...props} content={returning} docKey="a" docSwapId={3} />);
+        expect(props.onChange).not.toHaveBeenCalled();
+        expect(props.onReviewResolve).not.toHaveBeenCalled();
+        expect(view.state.readOnly).toBe(false);
+        expect(view.state.doc.toString()).toBe(returning);
+        if (variant === "stale") {
+            expect(undo(view)).toBe(false);
+            return;
+        }
+        for (const expected of (variant === "none" ? [old] : [typed, old])) {
+            act(() => { expect(undo(view)).toBe(true); });
+            expect(view.state.doc.toString()).toBe(expected);
+        }
+        expect(undo(view)).toBe(false);
+        for (const expected of (variant === "none" ? [typed] : [typed, first])) {
+            act(() => { expect(redo(view)).toBe(true); });
+            expect(view.state.doc.toString()).toBe(expected);
+        }
+        expect(redo(view)).toBe(false);
     });
 
     it("ignores late review imports after a tab switch", async () => {
@@ -509,6 +580,26 @@ describe("table insertion (TABLE-09)", () => {
             : "| Header 1 | Header 2 |\n| --- | --- |\n| Cell | Cell |";
         expect(view.state.doc.toString()).toBe(table + "\n\n" + prose);
         expect(view.state.selection.main.head).toBe(table.length + 1);
+    });
+
+    it.each([true, false])("distinguishes pasted code from the same grid (pre=%s)", async (pre) => {
+        const { undo } = await import("@codemirror/commands");
+        const onChange = vi.fn();
+        const { container } = render(<CodeEditor content="" onChange={onChange} />);
+        const view = mountedEditor(container);
+        const source = "const a\t= 1;\nconst b\t= 2;";
+        const clipboardData = {
+            items: [],
+            getData: (type: string) => type === "text/html" && pre ? "<pre>" + source + "</pre>" :
+                type === "text/plain" || type === "text" ? source : "",
+        };
+        act(() => view.focus());
+        fireEvent.paste(view.contentDOM, { clipboardData });
+        const expected = pre ? source : "| const a | = 1; |\n| --- | --- |\n| const b | = 2; |\n";
+        expect(view.state.doc.toString()).toBe(expected);
+        expect(onChange.mock.calls).toEqual([[expected]]);
+        act(() => { expect(undo(view)).toBe(true); });
+        expect(view.state.doc.toString()).toBe("");
     });
 
     it("checks the end of the selection when reusing existing whitespace", () => {

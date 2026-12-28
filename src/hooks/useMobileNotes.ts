@@ -27,7 +27,7 @@ export function useMobileNotes(enabled: boolean, notify: (message: string, type:
     if (!lookup.current) {
       lookup.current = invoke<{ path: string }>("get_notes_dir")
         .then(({ path }) => {
-          if (!path) throw new Error("Missing Notes directory");
+          if (!path?.trim()) throw new Error("Missing Notes directory");
           setNotesDir(path);
           return path;
         })

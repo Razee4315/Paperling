@@ -41,7 +41,7 @@ export function useDocumentNavigation(
     focus.current = null;
     if (shown.mode !== target.mode || !shown.docKey ||
         (document.activeElement !== target.from && document.activeElement !== document.body) ||
-        document.querySelector('[aria-modal="true"], .mobile-menu')) return;
+        document.querySelector('[aria-modal="true"], .mobile-menu, [role="menu"]')) return;
     if (pane === "editor") {
       window.dispatchEvent(new CustomEvent("paperling:focus-document", {
         detail: { docKey: shown.docKey, docSwapId: shown.docSwapId },
@@ -88,7 +88,9 @@ export function useDocumentNavigation(
     const previous = view.current;
     if (docSwapId !== previous.docSwapId || docKey !== previous.docKey) ready.current.clear();
     if (mode === "preview") ready.current.delete("editor");
-    if (mode === "code" || !hasPreview) ready.current.delete("preview");
+    // HTML can receive focus even though it has no source-line mapping.
+    // A visible Split pane stays mounted when switching to Reader.
+    if (mode === "code" || hasPreview !== previous.hasPreview) ready.current.delete("preview");
     view.current = { docKey, docSwapId, mode, hasPreview };
     deliver();
     deliverFocus();

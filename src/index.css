@@ -1695,6 +1695,64 @@ html.touch .markdown-body summary.callout-title {
   clip-path: inset(0 -100vw);
 }
 
+/* A tall, narrow desktop can show both the note and its conversation.
+   Dock below the document instead of leaving a sliver beside the panel.
+   Keep the saved width intact when the window returns to landscape. */
+@media (max-width: 719px) and (min-height: 600px) {
+  html:not(.mobile) .app-shell {
+    --ai-dock-height: clamp(300px, 50dvh, 440px);
+  }
+
+  html:not(.mobile) [data-ai-docked] {
+    padding-right: 0 !important;
+  }
+
+  html:not(.mobile) main[data-ai-docked] {
+    margin-bottom: var(--ai-dock-height);
+  }
+
+  html:not(.mobile) [data-ai-panel] {
+    top: auto;
+    height: var(--ai-dock-height);
+    width: 100% !important;
+    max-width: none !important;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -4px 12px rgb(0 0 0 / 5%);
+  }
+
+  html:not(.mobile) [data-ai-panel] > [role="separator"] {
+    display: none;
+  }
+
+  html:not(.mobile) [data-ai-panel] [role="menu"] {
+    max-height: calc(var(--ai-dock-height) - 3.5rem);
+  }
+}
+
+/* Leave room for replies, including when a long prompt fills its field.
+   If text enlargement fills the panel, keep every control reachable. */
+@media (max-width: 719px), (max-height: 520px) {
+  html:not(.mobile) [data-ai-panel] {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  html:not(.mobile) [data-ai-panel] [data-ai-messages] {
+    min-height: 5rem;
+  }
+
+  html:not(.mobile) .ai-composer textarea {
+    max-height: clamp(2.25rem, 14dvh, 5rem);
+    overflow-y: auto !important;
+  }
+
+  html:not(.mobile) [data-ai-hints],
+  html:not(.mobile) [data-ai-messages] img[aria-hidden="true"] {
+    display: none;
+  }
+}
+
 /* File panel header: the folder name gives way, never the buttons. With a long
    folder name Refresh and Close were pushed off the panel at the default window
    size; in a narrow window all four were. RLL-11. */

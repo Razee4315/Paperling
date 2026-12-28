@@ -11,7 +11,7 @@ import {
     type KeyBinding,
     type ViewUpdate,
 } from "@codemirror/view";
-import { history, defaultKeymap, historyKeymap } from "@codemirror/commands";
+import { history, defaultKeymap, historyKeymap, isolateHistory } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { syntaxHighlighting, HighlightStyle, syntaxTree, codeFolding, foldAll, foldGutter, foldKeymap, unfoldAll } from "@codemirror/language";
 import { autocompletion, closeBrackets, closeBracketsKeymap, type CompletionContext, type CompletionResult, type Completion } from "@codemirror/autocomplete";
@@ -370,6 +370,29 @@ interface CachedEditorState {
     settings: AppliedCompSettings;
 }
 
+type ReviewBase = Omit<CachedEditorState, "text"> & { original?: CMEditorState["doc"] };
+
+// The live view contains the entire proposal and is read-only. When leaving
+// during review, rebuild the accepted version on the detached original state.
+// Dispatching to the live view here would notify the newly selected tab.
+function parkReview(base: ReviewBase, accepted: string): CachedEditorState {
+    const before = base.state.doc.toString();
+    const edit = before !== accepted ? base.state.update({
+        changes: minimalDiff(before, accepted),
+        annotations: isolateHistory.of("full"),
+    }) : null;
+    const state = edit?.state ?? base.state;
+    return {
+        state,
+        text: accepted,
+        scroll: edit
+            ? base.scroll.map(edit.changes) ?? EditorView.scrollIntoView(state.selection.main.head)
+            : base.scroll,
+        settings: base.settings,
+        settingsVersion: base.settingsVersion,
+    };
+}
+
 // TABLE-10. Cache only the contiguous rows already checked in this
 // immutable document. Carry the unchanged prefix forward on typing so a
 // keystroke on row 5,000 doesn't scan the previous 4,999 again.
@@ -641,12 +664,7 @@ function CodeEditorImpl({
     // AI review (merge view) state.
     const mergeCompRef = useRef(new Compartment());
     const reviewingRef = useRef(false);
-    const reviewBaseRef = useRef<{
-        state: CMEditorState;
-        scroll: StateEffect<unknown>;
-        settingsVersion: number;
-        original?: CMEditorState["doc"];
-    } | null>(null);
+    const reviewBaseRef = useRef<ReviewBase | null>(null);
     const reviewReadyRef = useRef(false);
     // Whether the current review has ever reported at least one chunk. Guards
     // against a false "all resolved" completion: right after entering review the
@@ -1293,8 +1311,8 @@ function CodeEditorImpl({
         const html = cd.getData("text/html");
         const text = cd.getData("text/plain");
         const sel = view.state.selection.main;
-        const trimmed = text.trim();
-        if (PASTE_URL_RE.test(trimmed)) {
+        const hasTabs = text.includes("\t");
+        if (!hasTabs && PASTE_URL_RE.test(text.trim())) {
             const selected = sel.empty ? "" : view.state.sliceDoc(sel.from, sel.to);
             const mini: EditorState = { text: selected, selStart: 0, selEnd: selected.length };
             const res = sel.empty ? pasteUrlAutolink(mini, text) : pasteUrlOnSelection(mini, text);
@@ -1305,11 +1323,12 @@ function CodeEditorImpl({
             }
         }
         // TSV→table runs BEFORE HTML for Excel/Sheets clipboards. PASTE-02.
-        if (text.includes("\t") && insertTableRange(view, sel.from, sel.to, (state) => pasteTsvAsTable(state, text))) {
+        if (hasTabs && /<pre(?:\s|>)/i.test(html)) return false;
+        if (hasTabs && insertTableRange(view, sel.from, sel.to, (state) => pasteTsvAsTable(state, text))) {
             event.preventDefault();
             return true;
         }
-        if (html && !text.includes("\t") && /<\w+/.test(html)) {
+        if (html && !hasTabs && /<\w+/.test(html)) {
             event.preventDefault();
             const originDocKey = docKeyRef.current;
             const paste = beginPaste(view);
@@ -1389,6 +1408,7 @@ function CodeEditorImpl({
         forcePlainTextRef.current = false;
         dismissedSlashFromRef.current = null;
         findDocRef.current = null;
+        const outgoingReview = reviewBaseRef.current;
         if (reviewingRef.current) {
             reviewBaseRef.current = null;
             reviewReadyRef.current = false;
@@ -1407,10 +1427,12 @@ function CodeEditorImpl({
             if (doc !== old) view.dispatch({ changes: minimalDiff(old, doc) });
             lastEmittedRef.current = doc;
         } else {
-            // Park the outgoing document's state (never mid-review: that state
-            // carries the merge view of a proposal that is being discarded).
-            if (outgoingKey && !reviewingRef.current) {
-                cache.delete(outgoingKey);
+            if (outgoingKey) cache.delete(outgoingKey);
+            if (outgoingKey && outgoingReview) {
+                // The merge listener emits only accepted text synchronously.
+                // This also covers a switch while the merge module loads.
+                cache.set(outgoingKey, parkReview(outgoingReview, lastEmittedRef.current));
+            } else if (outgoingKey && !reviewingRef.current) {
                 // scrollSnapshot() anchors the viewport to a document
                 // position, not a pixel offset: setState rebuilds the height
                 // map from estimates, so a raw scrollTop restored to the
@@ -1426,9 +1448,9 @@ function CodeEditorImpl({
                     settingsVersion: settingsVersionRef.current,
                     settings: { ...appliedCompsRef.current },
                 });
-                // Bounded: closed tabs are never looked up again.
-                while (cache.size > 40) cache.delete(cache.keys().next().value as string);
             }
+            // Bounded: closed tabs are never looked up again.
+            while (cache.size > 40) cache.delete(cache.keys().next().value as string);
             const live = liveSettingsRef.current;
             const wantVim = Boolean(live.vimMode && vimModCache);
             const curKeymapVersion = keymapVersionRef.current;
@@ -1621,7 +1643,12 @@ function CodeEditorImpl({
         setReviewRevision((n) => n + 1);
         clearRemovedHighlight();
         view.setState(base.state);
-        const effects: StateEffect<unknown>[] = [base.scroll, setFindMatches.of({ ranges: [], activeIndex: -1 })];
+        const original = base.state.doc.toString();
+        const changes = original === final ? null : base.state.changes(minimalDiff(original, final));
+        const scroll = changes
+            ? base.scroll.map(changes) ?? EditorView.scrollIntoView(changes.mapPos(base.state.selection.main.head))
+            : base.scroll;
+        const effects: StateEffect<unknown>[] = [scroll, setFindMatches.of({ ranges: [], activeIndex: -1 })];
         if (base.settingsVersion !== settingsVersionRef.current) {
             const live = liveSettingsRef.current;
             effects.push(
@@ -1637,9 +1664,11 @@ function CodeEditorImpl({
         const liveVim = liveSettingsRef.current.vimMode && vimModCache;
         appliedCompsRef.current.vimMode = !!liveVim;
         effects.push(vimCompRef.current.reconfigure(liveVim ? vimExtension(liveVim) : []));
-        const original = base.state.doc.toString();
         lastEmittedRef.current = final;
-        view.dispatch({ effects, ...(original !== final ? { changes: minimalDiff(original, final) } : {}) });
+        view.dispatch({ effects, ...(changes ? {
+            changes,
+            annotations: isolateHistory.of("full"),
+        } : {}) });
         if (resolve) onReviewResolveRef.current?.(final);
     }, []);
 
@@ -1655,6 +1684,7 @@ function CodeEditorImpl({
             state: view.state,
             scroll: view.scrollSnapshot(),
             settingsVersion: settingsVersionRef.current,
+            settings: { ...appliedCompsRef.current },
         };
         reviewBaseRef.current = base;
         reviewingRef.current = true;

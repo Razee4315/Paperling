@@ -560,6 +560,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
     const [selectedSection, setSection] = useState<SettingsSection>(() =>
         visibleSections.some((s) => s.id === initialSection) ? initialSection : "appearance");
     const [filter, setFilter] = useState("");
+    const sectionHeading = useId();
     const { theme, setTheme, followSystem, setFollowSystem, accent, setAccent, font, setFont, customFont, setCustomFont, fontSize, setFontSize } = useTheme();
 
     const [typewriter, setTypewriterLocal] = useState(getTypewriterMode);
@@ -814,7 +815,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                     SET-02. */}
                 <div className="flex-1 flex flex-col min-w-0 min-h-0">
                     <div className="flex items-center justify-between px-6 py-3 border-b border-[var(--border)]">
-                        <h2 className="text-base font-semibold text-[var(--text-primary)]">
+                        <h2 id={sectionHeading} className="text-base font-semibold text-[var(--text-primary)]">
                             {t(sections.find((s) => s.id === section)?.labelKey ?? "settings.title")}
                         </h2>
                         <button onClick={onClose} aria-label={t("settings.close")} className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors">
@@ -822,7 +823,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                         </button>
                     </div>
 
-                    <div key={section} className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 [overflow-wrap:anywhere] space-y-6">
+                    <div key={section} role="region" aria-labelledby={sectionHeading} className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 [overflow-wrap:anywhere] space-y-6">
                         {section === "appearance" && (
                             <>
                                 {/* Language first: it is the one setting someone
@@ -1240,14 +1241,18 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                             value={ai.endpoint}
                                             onChange={(e) => updateAi({ endpoint: e.target.value })}
                                             placeholder={t("settings.aiEndpointPlaceholder")}
+                                            aria-label={t("settings.aiEndpoint")}
+                                            aria-describedby={aiEndpointBad
+                                                ? [aiEndpointInvalid && "ai-endpoint-invalid", aiKeyInsecure && "ai-endpoint-insecure"].filter(Boolean).join(" ")
+                                                : undefined}
                                             aria-invalid={aiEndpointBad}
                                             className={`mt-1 w-full px-3 py-2 text-sm bg-[var(--bg-input)] border rounded-[var(--radius-md)] text-[var(--text-primary)] outline-none font-mono ${aiEndpointBad ? "border-[var(--danger)] focus:border-[var(--danger)]" : "border-[var(--border)] focus:border-[var(--accent)]"}`}
                                         />
                                         {aiEndpointInvalid && (
-                                            <span className="block mt-1 text-[11px] text-[var(--danger)]">{t("settings.aiEndpointInvalid")}</span>
+                                            <span id="ai-endpoint-invalid" className="block mt-1 text-[11px] text-[var(--danger)]">{t("settings.aiEndpointInvalid")}</span>
                                         )}
                                         {aiKeyInsecure && (
-                                            <span className="block mt-1 text-[11px] text-[var(--danger)]">
+                                            <span id="ai-endpoint-insecure" className="block mt-1 text-[11px] text-[var(--danger)]">
                                                 {t("settings.aiEndpointInsecure")}
                                             </span>
                                         )}
@@ -1338,6 +1343,8 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                             min={0}
                                             max={AI_HISTORY_TURNS_MAX}
                                             step={1}
+                                            aria-label={t("settings.aiHistoryDepth")}
+                                            aria-describedby="ai-history-hint"
                                             value={aiHistoryTurns}
                                             onBlur={() => { if (aiHistoryTurns === "") setAiHistoryTurnsLocal(getAIHistoryTurns()); }}
                                             onChange={(e) => {
@@ -1350,7 +1357,7 @@ export function SettingsModal({ isOpen, onClose, initialSection = "appearance" }
                                             }}
                                             className="mt-1 w-24 px-3 py-2 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded-[var(--radius-md)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] font-mono"
                                         />
-                                        <span className="block mt-1 text-[11px] text-[var(--text-muted)]">
+                                        <span id="ai-history-hint" className="block mt-1 text-[11px] text-[var(--text-muted)]">
                                             {t("settings.aiHistoryHint")}
                                         </span>
                                     </label>

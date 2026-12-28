@@ -108,6 +108,9 @@ jobs:
           $newer = (Get-ChildItem packages -Recurse -Filter "*_x64.msix" | Where-Object Name -NotLike "*older*").FullName
           $older = (Get-ChildItem packages -Recurse -Filter "*older*.msix").FullName
           Add-Type -AssemblyName System.IO.Compression.FileSystem
+          if (@($newer).Count -ne 1 -or @($older).Count -ne 1) {
+            throw "Expected exactly one x64 package for each test version"
+          }
           $zip = [IO.Compression.ZipFile]::OpenRead($newer)
           $reader = [IO.StreamReader]::new($zip.GetEntry("AppxManifest.xml").Open())
           $publisher = ([xml]$reader.ReadToEnd()).Package.Identity.Publisher

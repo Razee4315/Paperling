@@ -502,15 +502,9 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onPointerFocu
                                 <span className="hidden @[8rem]/strip:inline-flex shrink-0 opacity-70" aria-hidden="true">
                                     <span className="material-symbols-outlined text-[14px]">description</span>
                                 </span>
-                                {/* Leading bullet mirrors the window title's unsaved
-                                    marker (• filename), so every dirty tab — active or
-                                    background — is identifiable at a glance and stays
-                                    indicated while hovered, unlike the trailing dot. */}
-                                {/* Fixed-width slot, always laid out: inserting "• "
-                                    into the label made the tab wider on the first
-                                    keystroke, shifting every tab to its right (and
-                                    back on save). TABS-23. */}
-                                <span className={`-mr-1 w-1.5 shrink-0 text-xs leading-none ${tab.dirty ? "" : "invisible"}`} aria-hidden="true">•</span>
+                                {/* Reserve one unsaved marker on every tab. The label and
+                                    close control stay put through typing, hover and save. TABS-23. */}
+                                <span className={`-mr-1 w-1.5 shrink-0 text-base text-[var(--status-unsaved)] leading-none ${tab.dirty ? "" : "invisible"}`} aria-hidden="true">•</span>
                                 <span className="truncate text-xs">{tab.label}</span>
                             </button>
                             {/* Keep Close independently named and keyboard reachable. */}
@@ -525,19 +519,8 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onPointerFocu
                                     touchTabs ? "w-11 h-11" : "w-6 h-6 mr-1"
                                 }`}
                             >
-                                {tab.dirty && (
-                                    <span
-                                        data-dot=""
-                                        className={`w-1.5 h-1.5 rounded-full bg-[var(--status-unsaved)] ${touchTabs ? "" : "group-hover/tab:hidden group-focus-within/tab:hidden"}`}
-                                        aria-hidden="true"
-                                    />
-                                )}
                                 <span
-                                    className={`material-symbols-outlined text-[16px] leading-none ${
-                                        tab.dirty
-                                            ? touchTabs ? "inline" : "hidden group-hover/tab:inline group-focus-within/tab:inline"
-                                            : touchTabs || isActive ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100"
-                                    }`}
+                                    className={`material-symbols-outlined text-[16px] leading-none ${touchTabs || isActive ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100"}`}
                                     aria-hidden="true"
                                 >close</span>
                             </button>

@@ -552,16 +552,15 @@ function applyDocxTransforms(doc: Document, root: HTMLElement): void {
     });
 }
 
-/** All successfully embedded faces. Prepare calls can finish out of order,
- * so a slower first export must never overwrite a later export's fonts. */
+/** Cache resources, never a previous document's selection of faces. */
 let katexCssCache: string | null = null;
-const katexFaces = new Map<string, string>();
 const katexFontCache = new Map<string, string>();
 const KATEX_FONT_URLS = import.meta.glob<string>("/node_modules/katex/dist/fonts/*.woff2", { query: "?url", import: "default" });
 
 /** The KaTeX font families that `html` is styled with, read off the stylesheet. */
 export function usedKatexFamilies(css: string, html: string): Set<string> {
-    const classes = new Set(Array.from(html.matchAll(/class="([^"]*)"/g)).flatMap((m) => m[1].split(/\s+/)));
+    const classes = new Set(Array.from(html.matchAll(/\bclass=(?:"([^"]*)"|'([^']*)')/gi))
+        .flatMap((m) => (m[1] ?? m[2]).split(/\s+/)));
     const used = new Set<string>();
     for (const [, selectors, rules] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
         const families = rules.match(/KaTeX_\w+/g);
@@ -578,23 +577,48 @@ export function usedKatexFamilies(css: string, html: string): Set<string> {
  * files that don't exist next to an exported page, and KaTeX tells \u211d from R
  * by font alone, so math in exports changed its meaning. EXPORT-07.
  */
-async function loadKatexCss(html: string): Promise<string> {
-    const css = (await import("katex/dist/katex.min.css?raw")).default;
+const FACE = /@font-face\s*\{[^{}]*\}/gi;
+
+function katexAssets(css: string, html: string) {
     const used = usedKatexFamilies(css, html);
-    await Promise.all((css.match(/@font-face\{[^}]*\}/g) ?? []).map(async (face) => {
-        const file = /url\(fonts\/(KaTeX_[\w-]+\.woff2)\)/.exec(face)?.[1];
-        const family = /font-family:\s*"?(KaTeX_\w+)/.exec(face)?.[1];
-        if (!file || !family || !used.has(family) || katexFaces.has(file)) return;
+    const faces: { face: string; file: string }[] = [];
+    const found = new Set<string>();
+    for (const face of css.match(FACE) ?? []) {
+        const family = /font-family:\s*["']?(KaTeX_\w+)/.exec(face)?.[1];
+        if (!family || !used.has(family)) continue;
+        const file = /url\(\s*["']?(?:\.\/)?fonts\/(KaTeX_[\w-]+\.woff2)["']?\s*\)/i.exec(face)?.[1];
+        if (!file || !/\bsrc\s*:/i.test(face)) throw incompleteExport();
+        found.add(family);
+        faces.push({ face, file });
+    }
+    if (found.size !== used.size) throw incompleteExport();
+    return faces;
+}
+
+/** Include only faces used by this export. Do not fall back to glyphs
+ * with a different meaning if even one local font failed to load. */
+export function embedKatexFonts(css: string, html: string, fonts: ReadonlyMap<string, string>): string {
+    const embedded = katexAssets(css, html).map(({ face, file }) => {
+        const data = fonts.get(file);
+        if (!data?.startsWith("data:")) throw incompleteExport();
+        return face.replace(/\bsrc\s*:[^;}]+/i, () => `src:url(${data}) format("woff2")`);
+    });
+    return embedded.join("") + css.replace(FACE, "");
+}
+
+async function loadKatexCss(html: string): Promise<void> {
+    const css = (await import("katex/dist/katex.min.css?raw")).default;
+    // Copy-as-text also uses prepareExportHtml. Missing fonts are fatal
+    // only for an actual styled document, checked at generateHTML time.
+    await Promise.all(katexAssets(css, html).map(async ({ file }) => {
+        if (katexFontCache.has(file)) return;
         const data = await loadKatexFont(file).catch(() => null);
-        if (data) katexFaces.set(file, face.replace(/src:.*(?=\})/, `src:url(${data}) format("woff2")`));
+        if (data) katexFontCache.set(file, data);
     }));
-    katexCssCache = Array.from(katexFaces.values()).join("") + css.replace(/@font-face\{[^}]*\}/g, "");
-    return katexCssCache;
+    katexCssCache = css;
 }
 
 async function loadKatexFont(file: string): Promise<string | null> {
-    const cached = katexFontCache.get(file);
-    if (cached) return cached;
     const url = await KATEX_FONT_URLS[`/node_modules/katex/dist/fonts/${file}`]?.();
     if (!url) return null;
     // The build puts the smallest font into the program as a data address, which
@@ -602,9 +626,7 @@ async function loadKatexFont(file: string): Promise<string | null> {
     if (url.startsWith("data:")) return url;
     const response = await fetch(url);
     if (!response.ok) return null;
-    const data = await blobToDataUrl(await response.blob());
-    katexFontCache.set(file, data);
-    return data;
+    return blobToDataUrl(await response.blob());
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -758,7 +780,7 @@ async function prepareExport(rawHtml: string, opts: PrepareExportOptions = {}, i
         await Promise.all(workers);
     }
 
-    if (!opts.forDocx && root.querySelector(".katex")) await loadKatexCss(rawHtml);
+    if (!opts.forDocx && root.querySelector(".katex")) await loadKatexCss(root.innerHTML);
 
     checkPermission();
     if (inlineImages) {
@@ -807,7 +829,9 @@ export function generateHTML(
         ? `<footer class="export-footer">${escapeHtml(t("exportMenu.footer", { date }))}</footer>`
         : '';
 
-    const katexCss = htmlContent.includes('katex') ? (katexCssOverride ?? katexCssCache ?? '') : '';
+    const katexCss = htmlContent.includes('katex')
+        ? katexCssOverride ?? (katexCssCache ? embedKatexFonts(katexCssCache, htmlContent, katexFontCache) : '')
+        : '';
 
     return `<!DOCTYPE html>
 <html lang="${getLocale()}">

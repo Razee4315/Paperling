@@ -68,6 +68,10 @@ describe("Android generated activity (#252/#253/#254)", () => {
             run();
             const manifest = readFileSync(join(main, "AndroidManifest.xml"), "utf8");
             const activity = readFileSync(file, "utf8");
+            const rules = join(dir, "app/paperling-bridge.pro");
+            const keep = readFileSync(rules, "utf8");
+            expect(keep).toContain("-keepattributes RuntimeVisibleAnnotations");
+            expect(keep).toContain("@android.webkit.JavascriptInterface public <methods>;");
             expect(activity.match(/^import androidx\.activity\.enableEdgeToEdge$/gm)).toHaveLength(1);
             for (const method of ["openDocument", "saveToDownloads", "syncToSource", "syncBytesToSource", "updateOpenMirrors", "acknowledgeOpen", "finishApp"]) {
                 expect(activity).toMatch(new RegExp(`fun ${method}\\([^]*?runOnUiThread \\{[^]*?isAppOrigin`));
@@ -183,6 +187,8 @@ describe("Android generated activity (#252/#253/#254)", () => {
                 "paths.add(root.absolutePath + suffix)", "paths.add(canonical + suffix)",
                 "val live = protectedMirrors()", "if (k == newKey || k in live) continue", "if (entries.size < excess)",
                 "writeExternalUriMap(map)", "private fun writeExternalUriMap(", "writeSyncedJson(tmp, map)", "tmp.renameTo(dest)",
+                "private fun isOpenMirror(", "val live = protectedMirrors()",
+                "file.absolutePath in live || canonicalPathOf(file) in live",
                 "private fun priorMirror(", 'entry.optString("uri") != uri.toString()', "File(key).parent != parent",
                 "if (isOpenMirror(file)) return file", "private fun importToCache(", "priorMirror(uri, dir, safe)",
                 "isOpenMirror(outFile)) return outFile", "digestOf(src, dst)", "digestOf(outFile.inputStream()) == incoming",
@@ -256,6 +262,13 @@ describe("Android generated activity (#252/#253/#254)", () => {
             expect(readFileSync(round, "utf8")).toContain("@mipmap/ic_launcher_foreground");
             expect(readFileSync(file, "utf8")).toBe(activity);
             expect(readFileSync(join(main, "AndroidManifest.xml"), "utf8")).toBe(manifest);
+            expect(readFileSync(rules, "utf8")).toBe(keep);
+            writeFileSync(rules, "# custom rules");
+            const custom = spawnSync(process.execPath, ["scripts/patch-android-open-with.mjs", dir], { encoding: "utf8" });
+            expect(custom.status).toBe(1);
+            expect(custom.stderr).toContain("Unexpected Android bridge rules");
+            expect(readFileSync(rules, "utf8")).toBe("# custom rules");
+            writeFileSync(rules, keep);
             // An older generated bridge has the same marker and incompatible
             // write signatures. Re-running must not silently package it.
             const stale = activity.replace("expected: String", "obsolete: String");

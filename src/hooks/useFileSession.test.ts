@@ -1665,7 +1665,11 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
     let second!: Promise<string | null>;
     await act(async () => { first = copy("C:/copy.md"); await vi.advanceTimersByTimeAsync(0); });
     (ask as Mock).mockReset().mockResolvedValueOnce(true);
-    await act(async () => { second = copy("C:/own-b.md"); await vi.advanceTimersByTimeAsync(0); });
+    // The origin is the same file with a different Windows spelling.
+    await act(async () => {
+      second = result.current.saveSelection(id, "c:\\OWN-A.md", "C:/own-b.md", "copy me", "a.md");
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(saves()).toEqual(["copy me", "copy me"]);
     if (early) await release();
     await pass(2000);
@@ -1679,6 +1683,48 @@ describe("useFileSession and Paperling's own writes (EXT-17/18/19)", () => {
     expect(disk.get("C:/own-b.md")?.content).toBe("replacement");
     expect(disk.get("C:/copy.md")?.content).toBe("copy me");
     expect(result.current.isSaving()).toBe(false);
+  });
+
+  it("never redirects Ctrl+S to the original while a copy or picker is pending", async () => {
+    vi.useFakeTimers();
+    let pick!: (path: string) => void;
+    const promptSavePath = () => new Promise<string>((resolve) => { pick = resolve; });
+    const { result } = renderHook(() => useFileSession(options({ promptSavePath, autoSaveEnabled: true })));
+    await act(() => result.current.loadFile("C:/own-a.md"));
+    act(() => result.current.setContent("copy me"));
+    let first!: Promise<void>;
+    act(() => { first = result.current.handleSaveAs(); });
+    await act(() => result.current.handleSaveFile());
+    expect(saves()).toEqual([]);
+    const release = hold();
+    await act(async () => { pick("C:/copy.md"); await vi.advanceTimersByTimeAsync(0); });
+    expect(saves()).toEqual(["copy me"]);
+    act(() => result.current.setContent("new text during copy"));
+    await act(() => result.current.handleSaveFile());
+    await pass(2000);
+    expect(saves()).toEqual(["copy me"]);
+    expect(result.current.isSaving()).toBe(true);
+    await release();
+    await first;
+    expect(result.current.filePath).toBe("C:/copy.md");
+    expect(result.current.isDirty).toBe(true);
+    await pass(2000);
+    expect(disk.get("C:/own-a.md")?.content).toBe("alpha");
+    expect(disk.get("C:/copy.md")?.content).toBe("new text during copy");
+    expect(result.current.isSaving()).toBe(false);
+  });
+
+  it("allows a picker to select the current file while checking its revision", async () => {
+    const path = "C:/own-a.md";
+    const { result } = renderHook(() => useFileSession(options({ promptSavePath: async () => path })));
+    await act(() => result.current.loadFile(path));
+    act(() => result.current.setContent("in place"));
+    await act(() => result.current.handleSaveAs());
+    expect(invoke).toHaveBeenCalledWith("save_file", expect.objectContaining({
+      path, content: "in place", expectedRevision: "alpha",
+    }));
+    expect(result.current.filePath).toBe(path);
+    expect(result.current.isDirty).toBe(false);
   });
 
   it("parks an external replacement that reuses our most recent save timestamp", async () => {

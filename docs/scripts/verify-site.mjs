@@ -213,10 +213,11 @@ for (const id of [
 ]) {
   assert.ok(home.getElementById(id), `Missing story element: ${id}`);
 }
-// Linkedom keeps character references in textarea content. Compare the encoded markup.
+// Compare the Markdown a reader can copy. The serializer escapes the
+// blockquote marker in innerHTML even when the text is identical.
 assert.equal(
   home.querySelector("#note").textContent.trim(),
-  docs.get("guide/").querySelector("pre code").innerHTML.trim(),
+  docs.get("guide/").querySelector("pre code").textContent.trim(),
 );
 // WEB-36: every theme the app ships, and none it does not.
 const shipped = [

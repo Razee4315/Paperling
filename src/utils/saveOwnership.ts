@@ -40,12 +40,12 @@ export class SaveOwnership {
             },
             // A slow earlier destination cannot delay a newer save. Wait
             // only in the other direction, and only after bytes were saved.
-            waitForNewerCopies: async () => {
-                for (;;) {
-                    const newer = current();
-                    if (!newer || newer.sequence <= attempt.sequence || !relatedCopy(newer)) return;
-                    await newer.done;
-                }
+            // A null result must be synchronous: the caller can then adopt
+            // the receipt before another approval gets a turn.
+            newerCopy: (): Promise<void> | null => {
+                const newer = current();
+                return newer && newer.sequence > attempt.sequence && relatedCopy(newer)
+                    ? newer.done : null;
             },
             release: (committed: boolean) => {
                 attempt.pending = false;

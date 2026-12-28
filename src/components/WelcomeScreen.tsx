@@ -388,6 +388,8 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                                             Remove must never also open the context menu. */}
                                         <button
                                             aria-keyshortcuts="Shift+F10"
+                                            aria-haspopup="menu"
+                                            aria-expanded={recentMenu?.path === f.path}
                                             onContextMenu={(e) => {
                                                 e.preventDefault();
                                                 e.stopPropagation();
@@ -481,6 +483,7 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                 const isPinned = f.pinned === true;
                 return (
                     <TabContextMenu
+                        label={t("explorer.moreActions", { name: f.name })}
                         x={recentMenu.x}
                         y={recentMenu.y}
                         onClose={() => setRecentMenu(null)}

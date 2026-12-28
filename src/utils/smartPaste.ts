@@ -5,13 +5,14 @@
 
 import type { EditorResult, EditorState } from "./editorActions";
 import { HTTP_URL_RE as PASTE_URL_RE, markdownLink } from "./editorLinks";
-import { insertTableBlock } from "./tableModel";
+import { insertTableBlock, tableHeaderWidth } from "./tableModel";
+import { createFenceTracker } from "./codeFence";
 
 export { PASTE_URL_RE };
 
 /** If user pastes a URL on a non-empty selection, wrap it as `[selection](url)`. */
 export function pasteUrlOnSelection(state: EditorState, pasted: string): EditorResult | null {
-    if (state.selStart === state.selEnd) return null;
+    if (state.selStart === state.selEnd || pasted.includes("\t")) return null;
     const trimmed = pasted.trim();
     if (!PASTE_URL_RE.test(trimmed)) return null;
     const selected = state.text.slice(state.selStart, state.selEnd);
@@ -25,7 +26,7 @@ export function pasteUrlOnSelection(state: EditorState, pasted: string): EditorR
 
 /** Paste plain URL on empty selection → autolink `<url>`. */
 export function pasteUrlAutolink(state: EditorState, pasted: string): EditorResult | null {
-    if (state.selStart !== state.selEnd) return null;
+    if (state.selStart !== state.selEnd || pasted.includes("\t")) return null;
     const trimmed = pasted.trim();
     if (!PASTE_URL_RE.test(trimmed)) return null;
     const inserted = `<${trimmed}>`;
@@ -62,6 +63,11 @@ export function pasteTsvAsTable(state: EditorState, pasted: string): EditorResul
     // A spreadsheet puts the same number of tabs in every row. Code doesn't: a
     // function with an indented body came out as a broken table. PASTE-06.
     if (cells.some((r) => r.length !== cols || r.some(quotedAcrossBoundary))) return null;
+
+    // A tab in every row can also be part of a Markdown table or example.
+    // Keep the original text when the clipboard is already structured.
+    const fenced = createFenceTracker();
+    if (rows.some((row, i) => fenced(row) || (i > 0 && tableHeaderWidth(rows[i - 1], row) > 0))) return null;
 
     const headers = cells[0];
     const body = cells.slice(1);
