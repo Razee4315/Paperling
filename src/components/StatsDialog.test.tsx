@@ -10,6 +10,11 @@ it("keeps the same focus trap across parent renders and respects composing Escap
     const close = screen.getByRole("button", { name: "Close statistics" });
     expect(close).toHaveFocus();
     rerender(<StatsDialog isOpen content="Hello again" onClose={onClose} />);
+    const dialog = screen.getByRole("dialog", { name: "Document statistics" });
+    expect(dialog).toHaveAccessibleDescription(/Reading time assumes/);
+    expect(screen.getByText("Characters (no spaces)").nextElementSibling).toHaveTextContent(/^10$/);
+    expect(fireEvent.keyDown(close, { key: "Tab" })).toBe(false);
+    expect(close).toHaveFocus();
     fireEvent.keyDown(close, { key: "Escape", isComposing: true });
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(close, { key: "Escape" });

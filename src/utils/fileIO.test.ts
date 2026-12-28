@@ -830,7 +830,7 @@ describe("fileIO Android source write-back (#305, ANDR-02)", () => {
     else await expect(save("C")).resolves.toBe(14);
     expect(sync.mock.calls.map(call => call[3])).toEqual([cache, `${cache}:${provider}`]);
     expect(writes).toBe(external ? 1 : 2);
-    expect(saves().every(args => args.expectedRevision === cache)).toBe(true);
+    expect(saves().map(args => args.expectedRevision)).toEqual(external ? [cache] : [cache, cache]);
   });
 
   it.each(["verified", "missing revision", "wrong content"])("adopts a Downloads mirror only after readback (%s)", async (result) => {

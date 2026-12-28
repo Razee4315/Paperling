@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { t } from "../i18n";
 import {
-    acknowledgeOpen, downloadsSaveAvailable, finishApp, isAndroidCachePath, makeDownloadsSentinel,
+    acknowledgeOpen, canFinishApp, downloadsSaveAvailable, finishApp, isAndroidCachePath, makeDownloadsSentinel,
     openSystemFilePicker, type PaperlingBridge, parseDownloadsSentinel, saveToDownloads, syncToSource, updateOpenMirrors,
 } from "./nativePicker";
 
@@ -34,6 +34,7 @@ describe("Android document bridge (#253/#254)", () => {
         });
         expect(openSystemFilePicker()).toBe(false);
         expect(downloadsSaveAvailable()).toBe(false);
+        expect(canFinishApp()).toBe(false);
         expect(await finishApp()).toBe(false);
         await expect(saveToDownloads("note.md", "work")).resolves.toEqual({ ok: false, error: t("fileError.downloadsStartFailed") });
         await expect(syncToSource("/cache/open/1/note.md", "work")).resolves.toEqual({ ok: false, error: "not-available" });
@@ -59,16 +60,22 @@ describe("Android document bridge (#253/#254)", () => {
     });
     it("only confirms a pending top-level close once and never lets a second request steal it", async () => {
         const native = vi.fn();
+        expect(canFinishApp()).toBe(false);
         w.PaperlingAndroid = { finishApp: native };
-        const result = finishApp();
+        expect(canFinishApp()).toBe(true);
+        const forget = vi.fn();
+        const result = finishApp(() => true, forget);
         const token = native.mock.calls[0][0];
         expect(token).toMatch(/^[a-f0-9]{32}$/);
         const confirm = w.__paperlingConfirmFinish!;
         expect(confirm("unknown")).toBe(false);
         expect(await finishApp()).toBe(false);
         expect(native).toHaveBeenCalledOnce();
+        expect(forget).not.toHaveBeenCalled();
         expect(confirm(token)).toBe(true);
+        expect(forget).toHaveBeenCalledOnce();
         expect(confirm(token)).toBe(false);
+        expect(forget).toHaveBeenCalledOnce();
         expect(w.__paperlingConfirmFinish).toBeUndefined();
         await expect(result).resolves.toBe(true);
     });
@@ -80,7 +87,8 @@ describe("Android document bridge (#253/#254)", () => {
         vi.useFakeTimers();
         const native = vi.fn();
         w.PaperlingAndroid = { finishApp: native };
-        const first = finishApp();
+        const forget = vi.fn();
+        const first = finishApp(() => true, forget);
         const old = w.__paperlingConfirmFinish!;
         await vi.advanceTimersByTimeAsync(5000);
         expect(await first).toBe(false);
@@ -88,21 +96,36 @@ describe("Android document bridge (#253/#254)", () => {
         const second = finishApp();
         expect(old(native.mock.calls[0][0])).toBe(false);
         expect(w.__paperlingConfirmFinish!(native.mock.calls[0][0])).toBe(false);
+        expect(forget).not.toHaveBeenCalled();
         expect(w.__paperlingConfirmFinish!(native.mock.calls[1][0])).toBe(true);
         await expect(second).resolves.toBe(true);
+    });
+    it("rejects an expired confirmation even when the resumed WebView has not run its timer", async () => {
+        vi.useFakeTimers();
+        const native = vi.fn();
+        const forget = vi.fn();
+        w.PaperlingAndroid = { finishApp: native };
+        const pending = finishApp(() => true, forget);
+        vi.setSystemTime(Date.now() + 5001);
+        expect(w.__paperlingConfirmFinish!(native.mock.calls[0][0])).toBe(false);
+        await expect(pending).resolves.toBe(false);
+        expect(w.__paperlingConfirmFinish).toBeUndefined();
+        expect(forget).not.toHaveBeenCalled();
     });
     it("checks the editor decision at handoff even when the token is valid", async () => {
         const native = vi.fn();
         w.PaperlingAndroid = { finishApp: native };
         let edited = false;
-        const pending = finishApp(() => !edited);
+        const forget = vi.fn();
+        const pending = finishApp(() => !edited, forget);
         edited = true;
         expect(w.__paperlingConfirmFinish!(native.mock.calls[0][0])).toBe(false);
         await expect(pending).resolves.toBe(false);
         expect(w.__paperlingConfirmFinish).toBeUndefined();
-        const failed = finishApp(() => { throw new Error("editor gone"); });
+        const failed = finishApp(() => { throw new Error("editor gone"); }, forget);
         expect(w.__paperlingConfirmFinish!(native.mock.calls[1][0])).toBe(false);
         await expect(failed).resolves.toBe(false);
+        expect(forget).not.toHaveBeenCalled();
     });
     it("installs the callback before native code runs and mirrors notes but skips HTML exports", async () => {
         const native = vi.fn((name: string, _text: string, _mime: string, id: string, mirror: boolean) => {

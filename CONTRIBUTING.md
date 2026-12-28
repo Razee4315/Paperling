@@ -40,13 +40,16 @@ Choose one development server at a time. Both use port 1420.
 
 ### Website and browser checks
 
-The Astro site in `docs/` has its own lockfile. In that directory run
+The Astro site in `docs/` has its own lockfile. The site tests and sitemap
+need a full Git history to compute page dates. In that directory run
 `bun install --frozen-lockfile`, `bun run check` and `bun run test`. Use
 `bun run dev` to work on the site. [Test Website](.github/workflows/test-website.yml)
 also builds the site and runs `bun run verify` against the generated pages.
 
 The optional browser checks use an installed stable Chrome and a separate
-test package. Run `bun install --frozen-lockfile --ignore-scripts` in
+test package. The app check also needs Python 3.6 or newer on your path for the Word
+export test (`python` on Windows and `python3` elsewhere). It uses only the
+standard library. Run `bun install --frozen-lockfile --ignore-scripts` in
 `scripts/browser/`. Start the matching server, then run the check from the
 repository root in a second terminal.
 

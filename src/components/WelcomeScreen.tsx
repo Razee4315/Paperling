@@ -1,10 +1,12 @@
+import { CloseIcon } from "./CloseIcon";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, TauriEvent } from "@tauri-apps/api/event";
-import { clearRecentFiles, getRecentFiles, getRecentFolders, pinRecentFile, removeRecentFile, unpinRecentFile, type RecentFile } from "../utils/persistence";
+import { clearRecentFiles, getRecentFiles, getRecentFolders, subscribeRecentFolders, pinRecentFile, removeRecentFile, unpinRecentFile, type RecentFile } from "../utils/persistence";
 import { IS_MOBILE, IS_TOUCH } from "../utils/platform";
 import { fileErrorKind } from "../utils/fileErrors";
 import { isAndroidCachePath } from "../utils/nativePicker";
+import { parentLabels } from "../utils/tabsModel";
 import { errMessage } from "../utils/errors";
 import { Modal } from "./Modal";
 import { isDocumentPath } from "../utils/documentPaths";
@@ -34,11 +36,6 @@ const formatRelative = (ts: number, t: ReturnType<typeof useI18n>["t"], locale: 
     return new Date(ts).toLocaleDateString(locale);
 };
 
-const parentFolderOf = (path: string): string => {
-    const norm = path.replace(/\\/g, "/");
-    const segs = norm.split("/").slice(0, -1);
-    return segs.slice(-2).join("/") || segs.join("/");
-};
 
 // A provider URI is represented by an app-private cache path. Its hash
 // is no help to someone choosing a note. Number otherwise identical mirrors
@@ -49,16 +46,28 @@ function recentDescription(file: RecentFile, recents: RecentFile[], workingCopy:
         const copies = sameName.map((item) => item.path).filter(isAndroidCachePath).sort();
         const detail = copies.length > 1 ? `${workingCopy} ${copies.indexOf(file.path) + 1}` : workingCopy;
         const title = `${file.name} · ${detail}`;
-        return { detail, title, name: title };
-    }
-    return { detail: parentFolderOf(file.path), title: file.path, name: sameName.length > 1 ? file.path : file.name };
+    return { detail, title, name: title, wrap: true };
+  }
+  const local = sameName.filter((entry) => !(IS_MOBILE && isAndroidCachePath(entry.path)));
+  const detail = parentLabels(local.map(({ path }) => ({ id: path, filePath: path })), 2).get(file.path) || "/";
+  return { detail, title: file.path, name: sameName.length > 1 ? file.path : file.name, wrap: local.length > 1 };
 }
 
 export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSettings, onFileDrop, onOpenRecent, onOpenRecentFolder }: WelcomeScreenProps) {
     const { t, locale } = useI18n();
     const [recents, setRecents] = useState<RecentFile[]>(getRecentFiles);
     const touch = IS_TOUCH || IS_MOBILE;
+    // CHROME-08. Leave room for Settings on a 320px phone. Labels can
+    // wrap inside Open and New without shrinking any of the touch targets.
+    const actionSize = IS_MOBILE
+        ? "flex-1 min-w-11 min-h-11 justify-center px-1.5 py-1.5 [overflow-wrap:anywhere]"
+        : "whitespace-nowrap h-11 px-5";
     const [recentFolders, setRecentFolders] = useState(getRecentFolders);
+  const visibleFolders = recentFolders.slice(0, 4);
+  const folderLabels = parentLabels(visibleFolders.map((path) => ({ id: path, filePath: path })), 1, "folder");
+    // Open folder, drag and drop, and the palette can all change the
+    // workspace without unmounting Welcome. No native lookup is needed.
+    useEffect(() => subscribeRecentFolders(setRecentFolders), []);
     const [missing, setMissing] = useState<Set<string>>(new Set());
     const [confirmClear, setConfirmClear] = useState(false);
     const openFileRef = useRef<HTMLButtonElement>(null);
@@ -93,16 +102,18 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
         return () => window.removeEventListener("paperling:overlay-back", dismiss);
     }, [confirmClear, recentMenu]);
 
-    // Touch long-press -> same context menu a right-click opens on desktop.
-    // HTML5 drag events never fire for the menu on a phone, so track the hold
-    // manually and suppress the tap that follows it (like TabBar does).
-    const longPressRef = useRef<{ timer: number; x: number; y: number; path: string; fired: boolean } | null>(null);
-    const suppressClickRef = useRef<string | null>(null);
-    const releaseTimer = useRef<number | undefined>(undefined);
-    const suppressRelease = (path: string) => {
-        suppressClickRef.current = path;
-        window.clearTimeout(releaseTimer.current);
-        releaseTimer.current = window.setTimeout(() => { suppressClickRef.current = null; }, 400);
+    // PINS-03. A native contextmenu may arrive after pointerup, before
+    // our hold timer fires. Refreshing the list can then put a different
+    // note, Pin or Remove under the original touch. Guard the list until
+    // a fresh press, without suppressing keyboard or assistive clicks.
+    const longPressRef = useRef<{ timer: number; x: number; y: number; path: string } | null>(null);
+    const touchRelease = useRef<"released" | "menu" | null>(null);
+    const guardRecentRelease = (event: React.MouseEvent) => {
+        if (event.button !== 0 || (event.type === "click" && !event.detail)) return;
+        if (touchRelease.current === "menu") {
+            event.preventDefault();
+            event.stopPropagation();
+        } else if (event.type === "click") touchRelease.current = null;
     };
     const LONG_PRESS_MS = 500;
     const LONG_PRESS_MOVE_PX = 10;
@@ -119,29 +130,34 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
         return () => {
             window.removeEventListener("blur", clearLongPress);
             clearLongPress();
-            window.clearTimeout(releaseTimer.current);
         };
     }, []);
 
-    const openRecentMenu = (path: string, x: number, y: number, trigger: HTMLButtonElement) => {
+    const openRecentMenu = (path: string, x: number, y: number, trigger: HTMLButtonElement, source: "pointer" | "keyboard" = "pointer") => {
+        if (source === "pointer") {
+            if (touchRelease.current === "menu") return;
+            if (longPressRef.current?.path === path || touchRelease.current === "released") {
+                clearLongPress();
+                touchRelease.current = "menu";
+                trigger.focus({ preventScroll: true });
+            }
+        }
         // Sync with storage so the menu reflects the freshest pinned state.
-        setRecents(getRecentFiles());
-        setRecentMenu({ path, x, y, trigger: document.activeElement === trigger ? trigger : null });
+        const latest = getRecentFiles(recents);
+        setRecents(latest);
+        if (latest.some((file) => file.path === path)) {
+            setRecentMenu({ path, x, y, trigger: document.activeElement === trigger ? trigger : null });
+        }
     };
 
     const onRecentPointerDown = (e: React.PointerEvent<HTMLButtonElement>, path: string) => {
-        clearLongPress();
-        window.clearTimeout(releaseTimer.current);
-        suppressClickRef.current = null;
         if (e.pointerType !== "touch") return;
         const trigger = e.currentTarget;
         const startX = e.clientX;
         const startY = e.clientY;
-        const state = { timer: 0, x: startX, y: startY, path, fired: false };
+        const state = { timer: 0, x: startX, y: startY, path };
         state.timer = window.setTimeout(() => {
             if (state !== longPressRef.current) return;
-            state.fired = true;
-            suppressRelease(path);
             openRecentMenu(path, startX, startY, trigger);
         }, LONG_PRESS_MS);
         longPressRef.current = state;
@@ -149,34 +165,52 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
 
     const onRecentPointerMove = (e: React.PointerEvent) => {
         const st = longPressRef.current;
-        if (!st || st.fired) return;
+        if (!st) return;
         if (Math.abs(e.clientX - st.x) > LONG_PRESS_MOVE_PX || Math.abs(e.clientY - st.y) > LONG_PRESS_MOVE_PX) {
             clearLongPress();
         }
     };
 
+    // PINS-02. A slow share should hold up only its own badge. Check
+    // newly opened files and the row whose menu refreshed the list,
+    // reusing pending checks and leaving pin-only changes alone.
+    const checks = useRef(new Map<string, { openedAt: number; pending: boolean; missing: boolean }>());
     useEffect(() => {
-        if (recents.length === 0) return;
-        // Existence checks are advisory. A removable drive, a share or a
-        // permission prompt can become available without a remount.
-        let cancelled = false;
-        Promise.all(
-            recents.map(async (f) => {
-                try {
-                    await invoke("get_file_info", { path: f.path });
-                    return null;
-                } catch (error) {
-                    return fileErrorKind(errMessage(error)) === "missing" ? f.path : null;
-                }
-            })
-        ).then((results) => {
-            if (cancelled) return;
-            setMissing(new Set(results.filter((p): p is string => !!p)));
-        });
-        return () => { cancelled = true; };
-        // Only run the existence sweep once on mount against the initial recents list.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
+        const active = checks.current;
+        return () => active.clear();
     }, []);
+    useEffect(() => {
+        const active = checks.current;
+        const opened = new Map(recents.map(({ path, openedAt }) => [path, openedAt] as const));
+        const mark = (path: string, absent: boolean) => setMissing((previous) => {
+            const next = new Set(previous);
+            if (absent) next.add(path);
+            else next.delete(path);
+            return next;
+        });
+        for (const [path, check] of active) {
+            if (opened.get(path) === check.openedAt) continue;
+            active.delete(path);
+            if (check.missing) mark(path, false);
+        }
+        for (const [path, openedAt] of opened) {
+            const previous = active.get(path);
+            if (previous && (previous.pending || recentMenu?.path !== path)) continue;
+            const request = { openedAt, pending: true, missing: previous?.missing ?? false };
+            active.set(path, request);
+            void (async () => {
+                let absent = false;
+                try { await invoke("get_file_info", { path }); }
+                catch (error) { absent = fileErrorKind(errMessage(error)) === "missing"; }
+                if (active.get(path) !== request) return;
+                request.pending = false;
+                if (request.missing !== absent) {
+                    request.missing = absent;
+                    mark(path, absent);
+                }
+            })();
+        }
+    }, [recents, recentMenu]);
 
     // Drag highlight via the NATIVE Tauri drag events. With Tauri's drag-drop
     // handling enabled, the webview never receives HTML5 drag events on
@@ -228,26 +262,30 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
     };
 
     const togglePin = (file: RecentFile, trigger?: HTMLButtonElement) => {
+        const next = file.pinned ? unpinRecentFile(file.path) : pinRecentFile(file.path);
+        if (!next) return;
         recentFocus.current = trigger
             ? document.activeElement === trigger ? trigger : null
             : recentMenu?.trigger ?? null;
-        setRecents(file.pinned ? unpinRecentFile(file.path) : pinRecentFile(file.path));
+        setRecents(next);
     };
 
     const handleRemoveRecent = (e: React.MouseEvent, path: string) => {
         e.stopPropagation();
         e.preventDefault();
+        const remaining = removeRecentFile(path);
+        if (!remaining) return;
         const row = e.currentTarget.closest("li");
         const adjacent = row?.nextElementSibling ?? row?.previousElementSibling;
         const fallback = adjacent?.querySelector("button") ?? row?.closest("main")?.querySelector("button");
         if (document.activeElement === e.currentTarget) recentFocus.current = fallback ?? null;
-        setRecents(removeRecentFile(path));
+        setRecents(remaining);
     };
 
     const handleClearAll = () => {
+        if (!clearRecentFiles()) return;
         recentFocus.current = openFileRef.current;
         setConfirmClear(false);
-        clearRecentFiles();
         setRecents([]);
         setMissing(new Set());
     };
@@ -282,26 +320,24 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                         </p>
                     </div>
     
-                    {/* CHROME-08: one height for the whole row. Border, padding
-                        and icon size used to add up to 44, 46, 42 and 40px. */}
-                    {/* The negative margin lets the longer German and
-                        Japanese labels stay on one line too. */}
-                    <div className="flex flex-wrap justify-center gap-2 items-center [@media(min-width:560px)]:-mx-12">
+                    <div className={IS_MOBILE
+                        ? "flex w-full max-w-[22rem] items-stretch gap-2"
+                        : "flex flex-wrap justify-center gap-2 items-center [@media(min-width:560px)]:-mx-12"}>
                         <button
                             ref={openFileRef}
                             onClick={onOpenFile}
-                            className="btn-press whitespace-nowrap flex items-center gap-2 bg-[var(--accent)] hover:opacity-90 text-[var(--accent-text)] border border-transparent font-medium text-sm h-11 px-5 rounded-[var(--radius-md)] transition-all duration-200"
+                            className={`btn-press flex items-center gap-2 bg-[var(--accent)] hover:opacity-90 text-[var(--accent-text)] border border-transparent font-medium text-sm rounded-[var(--radius-md)] transition-all duration-200 ${actionSize}`}
                         >
-                            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">folder_open</span>
-                            <span>{IS_MOBILE ? t("welcome.openMobile") : t("welcome.openDesktop")}</span>
+                            <span className="material-symbols-outlined text-[20px] shrink-0" aria-hidden="true">folder_open</span>
+                            <span className="min-w-0">{IS_MOBILE ? t("welcome.openMobile") : t("welcome.openDesktop")}</span>
                         </button>
                         {onNewFile && (
                             <button
                                 onClick={onNewFile}
-                                className="btn-press whitespace-nowrap flex items-center gap-2 bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border)] font-medium text-sm h-11 px-5 rounded-[var(--radius-md)] transition-all duration-200"
+                                className={`btn-press flex items-center gap-2 bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border)] font-medium text-sm rounded-[var(--radius-md)] transition-all duration-200 ${actionSize}`}
                             >
-                                <span className="material-symbols-outlined text-[20px]" aria-hidden="true">edit_note</span>
-                                <span>{IS_MOBILE ? t("welcome.newMobile") : t("welcome.newDesktop")}</span>
+                                <span className="material-symbols-outlined text-[20px] shrink-0" aria-hidden="true">edit_note</span>
+                                <span className="min-w-0">{IS_MOBILE ? t("welcome.newMobile") : t("welcome.newDesktop")}</span>
                             </button>
                         )}
                         {onOpenFolder && !IS_MOBILE && (
@@ -320,7 +356,7 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                                 onClick={onOpenSettings}
                                 aria-label={t("welcome.settings")}
                                 title={t("welcome.settings")}
-                                className="btn-press flex items-center justify-center w-11 h-11 rounded-[var(--radius-md)] bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border)] transition-all duration-200"
+                                className="btn-press flex shrink-0 items-center justify-center w-11 min-h-11 rounded-[var(--radius-md)] bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border)] transition-all duration-200"
                             >
                                 <span className="material-symbols-outlined text-[20px]" aria-hidden="true">settings</span>
                             </button>
@@ -334,7 +370,7 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                                 {recents.length > 0
                                     ? <>{t("welcome.mobileHintMid")}<span className="font-medium">{t("welcome.openMobile")}</span>{t("welcome.mobileHintAfter")}</>
                                     // First launch: there is no "recent file below" to tap yet.
-                                    : t("welcome.mobileHintFirst", { name: t("welcome.newMobile") })}
+                                    : onNewFile && t("welcome.mobileHintFirst", { name: t("welcome.newMobile") })}
                             </>
                         ) : (
                             <>
@@ -345,19 +381,16 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
     
                     {recentFolders.length > 0 && onOpenRecentFolder && (
                         <div className="w-full flex flex-wrap items-center justify-center gap-1.5 mt-4" aria-label={t("welcome.recentFoldersAria")} role="group">
-                            {recentFolders.slice(0, 4).map((path) => (
+                            {visibleFolders.map((path) => (
                                 <button
                                     key={path}
-                                    onClick={async () => {
-                                        await onOpenRecentFolder(path);
-                                        setRecentFolders(getRecentFolders());
-                                    }}
+                                    onClick={() => void onOpenRecentFolder(path)}
                                     title={path}
                                     aria-label={path}
                                     className={`btn-press flex items-center gap-1 max-w-[min(180px,100%)] px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border)] text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] ${touch ? "min-w-11 min-h-11" : "min-h-7"}`}
                                 >
                                     <span className="material-symbols-outlined text-[14px]" aria-hidden="true">folder</span>
-                                    <span className="truncate">{path.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || path}</span>
+                  <span dir="auto" className="min-w-0 text-start [overflow-wrap:anywhere]">{folderLabels.get(path) || path}</span>
                                 </button>
                             ))}
                         </div>
@@ -365,7 +398,7 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
 
                     {recents.length > 0 && onOpenRecent && (
                         <div className="w-full mt-4 text-left">
-                            <div className="flex items-center justify-between mb-2 px-1">
+                            <div className="flex items-center justify-between gap-2 mb-2 px-1 [overflow-wrap:anywhere]">
                                 <div className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
                                     {t("welcome.recent")}
                                 </div>
@@ -373,15 +406,27 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                                     onClick={() => setConfirmClear(true)}
                                     aria-label={t("welcome.clearAllAria")}
                                     title={t("welcome.clearAllTitle")}
-                                    className={`text-xs text-[var(--text-secondary)] hover:text-[var(--danger)] transition-colors px-1.5 py-0.5 rounded ${touch ? "min-h-11" : "min-h-8"}`}
+                                    className={`text-xs text-[var(--text-secondary)] hover:text-[var(--danger)] transition-colors text-end px-1.5 py-0.5 rounded ${touch ? "min-h-11 min-w-11" : "min-h-8"}`}
                                 >
                                     {t("welcome.clearAll")}
                                 </button>
                             </div>
-                            <ul className="flex flex-col">
+                            <ul className="flex flex-col"
+                                onPointerDownCapture={() => { clearLongPress(); touchRelease.current = null; }}
+                                onMouseDownCapture={guardRecentRelease}
+                                onClickCapture={guardRecentRelease}
+                            >
                                 {recents.map((f) => {
                                     const isMissing = missing.has(f.path);
-                                    const { detail, title, name } = recentDescription(f, recents, t("welcome.deviceCopy"));
+                                    const { detail, title, name, wrap } = recentDescription(f, recents, t("welcome.deviceCopy"));
+                                    const detailLabel = (
+                                        <span dir="auto" className={`block max-w-full text-start text-[11px] text-[var(--text-muted)] ${wrap ? "[overflow-wrap:anywhere]" : "truncate"}`}>{detail}</span>
+                                    );
+                                    const age = (
+                                        <span className={`text-[11px] text-[var(--text-muted)] tabular-nums [overflow-wrap:anywhere] ${IS_MOBILE ? "max-w-full" : "max-w-[32%]"}`}>
+                                            {isMissing ? t("welcome.missing") : formatRelative(f.openedAt, t, locale)}
+                                        </span>
+                                    );
                                     return (
                                     <li key={f.path} className="group flex min-w-0 items-center rounded-[var(--radius-md)] hover:bg-[var(--bg-hover)]">
                                         {/* Only the note responds to a hold. A press on Pin or
@@ -393,18 +438,12 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                                             onContextMenu={(e) => {
                                                 e.preventDefault();
                                                 e.stopPropagation();
-                                                if (longPressRef.current?.fired) return;
-                                                if (longPressRef.current) {
-                                                    window.clearTimeout(longPressRef.current.timer);
-                                                    longPressRef.current.fired = true;
-                                                    suppressRelease(f.path);
-                                                }
                                                 openRecentMenu(f.path, e.clientX, e.clientY, e.currentTarget);
                                             }}
                                             onPointerDown={(e) => onRecentPointerDown(e, f.path)}
                                             onPointerMove={onRecentPointerMove}
                                             onPointerUp={() => {
-                                                if (longPressRef.current?.fired) suppressRelease(f.path);
+                                                if (longPressRef.current?.path === f.path) touchRelease.current = "released";
                                                 clearLongPress();
                                             }}
                                             onLostPointerCapture={clearLongPress}
@@ -414,16 +453,9 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                                                 event.preventDefault();
                                                 event.stopPropagation();
                                                 const rect = event.currentTarget.getBoundingClientRect();
-                                                openRecentMenu(f.path, rect.left, rect.bottom, event.currentTarget);
+                                                openRecentMenu(f.path, rect.left, rect.bottom, event.currentTarget, "keyboard");
                                             }}
-                                            onClick={() => {
-                                                // Swallow the tap that follows a fired long-press.
-                                                if (suppressClickRef.current === f.path) {
-                                                    suppressClickRef.current = null;
-                                                    return;
-                                                }
-                                                onOpenRecent(f.path);
-                                            }}
+                                            onClick={() => onOpenRecent(f.path)}
                                             className="btn-press flex-1 min-w-0 min-h-11 flex items-center gap-2 px-2 py-2 rounded-[var(--radius-md)] transition-colors text-left"
                                             title={isMissing ? t("welcome.missingTitle", { path: title }) : title}
                                         >
@@ -431,13 +463,15 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                                                 {isMissing ? "broken_image" : "description"}
                                             </span>
                                             <span className="flex-1 min-w-0">
-                                                <span className={`block text-sm truncate ${isMissing ? "line-through text-[var(--text-muted)]" : "text-[var(--text-primary)]"}`}>{f.name}</span>
+                                                <span dir="auto" className={`block text-start text-sm truncate ${isMissing ? "line-through text-[var(--text-muted)]" : "text-[var(--text-primary)]"}`}>{f.name}</span>
                                                 {f.pinned && <span className="sr-only">{t("welcome.pinned")}</span>}
-                                                <span className="block text-[11px] text-[var(--text-muted)] truncate">{detail}</span>
+                                                {/* On phones the timestamp can move below the location.
+                                                    Keep the distinguishing copy number visible. */}
+                                                {IS_MOBILE
+                                                    ? <span className="flex flex-wrap justify-between gap-x-2">{detailLabel}{age}</span>
+                                                    : detailLabel}
                                             </span>
-                                            <span className="text-[11px] text-[var(--text-muted)] tabular-nums max-w-[32%] [overflow-wrap:anywhere]">
-                                                {isMissing ? t("welcome.missing") : formatRelative(f.openedAt, t, locale)}
-                                            </span>
+                                            {!IS_MOBILE && age}
                                         </button>
                                         <button
                                             type="button"
@@ -458,7 +492,7 @@ export function WelcomeScreen({ onOpenFile, onOpenFolder, onNewFile, onOpenSetti
                                                 touch ? "w-11 h-11" : "w-7 h-7 mx-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                                             }`}
                                         >
-                                            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
+                                            <CloseIcon size={16} />
                                         </button>
                                     </li>
                                     );

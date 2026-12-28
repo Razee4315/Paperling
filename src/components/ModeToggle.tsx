@@ -1,5 +1,6 @@
 import { memo } from "react";
-import { formatShortcut, type BindingId } from "../config/keybindings";
+import type { BindingId } from "../config/keybindings";
+import { useShortcutLabel } from "../hooks/useGlobalShortcuts";
 import { useI18n, type TKey } from "../i18n";
 import { IS_TOUCH } from "../utils/platform";
 
@@ -24,6 +25,8 @@ const MODES: Array<{ id: ViewMode; icon: string; labelKey: TKey; ariaKey: TKey; 
  */
 export const ModeToggle = memo(function ModeToggle({ mode, onSetMode }: ModeToggleProps) {
     const { t } = useI18n();
+    const toggleMode = useShortcutLabel("toggleMode");
+    const toggleSplit = useShortcutLabel("toggleSplit");
     return (
         <div
             // Dock alongside the tabs. Reserve space in the row itself so the
@@ -37,7 +40,7 @@ export const ModeToggle = memo(function ModeToggle({ mode, onSetMode }: ModeTogg
             <div className="flex justify-end items-center h-full gap-0.5 px-1 bg-[var(--bg-titlebar)] border-b border-l border-[var(--border)]">
                 {MODES.map((m) => {
                     const active = mode === m.id;
-                    const shortcut = formatShortcut(m.binding);
+                    const shortcut = m.binding === "toggleSplit" ? toggleSplit : toggleMode;
                     return (
                         <button
                             key={m.id}

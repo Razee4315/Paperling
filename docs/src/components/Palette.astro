@@ -303,7 +303,7 @@ const destinations: Record<string, string> = {
     };
     input.addEventListener("input", filter);
     input.addEventListener("keydown", (e) => {
-      if (e.isComposing || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey)
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey)
         return;
       const visible = items
         .map((li, i) => (li.hidden ? -1 : i))
@@ -338,6 +338,7 @@ const destinations: Record<string, string> = {
         e.key !== "/" ||
         e.defaultPrevented ||
         e.isComposing ||
+        e.keyCode === 229 ||
         e.ctrlKey ||
         e.metaKey ||
         e.altKey ||

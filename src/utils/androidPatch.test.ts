@@ -17,6 +17,66 @@ function expectOrder(code: string, ...steps: string[]) {
     }
 }
 
+// Exercise the actual script embedded in MainActivity. The native IME and
+// Activity lifecycle still need Android coverage. ANDR-19.
+function checkBackHandler(activity: string) {
+    const back = activity.slice(activity.indexOf("private fun setupBackHandler()"), activity.indexOf("private fun findWebView("));
+    expectOrder(back, "override fun handleOnBackPressed()", "if (isDestroyed || isFinishing) return",
+        "insets.isVisible(WindowInsetsCompat.Type.ime())", ".hide(WindowInsetsCompat.Type.ime())", "return",
+        "val web = findWebView(decor)", 'url == "about:blank"', "moveTaskToBack(false)", "return",
+        "if (!isAppOrigin(web))", "finish()", "return", "try {", "web.evaluateJavascript(backScript)",
+        'background == "true" && isAppOrigin(web) && web === findWebView(window.decorView)',
+        "moveTaskToBack(false)", "catch (_: RuntimeException)");
+    expect(back).toMatch(/if \(!isAppOrigin\(web\)\) \{\s*finish\(\)\s*return\s*\}/);
+    expect(back.match(/\bfinish\(\)/g)).toHaveLength(1);
+    const script = back.match(/val backScript = """([\s\S]*?)"""\.trimIndent\(\)/)?.[1];
+    expect(script).toBeDefined();
+    const press = (window: Record<string, unknown>) => runInNewContext(script!, { window });
+    let requests = 0;
+    let presses = 0;
+    const app = {
+        location: { origin: "https://tauri.localhost" },
+        PaperlingAndroid: { finishApp: () => { requests++; } },
+        __paperlingBack: () => { presses++; return true; },
+    };
+    press({ ...app, location: { origin: "https://tauri.localhost.example" } });
+    expect(presses).toBe(0);
+    // No file bridge is needed to close a sheet. An unhandled press
+    // can background the task, but never approves destroying it.
+    expect(press({ ...app, PaperlingAndroid: undefined })).toBe(false);
+    expect(press({ ...app, PaperlingAndroid: { get finishApp(): never { throw new Error("detached"); } } })).toBe(false);
+    expect(press({ ...app, __paperlingBack: undefined })).toBe(true);
+    expect(press({ ...app, __paperlingBack: () => { throw new Error("unmounted"); } })).toBe(false);
+    for (const result of [true, false, null, undefined, "0"]) {
+        let guarded: unknown;
+        expect(press({ ...app, __paperlingBack: (value: unknown) => {
+            guarded = value;
+            presses++;
+            return result;
+        } })).toBe(result === false);
+        expect(guarded).toBe(true);
+    }
+    expect(presses).toBe(7);
+    expect(requests).toBe(0);
+
+    // Only the page requests a clean exit. Repeated Back cannot start
+    // another request until the pending confirmation clears.
+    const clean: Record<string, unknown> = {
+        ...app, location: { origin: "http://tauri.localhost" },
+        __paperlingBack() {
+            clean.__paperlingConfirmFinish = () => true;
+            app.PaperlingAndroid.finishApp();
+            return true;
+        },
+    };
+    press(clean);
+    press(clean);
+    expect(requests).toBe(1);
+    delete clean.__paperlingConfirmFinish;
+    press(clean);
+    expect(requests).toBe(2);
+}
+
 describe("Android generated activity (#252/#253/#254)", () => {
     it("keeps each early file and error until the app registers handlers, in delivery order", () => {
         const html = readFileSync("index.html", "utf8");
@@ -80,10 +140,13 @@ describe("Android generated activity (#252/#253/#254)", () => {
                 expect(activity).toMatch(new RegExp(`private fun ${method}\\([^\\n]*?\\) \\{\\s*if \\(isDestroyed \\|\\| isFinishing`));
             }
             expect(activity).toContain("maxOf(bars.bottom, ime.bottom)");
+            checkBackHandler(activity);
             expect(activity).toContain('uri.host == "tauri.localhost"');
             expectOrder(activity, "fun finishApp(token: String)", "runOnUiThread {", "if (!isAppOrigin(web))",
-                "window.__paperlingConfirmFinish(", "JSONObject.quote(token)", "web.evaluateJavascript(js)",
-                'result == "true" && isAppOrigin(web) && web === findWebView(window.decorView)', "finish()");
+                "window.location.origin === 'https://tauri.localhost'", "window.location.origin === 'http://tauri.localhost'",
+                "window.__paperlingConfirmFinish(", "JSONObject.quote(token)", "try {", "web.evaluateJavascript(js)",
+                'result == "true" && isAppOrigin(web) && web === findWebView(window.decorView)', "finish()",
+                "catch (_: RuntimeException)");
             // ANDR-14: a page can reach 100% just before the early reload.
             // The old page must not accept events on behalf of its replacement.
             expectOrder(activity, 'if(!window.PaperlingAndroid)location.reload()',

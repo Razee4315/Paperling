@@ -55,6 +55,22 @@ describe("splitMarkdownBlocks (PERF-02)", () => {
         expect(splitMarkdownBlocks("See[^1].\n\n[^1]: note")).toBeNull();
     });
 
+    it.each(["```", "~~~"])("splits around literal footnotes inside %s fences (PERF-D4)", (marker) => {
+        const fence = marker + marker[0];
+        const example = [fence + "md", marker, "", "[^1]: literal", fence].join("\n");
+        const note = "Intro\n\n" + example + "\n\n# End";
+        const parts = splitMarkdownBlocks(note, 0)!;
+        expect(parts.map((block) => block.text)).toEqual(["Intro", example, "# End"]);
+        expect(parts.map((block) => block.lineOffset)).toEqual([0, 2, 8]);
+        expect(splitMarkdownBlocks(note + "\n\nLive[^2]\n\n  [^2]: real")).toBeNull();
+    });
+
+    it("keeps the whole document for invalid fences and ambiguous container boundaries", () => {
+        expect(splitMarkdownBlocks("Live[^x]\n\n```info`here\n\n[^x]: real")).toBeNull();
+        expect(splitMarkdownBlocks("- item\n  ```\n[^x]: real")).toBeNull();
+        expect(splitMarkdownBlocks("<pre>\n```\n</pre>\n\nLive[^x]\n\n[^x]: real")).toBeNull();
+    });
+
     it("appends link reference definitions to blocks that might use them", () => {
         const blocks = splitMarkdownBlocks("Read [the docs][d].\n\nNo links here.\n\n[d]: https://example.com", 0)!;
         expect(blocks[0].text).toBe("Read [the docs][d].\n\n[d]: https://example.com");

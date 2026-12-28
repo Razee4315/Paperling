@@ -127,7 +127,7 @@ function OpenConflictDialog({
             </div>
 
             {/* Actions */}
-            <fieldset aria-busy={busy} className="flex flex-wrap items-center justify-end gap-2 px-5 py-4 bg-[var(--bg-secondary)] border-t border-[var(--border)] aria-busy:opacity-70">
+            <fieldset aria-busy={busy} className="modal-actions flex flex-wrap items-center justify-end gap-2 px-5 py-4 bg-[var(--bg-secondary)] border-t border-[var(--border)] aria-busy:opacity-70">
                 {onDefer && (
                     <button
                         type="button"

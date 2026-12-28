@@ -429,7 +429,10 @@ export function checkExportTarget(path: string): void {
 
 /** Only a definite missing-file response permits a create. A cancelled or
  * failed overwrite question never falls into that branch. SAVE-13. */
-export async function prepareSaveTarget(path: string, forExport = false): Promise<SaveOptions | null> {
+export async function prepareSaveTarget(
+    path: string, forExport = false, stillWanted?: () => boolean,
+): Promise<SaveOptions | null> {
+    if (stillWanted && !stillWanted()) return null;
     const name = path.replace(/\\/g, "/").split("/").pop() || path;
     const ensureAvailable = () => { if (forExport) checkExportTarget(path); };
     ensureAvailable();
@@ -437,10 +440,12 @@ export async function prepareSaveTarget(path: string, forExport = false): Promis
     try {
         info = await invoke("get_file_info", { path, withRevision: true, ...(forExport ? { forExport } : {}) });
     } catch (error) {
+        if (stillWanted && !stillWanted()) return null;
         if (!/^File not found\b/i.test(errMessage(error))) throw error;
         ensureAvailable();
         return { createOnly: true, newTarget: true };
     }
+    if (stillWanted && !stillWanted()) return null;
     ensureAvailable();
     // A legacy shell with no revision may only try an exclusive create.
     if (!info?.revision) {
@@ -452,6 +457,7 @@ export async function prepareSaveTarget(path: string, forExport = false): Promis
     if (!(await ask(t("dialog.replaceNoteBody", { name }), {
         title: forExport ? name : t("dialog.replaceNoteTitle"), kind: "warning",
     }))) return null;
+    if (stillWanted && !stillWanted()) return null;
     ensureAvailable();
     return { expectedRevision: info.revision, newTarget: true };
 }
@@ -495,6 +501,7 @@ async function convertToUtf8(args: WriteArgs, refusal: RegExpExecArray, options:
     if (background) throw new ReadyMadeError(character ? t("encoding.saveYourself", { problem }) : problem, true);
 
     const seenMtime = await diskMtime(path);
+    if (options.isCurrent && !options.isCurrent()) throw new ReadyMadeError(t("toast.editedDuringSave"), true);
     const convert = await ask(character ? t("encoding.question", { name, stored, character }) : problem, {
         title: t("encoding.title"),
         kind: "warning",

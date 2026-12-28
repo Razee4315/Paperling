@@ -53,8 +53,9 @@ import { url } from "../lib/site";
         <p>
           On desktop, Ctrl+E switches between Reader and Edit. Ctrl+backslash
           opens Split to show the source and preview side by side. Use Cmd
-          on macOS. On Android, tap <strong>Read</strong> to see the result
-          or <strong>Edit</strong> to change the source. Try ticking the
+          on macOS. On Android, hide the keyboard to reveal the bottom bar.
+          Tap <strong>Read</strong> to see the result or{" "}
+          <strong>Edit</strong> to change the source. Try ticking the
           second task in Reader, then check the Markdown in Edit.
         </p>
         <Image
@@ -71,9 +72,10 @@ import { url } from "../lib/site";
           (Cmd+Shift+S on macOS) to save a copy under a different name.
         </p>
         <p>
-          On Android, choose Menu → Save. Save to Notes keeps the file inside the app.
-          For a copy you can open elsewhere, choose Save to Downloads on
-          Android 10 or later. Check the{" "}
+          On Android, choose Menu → Save for a new note or Menu → Save As for
+          a copy of a saved note. Save to Notes keeps the file inside the app.
+          To open the copy elsewhere, choose Save to Downloads on Android 10
+          or later. Check the{" "}
           <a href={url("markdown-viewer-android/")}>Android backup steps</a>{" "}
           before uninstalling or changing phones.
         </p>
@@ -97,10 +99,11 @@ import { url } from "../lib/site";
         </p>
         <h2>Taking your document elsewhere</h2>
         <p>
-          The original stays Markdown. The{" "}
-          <a href={url("features/export/")}>Export menu</a> offers shareable
-          formats. Check the exported document before sending it, especially
-          when it includes local images, equations, or diagrams.
+          The original stays Markdown. On desktop, use the{" "}
+          <a href={url("features/export/")}>Export menu</a>. On Android 10 or
+          later, open a Markdown note and choose Menu → Export as HTML. Check
+          the exported document before sending it, especially when it includes
+          local images, equations or diagrams.
         </p>
         <p>
           <a href={url("shortcuts/")}>

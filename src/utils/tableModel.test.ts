@@ -306,6 +306,48 @@ describe("block boundaries (TABLE-09)", () => {
     });
 });
 
+describe("note syntax and table boundaries (TABLE-11)", () => {
+    it.each(["%% draft | keep %%", "%% draft | keep\nprivate | text\nend | here %%"])(
+        "does not edit the hidden row or following prose after %s", (comment) => {
+            const before = "---\ntitle: \"%%\"\n---\n%% before | table %%\n";
+            const after = "\n" + comment + "\nSummary | important";
+            const text = before + SIMPLE + after;
+            const pos = text.indexOf("Age");
+            expect(findTableAt(text, pos)?.text).toBe(SIMPLE);
+            expect(findTableAt(text, text.indexOf("draft"))).toBeNull();
+            expect(findTableAt(text, text.indexOf("Summary"))).toBeNull();
+            const result = applyTableOp({ text, selStart: pos, selEnd: pos }, { kind: "col-delete" })!;
+            expect(result.text.startsWith(before)).toBe(true);
+            expect(result.text.endsWith(after)).toBe(true);
+            expect(result.text).not.toContain("Age");
+        },
+    );
+
+    it.each(["%% open\n" + SIMPLE + "\n%%", SIMPLE.replace("Alice", "A %% note | keep %%")])(
+        "never edits a wholly or partly hidden table", (text) => {
+            const pos = text.indexOf("Age");
+            expect(applyTableOp({ text, selStart: pos, selEnd: pos }, { kind: "col-delete" })).toBeNull();
+        },
+    );
+
+    it.each(["[[Secret|Label]]", "![[photo.png|Caption|300]]", "![[photo.png\\|Caption|300]]"])(
+        "leaves ambiguous alias pipes in %s intact", (value) => {
+            const text = SIMPLE.replace("Alice", value);
+            const pos = text.indexOf("Age");
+            expect(applyTableOp({ text, selStart: pos, selEnd: pos }, { kind: "col-delete" })).toBeNull();
+            expect(applyTableOp({ text, selStart: pos, selEnd: pos }, { kind: "format" })).toBeNull();
+        },
+    );
+
+    it("still edits ordinary escaped aliases and literal percent signs in code", () => {
+        const value = "[[Secret\\|Label]] `50%%`";
+        const text = SIMPLE.replace("Alice", value);
+        const pos = text.indexOf("Age");
+        const edit = applyTableOp({ text, selStart: pos, selEnd: pos }, { kind: "col-delete" })!;
+        expect(findTableAt(edit.text, edit.selStart)?.model.rows).toEqual([[value], ["Bob"]]);
+    });
+});
+
 describe("editing follows the preview's GFM table grammar (TABLE-10)", () => {
     const parser = unified().use(remarkParse).use(remarkGfm);
 

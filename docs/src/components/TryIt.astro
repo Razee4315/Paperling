@@ -176,9 +176,11 @@ const modes = ["Reader", "Split", "Edit"];
     count.textContent =
       note.value.length.toLocaleString("en-US") + " / 5,000 characters";
     warning.textContent =
-      note.value.length >= note.maxLength
-        ? "The demo is full. Remove some text to keep typing."
-        : "";
+      previous !== undefined
+        ? "You can undo this reset until you edit the example."
+        : note.value.length >= note.maxLength
+          ? "The demo is full. Remove some text to keep typing."
+          : "";
   }
   note.addEventListener("input", () => {
     previous = undefined;

@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { IS_MOBILE } from "../utils/platform";
 import { useI18n } from "../i18n";
@@ -122,6 +123,7 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
     const [searchVersion, setSearchVersion] = useState(0);
     const [invalid, setInvalid] = useState<false | "pattern" | "slow">(false);
     const inputRef = useRef<HTMLInputElement>(null);
+    const replacementRef = useRef<HTMLInputElement>(null);
     const shouldRevealRef = useRef(true);
 
     const useRegex = regex && controller.supportsRegex;
@@ -335,25 +337,24 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
                 : count === 0 ? t("findBar.noResults")
                     : t("findBar.matchOf", { current: activeIdx + 1, total: count });
 
-    // Two desktop/mobile shapes from one component. The desktop single row
-    // (input + count + prev/next + toggles + close) needs ~420px; on a phone
-    // the row used to overflow the viewport and pushed the close button (and
-    // the whole Replace row) off-screen — the bar became impossible to close.
-    // Mobile therefore wraps the controls onto their own second row and every
-    // input gets min-w-0 so flex can actually shrink it.
+    // FIND-22. Keep the live count with the navigation controls. On a phone
+    // these follow Close in the tab order and can wrap to the next row.
     const navButtons = (
         <>
-            <button disabled={!ready || !count} onClick={prev} title={t("findBar.prevTitle")} aria-label={t("findBar.prevAria")} className="w-6 h-6 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
+            <span role="status" className={`tabular-nums [overflow-wrap:anywhere] ${IS_MOBILE ? "flex-1 min-w-0 text-xs" : "w-20 min-w-0 text-right text-[11px]"} ${invalid ? "text-[var(--danger)]" : "text-[var(--text-secondary)]"}`}>
+                {totalLabel}
+            </span>
+            <button disabled={!ready || !count} onClick={prev} title={t("findBar.prevTitle")} aria-label={t("findBar.prevAria")} className="w-6 h-6 rounded disabled:opacity-40 enabled:hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
                 <span className="material-symbols-outlined text-[16px]" aria-hidden="true">keyboard_arrow_up</span>
             </button>
-            <button disabled={!ready || !count} onClick={next} title={t("findBar.nextTitle")} aria-label={t("findBar.nextAria")} className="w-6 h-6 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
+            <button disabled={!ready || !count} onClick={next} title={t("findBar.nextTitle")} aria-label={t("findBar.nextAria")} className="w-6 h-6 rounded disabled:opacity-40 enabled:hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
                 <span className="material-symbols-outlined text-[16px]" aria-hidden="true">keyboard_arrow_down</span>
             </button>
             <button
                 onClick={() => setFindState((s) => ({ ...s, caseSensitive: !s.caseSensitive }))}
                 aria-pressed={caseSensitive}
                 title={t("findBar.matchCase")}
-                aria-label={t("findBar.matchCase")}
+                aria-label={`${t("findBar.matchCase")} (Aa)`}
                 className={`w-6 h-6 rounded text-[12px] font-bold flex items-center justify-center ${caseSensitive ? "bg-[var(--accent)] text-[var(--accent-text)]" : "hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"}`}
             >
                 Aa
@@ -376,18 +377,27 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
         <div
             role="dialog"
             aria-label={controller.supportsReplace ? t("findBar.dialogReplaceAria") : t("findBar.dialogFindAria")}
-            className="find-bar absolute top-2 right-4 z-40 max-h-[calc(100%-1rem)] overflow-y-auto bg-[var(--bg-secondary)] border border-[var(--border)] rounded-lg shadow-xl px-2 py-2 flex flex-col gap-2 animate-fade-in-down"
+            className="find-bar absolute top-2 right-2 z-40 max-h-[calc(100%-1rem)] overflow-y-auto bg-[var(--bg-secondary)] border border-[var(--border)] rounded-lg shadow-xl px-2 py-2 flex flex-col gap-2 animate-fade-in-down"
             // Never wider than its pane: at the smallest window in Split view the
             // close button was cut off. RLL-12.
-            style={{ minWidth: `min(${controller.supportsReplace ? 360 : 300}px, calc(100% - 1.5rem))`, maxWidth: "calc(100% - 1.5rem)" }}
+            style={IS_MOBILE ? undefined : { width: controller.supportsReplace ? 432 : 360, maxWidth: "calc(100% - 1rem)" }}
             onKeyDown={handleKey}
+            // FIND-23. Keep the field and IME in place between taps on the
+            // controls. Leave text selection and keyboard navigation alone.
+            onMouseDown={IS_MOBILE ? (event) => {
+                if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest("button")) return;
+                const active = event.currentTarget.ownerDocument.activeElement;
+                if (active === inputRef.current || active === replacementRef.current) event.preventDefault();
+            } : undefined}
         >
-            {/* In a narrow pane the buttons wrap; the field keeps room to type. */}
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <div className={`find-entry flex items-center gap-x-2 gap-y-1 ${IS_MOBILE ? "" : "flex-wrap"}`}>
                 {controller.supportsReplace && (
                     <button
                         type="button"
-                        onClick={() => setFindState((s) => ({ ...s, showReplace: !s.showReplace }))}
+                        onClick={() => {
+                            if (IS_MOBILE && showReplace && replacementRef.current?.matches(":focus")) inputRef.current?.focus();
+                            setFindState((s) => ({ ...s, showReplace: !s.showReplace }));
+                        }}
                         aria-expanded={showReplace}
                         aria-label={showReplace ? t("findBar.hideReplace") : t("findBar.showReplace")}
                         className="flex items-center justify-center w-6 h-6 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
@@ -404,23 +414,17 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder={t("findBar.placeholder")}
                     enterKeyHint="search"
-                    className="flex-1 min-w-[7rem] px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    className={`flex-1 ${IS_MOBILE ? "min-w-0" : "min-w-[7rem]"} px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded text-[var(--text-primary)] outline-none focus:border-[var(--accent)]`}
                     aria-label={t("findBar.findTextAria")}
                 />
-                {/* Read out as it changes: "3 of 12" was visible only. A11Y-04. */}
-                <span role="status" className={`text-[11px] tabular-nums break-words min-w-[80px] text-right ${invalid ? "text-[var(--danger)]" : "text-[var(--text-secondary)]"}`}>
-                    {totalLabel}
-                </span>
-                {/* Keep close beside the input on mobile — navigation/toggles
-                    wrap to the row below (see FindNavRow). */}
-                {!IS_MOBILE && navButtons}
-                <button onClick={onClose} title={t("findBar.closeTitle")} aria-label={t("findBar.closeAria")} className="w-6 h-6 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
-                    <span className="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
+                {!IS_MOBILE && <div className="find-tools flex items-center gap-2">{navButtons}</div>}
+                <button onClick={onClose} title={t("findBar.closeTitle")} aria-label={t("findBar.closeAria")} className="panel-close w-6 h-6 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center">
+                    <CloseIcon size={16} />
                 </button>
             </div>
 
             {IS_MOBILE && (
-                <div className="flex items-center gap-2">
+                <div className="find-tools flex flex-wrap items-center gap-1">
                     {navButtons}
                 </div>
             )}
@@ -431,31 +435,34 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
             )}
 
             {controller.supportsReplace && showReplace && (
-                <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${IS_MOBILE ? "" : "pl-8"}`}>
+                <div className={`flex flex-wrap items-center gap-y-1 ${IS_MOBILE ? "pl-[calc(44px+0.5rem)] gap-x-1" : "pl-8 gap-x-2"}`}>
                     <input
+                        ref={replacementRef}
                         type="text"
                         value={replacement}
                         onChange={(e) => setReplacement(e.target.value)}
                         onKeyDown={handleReplaceKey}
                         placeholder={t("findBar.replacePlaceholder")}
                         enterKeyHint="done"
-                        className="flex-1 min-w-[7rem] px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                        className={`flex-1 ${IS_MOBILE ? "min-w-[min(9rem,100%)]" : "min-w-[7rem]"} px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded text-[var(--text-primary)] outline-none focus:border-[var(--accent)]`}
                         aria-label={t("findBar.replaceAria")}
                     />
-                    <button
-                        onClick={replaceCurrent}
-                        disabled={!ready || activeIdx < 0}
-                        className="px-2 py-1 text-xs rounded bg-[var(--bg-input)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
-                    >
-                        {t("findBar.replace")}
-                    </button>
-                    <button
-                        onClick={replaceAll}
-                        disabled={!ready || count === 0}
-                        className="px-2 py-1 text-xs rounded bg-[var(--bg-input)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
-                    >
-                        {t("findBar.replaceAll")}
-                    </button>
+                    <div className={`flex flex-wrap items-center max-w-full gap-y-1 ${IS_MOBILE ? "gap-x-1 [&>button]:px-1.5" : "gap-x-2"}`}>
+                        <button
+                            onClick={replaceCurrent}
+                            disabled={!ready || activeIdx < 0}
+                            className="px-2 py-1 text-xs rounded bg-[var(--bg-input)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] disabled:opacity-40 disabled:cursor-not-allowed max-w-full [overflow-wrap:anywhere]"
+                        >
+                            {t("findBar.replace")}
+                        </button>
+                        <button
+                            onClick={replaceAll}
+                            disabled={!ready || count === 0}
+                            className="px-2 py-1 text-xs rounded bg-[var(--bg-input)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] disabled:opacity-40 disabled:cursor-not-allowed max-w-full [overflow-wrap:anywhere]"
+                        >
+                            {t("findBar.replaceAll")}
+                        </button>
+                    </div>
                 </div>
             )}
         </div>

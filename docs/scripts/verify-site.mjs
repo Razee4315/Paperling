@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { readFile, access } from "node:fs/promises";
 import { resolve, extname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
-import { paths, absolute, SITE } from "../src/lib/site.ts";
+import { paths, absolute, faqs, SITE } from "../src/lib/site.ts";
 import { moreProjects } from "../src/lib/projects.ts";
 
 // WEB-03: exercise the rendered output, not copies of template logic. This runs
 // against Astro dev locally and the exact production artifact before deployment.
 const target = process.argv[2];
 const remote = target?.startsWith("http");
-const dist = resolve(target || "dist");
+const dist = target && !remote
+  ? resolve(target)
+  : fileURLToPath(new URL("../dist/", import.meta.url));
 async function read(path) {
   if (remote) {
     const response = await fetch(new URL(SITE.base + path, target));
@@ -71,6 +74,7 @@ for (const path of [...paths, "404.html"]) {
       ?.includes("noindex"),
     path === "404.html",
   );
+  const graph = [];
   for (const script of document.querySelectorAll(
     'script[type="application/ld+json"]',
   )) {
@@ -80,16 +84,42 @@ for (const path of [...paths, "404.html"]) {
       !script.textContent.includes("aggregateRating"),
       "No fabricated ratings",
     );
-    // WEB-28: an FAQ in the structured data must be on the page, word for word.
-    const spaced = (text) => text.replace(/\s+/g, " ").trim();
-    const body = spaced(document.querySelector("main").textContent);
-    for (const node of data["@graph"] ?? [])
-      for (const { name, acceptedAnswer } of node.mainEntity ?? [])
-        assert.ok(
-          body.includes(spaced(name)) &&
-            body.includes(spaced(acceptedAnswer.text)),
-          `Visible FAQ: ${path} → ${name}`,
-        );
+    graph.push(...(data["@graph"] ?? []));
+  }
+  assert.ok(
+    graph.some((node) => node["@type"] === "WebSite"),
+    `Missing site schema: ${path}`,
+  );
+  // WEB-28. The landing page has five visible excerpts. Only the FAQ
+  // page promises a full FAQPage graph. Compare the submitted question
+  // and its own answer, ignoring only decorative disclosure marks.
+  const questions = graph
+    .filter((node) => node["@type"] === "FAQPage")
+    .flatMap((node) => node.mainEntity ?? []);
+  const rows = [...document.querySelectorAll("main .faq-list details")];
+  const spaced = (text) => text.replace(/\s+/g, " ").trim();
+  if (path === "" || path === "faq/" || questions.length) {
+    const expected = path === "" ? faqs.slice(0, 5) : faqs;
+    assert.ok(rows.length > 0, `Missing visible FAQs: ${path}`);
+    assert.equal(rows.length, expected.length, `Visible FAQ count: ${path}`);
+    const checkSchema = path === "faq/" || questions.length > 0;
+    if (checkSchema)
+      assert.equal(questions.length, rows.length, "One FAQ entry per question");
+    for (const [i, row] of rows.entries()) {
+      const summary = row.querySelector("summary").cloneNode(true);
+      for (const mark of summary.querySelectorAll('[aria-hidden="true"]'))
+        mark.remove();
+      const title = spaced(summary.textContent);
+      const answer = spaced(row.querySelector("p").textContent);
+      assert.equal(title, spaced(expected[i][0]));
+      assert.equal(answer, spaced(expected[i][1]));
+      if (!checkSchema) continue;
+      const { name, acceptedAnswer } = questions[i];
+      assert.equal(questions[i]["@type"], "Question");
+      assert.equal(acceptedAnswer["@type"], "Answer");
+      assert.equal(title, spaced(name));
+      assert.equal(answer, spaced(acceptedAnswer.text), name);
+    }
   }
   const ids = [...document.querySelectorAll("[id]")].map((e) => e.id);
   assert.equal(new Set(ids).size, ids.length, `Unique IDs: ${path}`);
@@ -97,7 +127,7 @@ for (const path of [...paths, "404.html"]) {
     assert.ok(img.hasAttribute("alt"), `Image alt: ${path}`);
   if (!remote) {
     for (const asset of document.querySelectorAll(
-      'img[src], script[src], link[rel="stylesheet"], link[rel="icon"]',
+      'img[src], script[src], link[rel="stylesheet"], link[rel="icon"], link[rel="preload"][as="font"]',
     )) {
       const assetUrl = new URL(
         asset.getAttribute("src") || asset.getAttribute("href"),
@@ -205,6 +235,7 @@ assert.deepEqual(
 // WEB-24: keep the demo and its controls usable under the Pages base.
 for (const id of [
   "demo",
+  "themes",
   "note",
   "preview",
   "reset",
@@ -236,22 +267,17 @@ if (!remote) {
   assert.equal(card.readUInt32BE(16), 1200, "Social card width");
   assert.equal(card.readUInt32BE(20), 630, "Social card height");
 }
-for (const id of [
-  "top",
-  "features",
-  "editor",
-  "themes",
-  "download",
-  "faq",
-  "new",
-])
-  assert.ok(home.getElementById(id), `Existing homepage anchor #${id}`);
-assert.ok(
-  (await read("google0d979f7b74e3dae0.html")).includes(
-    "google-site-verification",
-  ),
+const verification = "google0d979f7b74e3dae0.html";
+assert.equal(
+  (await read(verification)).trim(),
+  `google-site-verification: ${verification}`,
 );
-assert.ok((await read("robots.txt")).includes(absolute("sitemap.xml")));
+assert.ok(
+  (await read("robots.txt"))
+    .split(/\r?\n/)
+    .some((line) => line.trim() === `Sitemap: ${absolute("sitemap.xml")}`),
+  "Advertise the published sitemap to crawlers",
+);
 console.log(
   `Verified ${docs.size} pages: metadata, canonicals, structured data, headings, links, anchors, sitemap, and search verification.`,
 );

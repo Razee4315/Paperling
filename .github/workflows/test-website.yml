@@ -8,6 +8,7 @@ on:
       - "package.json"
       - "src/config/keybindings.ts"
       - "src/i18n/locale.ts"
+      - "src/utils/platform.ts"
       - "src/index.css"
       - "scripts/browser/**"
       - ".github/workflows/test-website.yml"

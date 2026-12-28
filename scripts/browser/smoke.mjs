@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 const mode = process.argv[2];
 assert.ok(["app", "site"].includes(mode), "Usage: node scripts/browser/smoke.mjs app|site");
 const app = mode === "app";
+const python = process.platform === "win32" ? "python" : "python3";
 const base = app ? "http://127.0.0.1:1420/" : "http://127.0.0.1:4321/Paperling/";
 const dir = "browser-results";
 const failures = [];
@@ -21,7 +22,8 @@ const note = "C:\\Notes\\Welcome.md";
 const ideas = "C:\\Notes\\Ideas.md";
 const query = "?fakefs=1&store=1&cli=" + encodeURIComponent(note);
 const phoneQuery = "?mobile=1&fakefs=1&store=1";
-const saveNow = "File has unsaved changes. Save now";
+const saveNow = "Unsaved — Save";
+const phoneSaveNow = "File has unsaved changes. Save now";
 
 async function waitForServer() {
     const deadline = performance.now() + 60_000;
@@ -58,7 +60,7 @@ const enforced = new Set([
     "aria-command-name", "aria-dialog-name", "aria-hidden-focus", "aria-input-field-name",
     "aria-allowed-role", "aria-required-children", "aria-required-attr", "aria-required-parent", "aria-roles", "aria-toggle-field-name",
     "aria-valid-attr", "aria-valid-attr-value", "button-name", "document-title",
-    "frame-title", "html-has-lang", "image-alt", "input-button-name", "label",
+    "frame-title", "html-has-lang", "image-alt", "input-button-name", "label", "label-content-name-mismatch",
     "landmark-no-duplicate-main", "landmark-no-duplicate-banner", "link-name", "nested-interactive", "select-name", "summary-name",
 ]);
 
@@ -91,7 +93,7 @@ async function capture(page, name, details = {}, audit = true) {
     }
 }
 
-async function scenario(name, width, height, run, { touch = false, motion = "reduce", ai = false } = {}) {
+async function scenario(name, width, height, run, { touch = false, motion = "reduce", ai = false, fresh = false } = {}) {
     const started = performance.now();
     const errorsBefore = failures.length;
     let context, page;
@@ -106,7 +108,7 @@ async function scenario(name, width, height, run, { touch = false, motion = "red
             return url.origin === new URL(base).origin || ["data:", "blob:"].includes(url.protocol)
                 ? route.continue() : route.abort();
         });
-        if (app) await context.addInitScript(({ origin, ai }) => {
+        if (app && !fresh) await context.addInitScript(({ origin, ai }) => {
             if (location.origin !== origin) return;
             localStorage.setItem("paperling:defaultsVersion", "2");
             localStorage.setItem("paperling:tourDone", "true");
@@ -197,6 +199,11 @@ async function cancelClose(page, draft, saveLabel = saveNow) {
     await editorText(page, draft);
 }
 
+function recoveryIncludes(draft) {
+    return JSON.parse(localStorage.getItem("paperling.buffer-backup.v1") ?? "[]")
+        .some((entry) => entry.content === draft);
+}
+
 async function firstNote(page) {
     await page.goto(base + "?fakefs=1&store=1");
     const welcome = page.getByRole("heading", { level: 1, name: "Paperling", exact: true });
@@ -210,12 +217,14 @@ async function firstNote(page) {
     const editor = page.locator(".cm-content:visible").first();
     await editor.waitFor();
     await page.waitForFunction(() => document.activeElement?.classList.contains("cm-content"));
+    await button(page.locator("footer"), "Not saved yet — Choose where to save this note").waitFor();
+    await capture(page, "first-note-pristine");
     const draft = "Starter note — café 東京";
     await page.keyboard.insertText(draft);
     await editorText(page, draft);
-    // Before first save the button opens a picker even on a pristine
-    // tab. Verify the unsaved state independently of the chosen path.
-    const firstSave = "Choose where to save this note";
+    // Dirty status and the first-save action must both remain available
+    // before closing and after cancelling the close.
+    const firstSave = "Unsaved — Choose where to save this note";
     const dirty = fileButton(page, "Untitled-1.md (unsaved changes)");
     await button(page, firstSave).waitFor();
     assert.equal(await dirty.getAttribute("aria-current"), "page");
@@ -230,7 +239,10 @@ async function firstNote(page) {
     await page.evaluate((path) => { window.__fakefs.nextSave = path; }, path);
     await button(page.locator("header"), "Save").press("Enter");
     await fileButton(page, "Starter.md").waitFor();
-    await button(page, "File saved").waitFor();
+    await button(page, "Saved").waitFor();
+    // Hover pauses expiry while the keyboard opens the recent file menu.
+    const confirmation = page.locator("[data-toast-stack]").getByText("File saved", { exact: true });
+    await confirmation.hover();
     const bytes = await verifyDisk(page, path, draft);
     await button(page, "Close Starter.md").press("Enter");
     await welcome.waitFor();
@@ -239,8 +251,16 @@ async function firstNote(page) {
     const pin = page.getByRole("menu", { name: "More actions for Starter.md", exact: true })
         .getByRole("menuitem", { name: "Pin", exact: true });
     await focused(pin);
+    await bounds(pin);
+    assert.equal(await pin.evaluate(el => {
+        const toast = document.querySelector("[data-toast-stack]")?.getBoundingClientRect();
+        if (!toast || toast.height === 0) throw new Error("Expected an active save confirmation");
+        const row = el.closest('[role="menu"]').getBoundingClientRect();
+        return row.left < toast.right && row.right > toast.left && row.top < toast.bottom && row.bottom > toast.top;
+    }), false, "The save toast must leave the entire Pin command visible");
     assert.equal(await recent.getAttribute("aria-expanded"), "true");
     await capture(page, "welcome-recent-menu");
+    await page.mouse.move(0, 0);
     await page.keyboard.press("Escape");
     await pin.waitFor({ state: "hidden" });
     await recent.and(page.locator(":focus")).waitFor();
@@ -251,6 +271,108 @@ async function firstNote(page) {
     await home.getByText(draft, { exact: true }).and(home.locator(":visible")).waitFor();
     await verifyDisk(page, path, draft);
     await capture(page, "first-note-reopened", { bytes });
+
+    // CLOSE-03. Hold the receipt after the original text has reached disk.
+    // Typing while the dialog is hidden requires a new decision.
+    await button(page, "Edit mode").click();
+    await editor.press("ControlOrMeta+End");
+    await page.keyboard.insertText(" requested");
+    await editorText(page, "requested");
+    await page.evaluate(() => {
+        window.__fakefs.holdStat = new Promise((resolve) => { window.finishStat = resolve; });
+        window.__fakefs.holdSaveReceipt = new Promise((resolve) => { window.finishWindowSave = resolve; });
+        window.__fakefs.emit("tauri://close-requested", null);
+    });
+    const question = page.getByRole("alertdialog", { name: "Unsaved Changes", exact: true });
+    await button(question, "Save").press("Enter");
+    // While checking the same tab, the original question still owns Save.
+    await question.locator('[aria-busy="true"]').waitFor();
+    assert.equal(await button(question, "Don't Save").isDisabled(), true);
+    await page.keyboard.press("Escape");
+    assert.ok(await question.isVisible());
+    await page.evaluate(() => {
+        window.__fakefs.holdStat = undefined;
+        window.finishStat();
+        delete window.finishStat;
+    });
+    await page.waitForFunction(() => window.__fakefs.holdSaveReceipt === undefined);
+    await question.waitFor({ state: "hidden" });
+    await editor.press("ControlOrMeta+End");
+    await page.keyboard.insertText(" newer");
+    await editorText(page, "requested newer");
+    await page.evaluate(() => { window.finishWindowSave(); delete window.finishWindowSave; });
+    await cancelClose(page, "requested newer");
+    await verifyDisk(page, path, draft + " requested");
+
+    // CLOSE-07. Use the ordinary, unconflicted file with autosave enabled.
+    // The fake host delays destruction, then refuses and returns to the app.
+    const pending = draft + " requested newer";
+    const writes = () => page.evaluate(() => window.__fakefs.log.filter(({ cmd }) => cmd === "save_file").length);
+    const before = await writes();
+    await page.evaluate(() => {
+        localStorage.setItem("paperling:autoSave", "true");
+        window.dispatchEvent(new CustomEvent("paperling:autosave-toggle", { detail: { enabled: true } }));
+        window.__fakefs.holdDestroy = new Promise((resolve) => { window.finishDestroy = resolve; });
+    });
+    await page.evaluate(() => window.__fakefs.emit("tauri://close-requested", null));
+    await question.waitFor();
+    await page.waitForFunction(recoveryIncludes, pending);
+    await button(question, "Don't Save").press("Enter");
+    const locked = page.locator(".app-shell[inert]");
+    await locked.waitFor({ state: "attached" });
+    await focused(page.getByRole("dialog", { name: "Loading…", exact: true }));
+    await page.waitForFunction(() => window.__fakefs.holdDestroy === undefined);
+    assert.equal(await editor.evaluate((el) => { el.focus(); return document.activeElement === el; }), false);
+    await page.keyboard.press("ControlOrMeta+n");
+    await page.keyboard.insertText("blocked during close");
+    assert.equal(await editor.evaluate((el) => el.innerText.includes("blocked during close")), false);
+    await delay(1800); // A full autosave debounce must pass without a write.
+    assert.equal(await writes(), before);
+    assert.equal(await page.evaluate(recoveryIncludes, pending), false);
+    await verifyDisk(page, path, draft + " requested");
+
+    await page.evaluate(() => { window.finishDestroy(); delete window.finishDestroy; });
+    await locked.waitFor({ state: "detached" });
+    await focused(button(question, "Save"));
+    assert.equal(await page.evaluate(recoveryIncludes, pending), true, "Failed close restores recovery data");
+    await cancelClose(page, "requested newer");
+    await page.waitForFunction(({ path, pending }) => window.__fakefs.read(path) === pending, { path, pending });
+    await button(page.locator("footer"), "Saved").waitFor();
+    assert.equal(await writes(), before + 1);
+    await verifyDisk(page, path, pending);
+
+    // TABS-27. A drop's metadata can arrive after a newer document opens.
+    // Both files still belong in the strip, behind the user's chosen note.
+    // TABS-28. The second image must not adopt the newly active note.
+    const images = ["C:\\Notes\\First.png", "C:\\Notes\\Second.png"];
+    const dropped = [...images, "C:\\Notes\\DropA.md", "C:\\Notes\\DropB.md"];
+    await page.evaluate((paths) => {
+        const fs = window.__fakefs;
+        for (const path of paths) fs.write(path, "Dropped note");
+        fs.holdStat = new Promise((resolve) => { window.releaseDropStat = resolve; });
+        fs.emit("tauri://drag-drop", { paths });
+    }, dropped);
+    await page.waitForFunction((first) => window.__fakefs.log.some(({ cmd, args }) =>
+        cmd === "get_file_info" && args.path === first), dropped[0]);
+    await page.evaluate((path) => window.__fakefs.openFromOs(path), note);
+    const chosen = fileButton(page, "Welcome.md");
+    await chosen.waitFor();
+    assert.equal(await chosen.getAttribute("aria-current"), "page");
+    await page.evaluate(() => {
+        window.__fakefs.holdStat = undefined;
+        window.releaseDropStat();
+        delete window.releaseDropStat;
+    });
+    await fileButton(page, "DropA.md").waitFor();
+    await fileButton(page, "DropB.md").waitFor();
+    assert.equal(await chosen.getAttribute("aria-current"), "page");
+    const dropLog = await page.evaluate(() => window.__fakefs.log);
+    const pathsFor = (command, paths) => dropLog
+        .filter(({ cmd, args }) => cmd === command && paths.includes(args.path))
+        .map(({ args }) => args.path);
+    assert.deepEqual(pathsFor("get_file_info", images), images);
+    assert.deepEqual(pathsFor("read_file", dropped), dropped.slice(images.length));
+    assert.ok(!dropLog.some(({ cmd }) => cmd === "import_dropped_image"), "A pending drop must never import into a new note");
 }
 
 async function desktop(page) {
@@ -274,7 +396,7 @@ async function desktop(page) {
     const save = button(page.locator("header"), "Save");
     await button(page, saveNow).waitFor();
     await save.press("Enter");
-    await button(page, "File saved").waitFor();
+    await button(page, "Saved").waitFor();
     assert.equal(await save.getAttribute("aria-disabled"), "true");
     await focused(save);
     const bytes = await verifyDisk(page, note, saved);
@@ -284,30 +406,62 @@ async function desktop(page) {
     await button(page, "Split view").click();
     const divider = page.getByRole("separator", { name: "Resize editor and preview panes" });
     await divider.focus();
-    const before = Number(await divider.getAttribute("aria-valuenow"));
+    const left = page.locator("main [data-split-left]");
+    const initialWidth = (await left.boundingBox()).width;
+    assert.equal(await divider.getAttribute("aria-valuenow"), "50");
     await page.keyboard.press("ArrowRight");
-    await page.waitForFunction((value) => Number(document.activeElement?.getAttribute("aria-valuenow")) > value, before);
+    await divider.and(page.locator('[aria-valuenow="52"]')).waitFor();
+    assert.ok((await left.boundingBox()).width > initialWidth, "The pane must move with its reported value");
     await page.keyboard.press("Enter");
+    await divider.and(page.locator('[aria-valuenow="50"]')).waitFor();
+    await focused(divider);
+    assert.ok(Math.abs((await left.boundingBox()).width - initialWidth) < 1, "Enter must restore an even split");
     await page.locator("[data-source-line] strong").filter({ hasText: "fixture disk" }).first().waitFor();
     await capture(page, "split");
 
     await button(page, "Edit mode").click();
     await editor.focus();
-    await page.keyboard.press("Control+End");
+    await page.keyboard.press("ControlOrMeta+End");
     const change = "A second, unsaved edit — café";
     await page.keyboard.insertText(change);
     await editorText(page, change);
     const copy = "C:\\Notes\\Safe copy.md";
-    const external = "# External version\n";
-    await page.evaluate(({ path, copy, external }) => {
-        window.__fakefs.write(path, external);
+    // A same-size external edit can keep our own last save timestamp.
+    // The stale revision must then be rejected at save_file.
+    const external = saved.replace("**fixture disk**", "**changed disk**");
+    assert.ok(external !== saved, "The external edit must change the saved bytes");
+    const { before, after } = await page.evaluate(async ({ path, copy, external }) => {
+        const stat = () => window.__TAURI_INTERNALS__.invoke("get_file_info", { path, withRevision: true });
+        const before = await stat();
+        window.__fakefs.write(path, external, undefined, { preserveMtime: true });
+        const after = await stat();
+        window.__fakefs.observeSaveRevision = (target, revision) => {
+            window.usedOldRevision = target === path && revision === before.revision;
+        };
         window.__fakefs.nextSave = new Promise((resolve) => {
             window.finishConflictPicker = () => resolve(copy);
         });
+        return { before, after };
     }, { path: note, copy, external });
-    await page.keyboard.press("Control+s");
+    assert.equal(before.size, bytes);
+    assert.equal(after.size, bytes);
+    assert.equal(await verifyDisk(page, note, external), bytes);
+    assert.ok(before.modified > 0 && before.modified === after.modified, "External edit changed the timestamp");
+    assert.ok(before.revision && after.revision && before.revision !== after.revision, "Expected a new disk revision");
+    const attempts = () => page.evaluate((path) => window.__fakefs.log.filter(({ cmd, args }) =>
+        cmd === "save_file" && args.path === path).length, note);
+    const earlier = await attempts();
+    await page.keyboard.press("ControlOrMeta+s");
     const conflict = page.locator("#conflict-dialog-title");
     await conflict.waitFor();
+    assert.equal(await attempts(), earlier + 1, "The save must reach the revision check");
+    assert.equal(await page.evaluate(() => {
+        delete window.__fakefs.observeSaveRevision;
+        const observed = window.usedOldRevision;
+        delete window.usedOldRevision;
+        return observed;
+    }), true, "A missing revision must not impersonate a stale one");
+    assert.equal(await page.evaluate((text) => JSON.stringify(window.__fakefs.log).includes(text), change), false);
     await page.keyboard.press("Escape");
     await capture(page, "conflict");
     assert.ok(await conflict.isVisible(), "Escape cannot choose a conflict winner");
@@ -345,7 +499,7 @@ async function exportDocument(page, format) {
     const addition = "Dernière ligne — café 東京";
     await button(page, "Edit mode").click();
     const editor = page.locator(".cm-content:visible").first();
-    await editor.press("Control+End");
+    await editor.press("ControlOrMeta+End");
     const expression = "\\mathbb{R} + \\sum_{i=1}^{n} x_i";
     const math = format === "html" ? "\n\n$" + expression + "$" : "";
     await page.keyboard.insertText("\n" + addition + math);
@@ -385,7 +539,7 @@ async function exportDocument(page, format) {
     let checks;
     if (format === "docx") {
         const bytes = await page.evaluate(() => Array.from(window.fixtureWrites[0].data));
-        const result = spawnSync(process.platform === "win32" ? "python" : "python3", [
+        const result = spawnSync(python, [
             "-I", fileURLToPath(new URL("./check_docx.py", import.meta.url)), addition,
         ], { input: Buffer.from(bytes), timeout: 10000, encoding: "utf8" });
         if (result.error) throw result.error;
@@ -479,6 +633,60 @@ async function checkOfflineMath(page) {
     }
 }
 
+// CHROME-14. Check both the SVG box and the painted cross. A centered
+// viewBox can still hide an asymmetric path or a translated wrapper.
+async function checkCloseFeedback(target, name, { inactive = false } = {}) {
+    const page = target.page();
+    const moveAway = () => page.mouse.move(2, page.viewportSize().height - 2);
+    async function sample(state) {
+        await bounds(target, { minimum: 24 });
+        const detail = await target.evaluate((el) => {
+            const svg = el.querySelector("svg");
+            const path = svg?.querySelector("path");
+            const matrix = path?.getScreenCTM();
+            if (!matrix) throw new Error("Missing Close SVG or path");
+            const box = el.getBoundingClientRect();
+            const icon = svg.getBoundingClientRect();
+            const row = el.closest("[data-tab-id], header").getBoundingClientRect();
+            const shape = path.getBBox();
+            const ink = new DOMPoint(shape.x + shape.width / 2, shape.y + shape.height / 2).matrixTransform(matrix);
+            const x = box.left + box.width / 2;
+            const y = box.top + box.height / 2;
+            const style = getComputedStyle(el);
+            return {
+                hovered: el.matches(":hover"), pressed: el.matches(":active"),
+                paint: [style.backgroundColor, style.color, style.boxShadow],
+                opacity: Number(getComputedStyle(svg).opacity),
+                offsets: { iconX: icon.left + icon.width / 2 - x, iconY: icon.top + icon.height / 2 - y,
+                    inkX: ink.x - x, inkY: ink.y - y, rowY: row.top + row.height / 2 - y },
+            };
+        });
+        const label = name + " " + state;
+        assert.equal(detail.hovered, state !== "idle", label);
+        assert.equal(detail.pressed, state === "pressed", label);
+        if (!inactive || state !== "idle") assert.ok(detail.opacity > 0.95, label + " hides its X");
+        assert.ok(Object.values(detail.offsets).every((offset) => Math.abs(offset) <= 0.5),
+            label + " is off center " + JSON.stringify(detail.offsets));
+        return detail;
+    }
+    await moveAway();
+    const idle = await sample("idle");
+    await target.hover();
+    const hover = await sample("hover");
+    assert.notDeepEqual(hover.paint, idle.paint, name + " has no hover feedback");
+    await page.mouse.down();
+    try {
+        const pressed = await sample("pressed");
+        assert.notDeepEqual(pressed.paint, hover.paint, name + " has no press feedback");
+        await capture(page, name, { idle, hover, pressed }, false);
+    } finally {
+        // Release outside the button even when a check or screenshot fails.
+        await moveAway();
+        await page.mouse.up();
+    }
+    await bounds(target, { minimum: 24 });
+}
+
 async function tabs(page) {
     await page.goto(base + query);
     const tab = (name) => fileButton(page, name);
@@ -487,13 +695,14 @@ async function tabs(page) {
     const editor = page.locator(".cm-content:visible").first();
     async function checkCaret(name, view, line, column) {
         const label = "Ln " + line + ", Col " + column;
-        await page.locator("footer").getByText(label, { exact: true }).waitFor();
+        const caret = page.locator("footer").getByText(label, { exact: true });
+        await caret.waitFor();
         // Wait past any pane-reveal callback that could reset a restored cursor.
         await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
         assert.equal(await tab(name).getAttribute("aria-current"), "page");
         assert.equal(await fileStrip(page).locator('[aria-current="page"]').count(), 1);
         assert.equal(await button(page, view).getAttribute("aria-pressed"), "true");
-        assert.ok((await page.locator("footer").innerText()).includes(label));
+        assert.ok(await caret.isVisible(), "Restored caret moved after revealing the pane");
         const pos = await page.evaluate(() => window.__t.pos());
         if (pos) assert.deepEqual([pos.line, pos.col], [line, column]);
         return { file: name, view, line, column };
@@ -501,7 +710,7 @@ async function tabs(page) {
     await welcome.waitFor();
     await button(page, "Edit mode").click();
     await editorText(page, "title: Welcome");
-    await editor.press("Control+Home");
+    await editor.press("ControlOrMeta+Home");
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Home");
     for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowRight");
@@ -515,7 +724,7 @@ async function tabs(page) {
     assert.equal(await button(page, "Reader mode").getAttribute("aria-pressed"), "true");
     await button(page, "Split view").click();
     await editorText(page, "Build a better");
-    await editor.press("Control+Home");
+    await editor.press("ControlOrMeta+Home");
     for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowRight");
     const second = ["Ideas.md", "Split view", 1, 4];
     await checkCaret(...second);
@@ -534,25 +743,34 @@ async function tabs(page) {
     await page.keyboard.insertText("!");
     await editorText(page, "# I!deas");
     await button(page, saveNow).press("Enter");
-    await button(page, "File saved").waitFor();
-    await focused(button(page, "File saved"));
+    await button(page, "Saved").waitFor();
+    await focused(button(page, "Saved"));
     const bytes = await verifyDisk(page, ideas, original.replace("# Ideas", "# I!deas"));
     await page.locator("[data-preview-pane] h1").filter({ hasText: "I!deas" }).first().waitFor();
     await capture(page, "keyboard-status-save", { bytes });
+    assert.equal(await page.locator(".app-titlebar").getByRole("button", { name: /^All commands/i }).count(), 0);
+    assert.equal(await other.getAttribute("aria-current"), "page");
+    assert.equal(await welcome.getAttribute("aria-current"), null);
+    await checkCloseFeedback(tab("Close Ideas.md"), "tabs-active-close");
+    await checkCloseFeedback(tab("Close Welcome.md"), "tabs-inactive-close", { inactive: true });
+    assert.equal(await fileStrip(page).locator("[data-tab-id]").count(), 2);
+    assert.equal(await other.getAttribute("aria-current"), "page", "Pressing Close must leave selection unchanged");
 }
 
 async function settings(page) {
     await page.goto(base + query);
     await button(page, "Reader mode").waitFor();
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const search = page.getByLabel("Search settings", { exact: true });
     await search.fill("autosave");
     await page.getByRole("switch", { name: "Autosave", exact: true }).waitFor();
     await capture(page, "settings-compact");
     await search.fill("keyboard");
     await page.keyboard.press("Escape");
-    assert.ok(await search.isVisible(), "First Escape should only clear the filter");
-    await page.waitForFunction((input) => input.value === "", await search.elementHandle());
+    // Native search inputs can clear themselves. The dialog must also
+    // restore its unfiltered pane and keep keyboard focus in the field.
+    await page.getByRole("dialog", { name: "Settings", exact: true })
+        .getByRole("region", { name: "Appearance", exact: true }).waitFor();
     assert.equal(await search.inputValue(), "");
     await focused(search);
     await capture(page, "settings-cleared");
@@ -565,10 +783,10 @@ async function compact(page, mac) {
     await page.locator("[data-source-line] strong").filter({ hasText: "fake disk" }).first().waitFor();
     await page.evaluate(() => document.fonts.ready.then(() => true));
     const prefix = "desktop-" + page.viewportSize().width + (mac ? "-mac" : "");
-    const header = page.locator("header");
+    const header = page.locator(".app-titlebar");
     const title = await bounds(header.getByText("Welcome.md", { exact: true }), { hit: false });
     assert.ok(title.width >= 32 && (!mac || title.left >= 86), "Filename must clear the window controls");
-    const names = ["New file", "Open file", "Save", "Export document", "Options", "AI assistant", "Settings"];
+    const names = ["Find", "New file", "Open file", "Save", "Export document", "Options", "AI assistant", "Settings"];
     if (!mac) names.push("Minimize", "Maximize", "Close");
     const controls = {};
     let previous = title;
@@ -589,6 +807,8 @@ async function compact(page, mac) {
     }
     await capture(page, prefix + "-toolbar", { title, controls });
 
+    if (!mac) await checkCloseFeedback(button(header, "Close"), prefix + "-window-close");
+
     const trigger = button(header, "Export document");
     await trigger.press("ArrowDown");
     const formats = page.getByRole("menu", { name: "Export formats" });
@@ -603,28 +823,81 @@ async function compact(page, mac) {
     await formats.waitFor({ state: "hidden" });
     await focused(trigger);
 
+    // Fill more than one screen in either compact window. These names live
+    // only in this scenario's isolated preferences. Never open a fixture row.
+    await page.evaluate(() => {
+        const items = Array.from({ length: 12 }, (_, index) => {
+            const name = "Recent " + (index + 1) + ".md";
+            return { name, path: "C:/Notes/" + name, openedAt: Date.now() - index };
+        });
+        localStorage.setItem("paperling:recentFiles", JSON.stringify(items));
+    });
     const options = button(header, "Options");
     await options.click();
     const menu = page.getByRole("menu", { name: "Options", exact: true });
     const recent = menu.getByRole("menuitem", { name: "Recent", exact: true });
-    const moreMenu = await bounds(menu);
-    await recent.press("ArrowRight");
-    const files = page.getByRole("menu", { name: "Recent files" });
-    const flyout = await bounds(files);
-    const row = await bounds(recent, { parent: moreMenu });
-    if (flyout.left < row.right && flyout.right > row.left) {
-        assert.ok(Math.abs(flyout.top - row.bottom) <= 1 || Math.abs(flyout.bottom - row.top) <= 1,
-            "No gap or overlap between Recent and its flyout");
+    const files = menu.getByRole("menu", { name: "Recent files", exact: true });
+    const entries = files.getByRole("menuitem");
+    await menu.locator(":focus").waitFor();
+    await recent.hover();
+    await bounds(recent, { parent: await bounds(menu) });
+    assert.equal(await recent.getAttribute("aria-expanded"), "false", "Hover must not move the commands");
+    assert.equal(await files.count(), 0);
+
+    for (const closeKey of ["ArrowLeft", "Escape"]) {
+        await recent.press("ArrowRight");
+        await focused(entries.first());
+        assert.equal(await recent.getAttribute("aria-expanded"), "true");
+        assert.equal(await files.evaluate((el) => el.classList.contains("recent-inline")), true);
+        assert.equal(await entries.count(), 12);
+        // Recent grows inside Options. Only its focused row must fit the
+        // scrollport. Read the parent's new geometry after each layout change.
+        const expanded = await bounds(menu);
+        const first = await bounds(entries.first(), { parent: expanded, minimum: 24 });
+        if (closeKey === "ArrowLeft") {
+            await page.keyboard.press("End");
+            await focused(entries.last());
+            const last = await bounds(entries.last(), { parent: await bounds(menu), minimum: 24 });
+            const scrollTop = await menu.evaluate((el) => el.scrollTop);
+            assert.ok(scrollTop > 0, "End should scroll Options to the last recent file");
+            await capture(page, prefix + "-recent", { expanded, first, last, scrollTop });
+        }
+        await page.keyboard.press(closeKey);
+        await files.waitFor({ state: "hidden" });
+        await focused(recent);
+        assert.equal(await recent.getAttribute("aria-expanded"), "false");
+        await bounds(recent, { parent: await bounds(menu) });
     }
-    const item = files.getByRole("menuitem").first();
-    await bounds(item, { parent: flyout });
-    await capture(page, prefix + "-recent", { moreMenu, row, flyout });
-    await page.keyboard.press("ArrowLeft");
-    await files.waitFor({ state: "hidden" });
-    await focused(recent);
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
     await focused(options);
+
+    // Keep both entry points usable after the inline list has scrolled.
+    // Shortcut text is a separate child of each menu item.
+    const command = (label) => menu.getByRole("menuitem").filter({ has: page.getByText(label, { exact: true }) });
+    await options.press("ArrowDown");
+    await menu.locator(":focus").waitFor();
+    assert.equal(await command("All commands…").count(), 1);
+    const find = command("Find");
+    const count = await menu.getByRole("menuitem").count();
+    for (let index = 0; index < count; index++) {
+        if (await find.evaluate((el) => el === document.activeElement)) break;
+        await page.keyboard.press("ArrowDown");
+    }
+    await focused(find);
+    await bounds(find, { parent: await bounds(menu), minimum: 24 });
+    await page.keyboard.press("Enter");
+    await menu.waitFor({ state: "hidden" });
+    const field = page.getByRole("textbox", { name: "Find text", exact: true });
+    async function checkFind() {
+        await focused(field);
+        await bounds(field, { minimum: 24 });
+        await page.keyboard.press("Escape");
+        await field.waitFor({ state: "hidden" });
+    }
+    await checkFind();
+    await button(header, "Find").click();
+    await checkFind();
 }
 
 async function mobile(page) {
@@ -641,6 +914,7 @@ async function mobile(page) {
     assert.equal(await page.locator(".cm-content").count(), 0, "Cold Reader must not load the editor");
     const strip = await bounds(fileStrip(page));
     await bounds(button(page, "Close Welcome.md"), { parent: strip, minimum: 44 });
+    await bounds(button(page.locator(".mobile-titlebar"), "Find"), { minimum: 44 });
     await capture(page, "phone-reader");
     await menu.tap();
     const popup = page.locator("#mobile-app-menu");
@@ -670,23 +944,180 @@ async function mobile(page) {
     const panel = page.locator('[data-panel="left"]');
     await page.waitForFunction(() => document.querySelector('[data-panel="left"]')?.contains(document.activeElement));
     await panel.getByRole("list", { name: "Files and folders", exact: true }).waitFor();
-    const stops = await panel.evaluate((el) => [...el.querySelectorAll("button, input, [tabindex], a[href]")]
-        .filter((item) => item.tabIndex >= 0 && !item.matches(":disabled") && item.getClientRects().length).length);
-    assert.ok(stops > 1);
+    // Check the entire cycle. A loop between two buttons used to pass
+    // even if every file row and its menu were unreachable.
+    const stops = await panel.evaluate((el) => [...el.querySelectorAll("*")]
+        .flatMap((item, i) => item.tabIndex >= 0 && item.getClientRects().length &&
+            !item.matches(":disabled, input[type=hidden]") && !item.closest("[inert], [hidden]") &&
+            getComputedStyle(item).visibility === "visible" ? [i] : []));
+    assert.ok(stops.length > 1);
     for (const key of ["Tab", "Shift+Tab"]) {
-        const visited = new Set();
-        for (let n = 0; n <= stops; ++n) {
+        await panel.focus();
+        const order = key === "Tab" ? stops : [...stops].reverse();
+        for (const expected of [...order, order[0]]) {
             await page.keyboard.press(key);
             const index = await panel.evaluate((el) => [...el.querySelectorAll("*")].indexOf(document.activeElement));
-            assert.ok(index >= 0, key + " left the Files sheet");
-            visited.add(index);
+            assert.equal(index, expected, key + " missed a Files control or failed to wrap");
         }
-        assert.ok(visited.size > 1, key + " kept focus frozen on a single control");
     }
     assert.equal(await page.evaluate(() => window.__paperlingBack()), true);
     await closeExplorer.waitFor({ state: "hidden" });
     await edit.waitFor();
     assert.equal(await files.getAttribute("aria-pressed"), "false");
+}
+
+// Exercise the React Back entry point. The virtual keyboard and safe
+// insets here are geometry fixtures, not a substitute for an Android IME.
+async function phoneLayers(page) {
+    await page.goto(base + phoneQuery);
+    const bar = page.locator(".mobile-titlebar");
+    const menu = button(bar, "Menu");
+    const popup = page.locator("#mobile-app-menu");
+    const sheet = page.locator('[data-panel="left"]');
+    const back = async () => assert.equal(await page.evaluate(() => window.__paperlingBack(true)), true);
+    const command = async (name) => {
+        await menu.tap();
+        await popup.getByRole("menuitem", { name, exact: true }).tap();
+        await popup.waitFor({ state: "hidden" });
+    };
+    const absent = (locator) => locator.waitFor({ state: "hidden" });
+    const text = (name) => page.getByRole("textbox", { name, exact: true });
+    await button(bar, "Search commands and notes").waitFor();
+    await page.waitForFunction(() => typeof window.__paperlingBack === "function" &&
+        typeof window.__paperlingOnOpenFile === "function");
+    const name = "A long reading list for the next meeting — 東京.md";
+    await page.evaluate((file) => {
+        const root = "C:\\Notes\\";
+        const sections = Array.from({ length: 12 }, (_, i) => "## Section " + (i + 1) + "\n\nParagraph.\n\n");
+        window.__fakefs.write(root + file, "# Meeting\n\n[[Ideas]]\n\n" + sections.join(""));
+        for (let i = 0; i < 8; i++) window.__fakefs.write(root + "Projects\\Report-" + i + ".md", "# Report\n");
+    }, name);
+
+    await command("Find in Files…");
+    await text("Search in files").waitFor();
+    await back();
+    await absent(text("Search in files"));
+    await command("Settings");
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    const field = settings.getByRole("searchbox", { name: "Search settings" });
+    await bounds(field, { minimum: 44 });
+    await button(settings, "Editor").tap();
+    // This scenario starts with empty storage. The other fixtures pin
+    // manual save and Reader before loading the app.
+    for (const name of ["Autosave", "Open files in reader mode"]) {
+        const toggle = settings.getByRole("switch", { name, exact: true });
+        assert.equal(await toggle.getAttribute("aria-checked"), "true", name);
+    }
+    await field.fill("Clear file history");
+    await button(settings, "Clear file history").tap();
+    const confirm = button(settings, "Confirm: Clear file history");
+    await confirm.waitFor();
+    await back();
+    await absent(confirm);
+    assert.equal(await field.inputValue(), "Clear file history");
+    await back();
+    await focused(button(settings, "Editor"));
+    assert.equal(await field.inputValue(), "");
+    await button(settings, "About").tap();
+    const licences = button(settings, "Open-source licences");
+    await licences.tap();
+    await settings.getByRole("region", { name: "Open-source licences", exact: true }).focus();
+    await back();
+    await focused(licences);
+    assert.equal(await licences.getAttribute("aria-expanded"), "false");
+    await capture(page, "phone-settings-back");
+    await back();
+    await absent(settings);
+
+    await command("Open notes");
+    await button(sheet, "Projects").tap();
+    const filter = text("Filter files in this folder");
+    await filter.fill("Report-2");
+    const reportActions = button(sheet, "More actions for Report-2.md");
+    await reportActions.tap();
+    const rename = page.getByRole("menuitem", { name: "Rename", exact: true });
+    await rename.waitFor();
+    await back();
+    await absent(rename);
+    await focused(reportActions);
+    await reportActions.tap();
+    await rename.tap();
+    const edit = text("New name");
+    await edit.fill("Do not commit.md");
+    await back();
+    await absent(edit);
+    await focused(button(sheet, "Report-2.md"));
+    assert.equal(await filter.inputValue(), "Report-2");
+    await back();
+    await button(sheet, "Report-3.md").waitFor();
+    assert.equal(await filter.inputValue(), "");
+    assert.equal(await page.evaluate(() => window.__fakefs.log.some(({ cmd }) => cmd === "rename_path")), false);
+    await back();
+    await focused(button(sheet, "Projects"));
+    await capture(page, "phone-notes-root");
+    await button(sheet, name).tap();
+    await absent(sheet);
+    const linked = page.locator('[data-wikilink="Ideas"]:visible').first();
+    await linked.waitFor();
+    await linked.tap();
+    await page.getByText("Build a better markdown app", { exact: true }).first().waitFor();
+    await back();
+    await linked.waitFor();
+    await bounds(button(bar, "More actions for " + name), { minimum: 44 });
+    await capture(page, "phone-link-return");
+
+    await button(bar, "Find").tap();
+    const readerFind = page.getByRole("dialog", { name: "Find in document", exact: true });
+    await readerFind.getByRole("textbox", { name: "Find text" }).fill("Meeting");
+    await readerFind.getByRole("status").filter({ hasText: /^1 of 1$/ }).waitFor();
+    await back();
+    await absent(readerFind);
+    assert.equal(await page.locator(".cm-content").count(), 0, "Reader Find must keep the editor cold");
+
+    await page.setViewportSize({ width: 640, height: 360 });
+    await button(page, "Outline").tap();
+    const headings = text("Filter headings");
+    await headings.fill("Section 12");
+    const overlay = (height) => page.evaluate((pixels) => {
+        const root = document.documentElement;
+        root.style.setProperty("--safe-area-top", "12px");
+        root.style.setProperty("--safe-area-left", "22px");
+        root.style.setProperty("--safe-area-right", "10px");
+        root.style.setProperty("--keyboard-inset", pixels + "px");
+        root.classList.toggle("kb-open", pixels > 0);
+    }, height);
+    const visible = { left: 22, top: 12 + 48, right: 630, bottom: 140 };
+    await overlay(220);
+    const hit = button(sheet, "Section 12");
+    await hit.scrollIntoViewIfNeeded();
+    await bounds(hit, { parent: visible, minimum: 44 });
+    await capture(page, "phone-landscape-outline");
+    await overlay(0);
+    await back();
+    await button(sheet, "Section 4").waitFor();
+    assert.equal(await headings.inputValue(), "");
+    await back();
+    await absent(sheet);
+
+    await command("Find and Replace");
+    // CodeMirror renders a viewport. Find must reveal the far heading
+    // before checking its text after Back closes the entire dialog.
+    const sourceFind = page.getByRole("dialog", { name: "Find and replace", exact: true });
+    await sourceFind.getByRole("textbox", { name: "Find text" }).fill("Section 12");
+    await sourceFind.getByRole("status").filter({ hasText: /^1 of 1$/ }).waitFor();
+    const replacement = text("Replace with");
+    await replacement.fill("Updated");
+    await overlay(220);
+    await replacement.scrollIntoViewIfNeeded();
+    await bounds(replacement, { parent: visible, minimum: 44 });
+    await focused(replacement);
+    await capture(page, "phone-landscape-replace");
+    await overlay(0);
+    await back();
+    await absent(sourceFind);
+    await button(bar, "File saved").waitFor();
+    await editorText(page, "Section 12");
+    assert.equal(await page.evaluate(() => window.__fakefs.log.some(({ cmd }) => cmd === "save_file")), false);
 }
 
 async function phoneSave(page) {
@@ -705,6 +1136,55 @@ async function phoneSave(page) {
     await status.filter({ hasText: "Unsaved changes" }).waitFor({ state: "attached" });
     assert.equal(await status.textContent(), "Unsaved changes");
     await capture(page, "phone-first-save");
+  // Clear only this isolated fakefs page's recovery fixture. A slow
+  // screenshot can already have allowed the 800ms backup timer to run.
+  const handoff = await page.evaluate(() => {
+    if (!window.__fakefs) throw Error("Expected an isolated mobile fixture");
+    const key = "paperling.buffer-backup.v1";
+    localStorage.removeItem(key);
+    const handled = window.__paperlingBack(true);
+    return { handled, restored: localStorage.getItem(key) !== null };
+  });
+  assert.deepEqual(handoff, { handled: false, restored: true });
+    assert.equal(await page.evaluate(recoveryIncludes, draft), true);
+    await editorText(page, draft);
+    assert.equal(await page.getByRole("alertdialog").count(), 0);
+    // First fail immediately, then let the native dispatch return without
+    // a reply. The second request must retain recovery throughout the wait.
+    await page.evaluate(() => {
+        window.finishAttempts = 0;
+        window.PaperlingAndroid = {
+            finishApp(token) {
+                if (++window.finishAttempts === 1) throw Error("Detached");
+                const confirm = window.__paperlingConfirmFinish;
+                window.confirmTooLate = () => confirm(token);
+            },
+        };
+    });
+    assert.equal(await page.evaluate(() => window.__paperlingBack(true)), true);
+    const question = page.getByRole("alertdialog", { name: "Unsaved Changes", exact: true });
+    await button(question, "Don't Save").tap();
+    await page.waitForFunction(() => window.finishAttempts === 1 && !window.__paperlingConfirmFinish);
+    await question.waitFor();
+    assert.equal(await page.evaluate(recoveryIncludes, draft), true);
+    await button(question, "Don't Save").tap();
+    await page.waitForFunction(() => window.finishAttempts === 2 && !!window.__paperlingConfirmFinish);
+    await question.waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate(recoveryIncludes, draft), true, "Keep the draft during native confirmation");
+    await page.waitForFunction(() => !window.__paperlingConfirmFinish);
+    await question.waitFor();
+    assert.equal(await page.evaluate(() => {
+        const accepted = window.confirmTooLate();
+        delete window.confirmTooLate;
+        delete window.PaperlingAndroid;
+        return accepted;
+    }), false);
+    assert.equal(await page.evaluate(recoveryIncludes, draft), true);
+    await cancelClose(page, draft, "Choose where to save this note");
+    await editor.press("ControlOrMeta+End");
+    await page.keyboard.insertText("!");
+    await editorText(page, draft + "!");
+    await editor.press("Backspace");
     await firstSave.tap();
     const name = page.getByRole("textbox", { name: "Note name" });
     await name.fill("Phone draft");
@@ -720,17 +1200,124 @@ async function phoneSave(page) {
     await fileButton(page, "Phone draft.md").waitFor();
     await capture(page, "phone-first-saved", { bytes });
 
-    await editor.press("Control+End");
+    await editor.press("ControlOrMeta+End");
     await page.keyboard.insertText("!");
-    await button(page, saveNow).press("Enter");
+    await button(page, phoneSaveNow).press("Enter");
     await saved.waitFor();
     await focused(saved);
     await capture(page, "phone-keyboard-saved", { bytes: await verifyDisk(page, path, draft + "!") });
+
+    // The last command must still scroll into view by keyboard when the
+    // phone is in landscape and a full menu won't fit above the toast.
+    await page.setViewportSize({ width: 440, height: 375 });
+    await editor.press("ControlOrMeta+End");
+    await page.keyboard.insertText("?");
+    await button(page, phoneSaveNow).press("Enter");
+    await saved.waitFor();
+    const stack = page.locator("[data-toast-stack]");
+    await stack.getByRole("status").last().hover();
+    await button(page, "More actions for Phone draft.md").press("Enter");
+    const copy = page.getByRole("menuitem", { name: "Copy path", exact: true });
+    await copy.waitFor();
+    await page.keyboard.press("End");
+    await focused(copy);
+    const panel = await bounds(page.locator("section.context-menu"), { hit: false });
+    await bounds(copy, { parent: panel, minimum: 44 });
+    const toast = await bounds(stack, { hit: false });
+    assert.ok(panel.right <= toast.left || panel.left >= toast.right ||
+        panel.bottom <= toast.top || panel.top >= toast.bottom, "Keep tab actions clear of notifications");
+    await capture(page, "phone-short-actions");
+    // Use the real keyboard command without touching the host clipboard.
+    const actions = button(page, "More actions for Phone draft.md");
+    const clipboard = await page.evaluateHandle(() => {
+        const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+        const writes = [];
+        const stub = { async writeText(text) { writes.push(text); } };
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: stub });
+        return {
+            writes,
+            deny() { stub.writeText = async () => { throw new DOMException("Denied", "NotAllowedError"); }; },
+            disable() { Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined }); },
+            restore() {
+                if (original) Object.defineProperty(navigator, "clipboard", original);
+                else Reflect.deleteProperty(navigator, "clipboard");
+            },
+        };
+    });
+    try {
+        await Promise.all([
+            stack.getByRole("status").filter({ hasText: /^File path copied$/ }).waitFor(),
+            page.keyboard.press("Enter"),
+        ]);
+        await focused(actions);
+        assert.deepEqual(await clipboard.evaluate((fixture) => fixture.writes), [path]);
+        const failed = stack.getByRole("alert").filter({ hasText: /^Could not copy path$/ });
+        for (const mode of ["deny", "disable"]) {
+            await clipboard.evaluate((fixture, key) => fixture[key](), mode);
+            await actions.press("Enter");
+            await copy.waitFor();
+            await page.keyboard.press("End");
+            await focused(copy);
+            await Promise.all([failed.waitFor(), page.keyboard.press("Enter")]);
+            await focused(actions);
+            if (mode === "deny") {
+                // A stale message must not satisfy the unavailable-API check.
+                await failed.locator("..").getByRole("button", { name: "Dismiss", exact: true }).tap();
+                await failed.waitFor({ state: "detached" });
+            }
+        }
+        assert.deepEqual(await clipboard.evaluate((fixture) => fixture.writes), [path]);
+    } finally {
+        await clipboard.evaluate((fixture) => fixture.restore());
+        await clipboard.dispose();
+    }
+    await verifyDisk(page, path, draft + "!?");
+
+    // The successful handoff leaves the page inert until its context closes.
+    // Approve only the fake bridge's exact request, without a native exit.
+    await copy.waitFor({ state: "hidden" });
+    const writes = () => page.evaluate(() => window.__fakefs.log.filter(({ cmd }) => cmd === "save_file").length);
+    const beforeDiscard = await writes();
+    await editor.press("ControlOrMeta+End");
+    await page.keyboard.insertText(" discard");
+    await editorText(page, draft + "!? discard");
+    await button(page, phoneSaveNow).waitFor();
+    assert.equal(await page.evaluate(() => {
+        if (!window.__fakefs || window.PaperlingAndroid) throw Error("Expected an isolated mobile fixture");
+        window.PaperlingAndroid = {
+            finishApp(token) {
+                const confirm = window.__paperlingConfirmFinish;
+                window.confirmDiscard = () => confirm(token);
+            },
+        };
+        return window.__paperlingBack(true);
+    }), true);
+    await button(question, "Don't Save").press("Enter");
+    await page.waitForFunction(() => typeof window.confirmDiscard === "function");
+    assert.equal(await page.evaluate(recoveryIncludes, draft + "!? discard"), true);
+    assert.deepEqual(await page.evaluate(() => {
+        const accepted = window.confirmDiscard();
+        return { accepted, recovery: localStorage.getItem("paperling.buffer-backup.v1") };
+    }), { accepted: true, recovery: null });
+    assert.deepEqual(await page.evaluate(() => {
+        window.dispatchEvent(new Event("pagehide"));
+        const replay = window.confirmDiscard();
+        delete window.confirmDiscard;
+        delete window.PaperlingAndroid;
+        return { replay, recovery: localStorage.getItem("paperling.buffer-backup.v1") };
+    }), { replay: false, recovery: null });
+    await verifyDisk(page, path, draft + "!?");
+    assert.equal(await writes(), beforeDiscard, "Discard must not save the edit");
 }
 
 // The AI panel is desktop-only. At a phone-sized desktop viewport it must
 // close on proposal so both review commands are visible without scrolling.
-async function compactAI(page) {
+async function reviewAI(page, split = false) {
+    const prefix = split ? "split-ai" : "compact-ai";
+    if (split) await page.addInitScript(() => {
+        localStorage.setItem("paperling:splitRatio", "0.16");
+        localStorage.setItem("paperling:aiPanelWidth", "400");
+    });
     await page.goto(base + "?mobile=0&fakefs=1&store=1&fixtures=1&cli=" + encodeURIComponent(ideas));
     const fixtures = page.getByText("Browser test fixtures", { exact: true });
     await fixtures.click();
@@ -738,6 +1325,16 @@ async function compactAI(page) {
     await fixtures.click();
     // The developer-only launcher would otherwise cover the note.
     await fixtures.evaluate((el) => { el.closest("details").hidden = true; });
+    if (split) {
+        await button(page, "Split view").click();
+        const divider = page.locator('main [role="separator"]');
+        await divider.waitFor();
+        assert.equal(await divider.getAttribute("aria-valuenow"), "20");
+        await divider.press("ArrowRight");
+        assert.equal(await divider.getAttribute("aria-valuenow"), "22");
+        await divider.press("Home");
+        assert.equal(await divider.getAttribute("aria-valuenow"), "20");
+    }
     await button(page, "AI assistant").click();
     const panel = page.getByRole("complementary", { name: "AI assistant" });
     await panel.getByRole("button", { name: /^agent$/i }).click();
@@ -747,20 +1344,24 @@ async function compactAI(page) {
     const assistant = await bounds(panel);
     const documentArea = await bounds(page.locator("main"), { hit: false });
     await bounds(button(panel, "Send"), { parent: assistant, minimum: 24 });
-    assert.ok(documentArea.width >= 320 && documentArea.height >= 155 &&
+    if (!split) assert.ok(documentArea.width >= 320 && documentArea.height >= 155 &&
         documentArea.bottom <= assistant.top + 1, "The document should stay readable above AI");
     await bounds(button(page, "Close Ideas.md"), { minimum: 24 });
-    await capture(page, "compact-ai-compose", { assistant, documentArea });
+    await capture(page, prefix + "-compose", { assistant, documentArea });
     await button(panel, "Send").click();
     const reject = button(page, "Reject remaining");
     const accept = button(page, "Accept remaining");
     await reject.waitFor();
-    await panel.waitFor({ state: "hidden" });
+    if (split) {
+        await page.locator("[data-review-host] .review-actions").waitFor();
+        const pane = await bounds(page.locator("main [data-split-left]"), { hit: false });
+        assert.ok(pane.width > 0 && pane.width < 120, "Exercise the smallest split with AI open");
+    } else await panel.waitFor({ state: "hidden" });
     const proposal = "Improved by the browser AI fixture.";
     await editorText(page, proposal);
     assert.equal(await page.locator(".cm-content:visible").first().getAttribute("aria-readonly"), "true");
-    assert.equal(await button(page, "Edit mode").getAttribute("aria-pressed"), "true");
-    assert.equal(await button(page, "AI assistant").getAttribute("aria-pressed"), "false");
+    assert.equal(await button(page, split ? "Split view" : "Edit mode").getAttribute("aria-pressed"), "true");
+    assert.equal(await button(page, "AI assistant").getAttribute("aria-pressed"), String(split));
     const rejectBox = await bounds(reject, { minimum: 24 });
     const acceptBox = await bounds(accept, { minimum: 24 });
     assert.ok(acceptBox.left >= rejectBox.right || acceptBox.top >= rejectBox.bottom);
@@ -768,14 +1369,19 @@ async function compactAI(page) {
     assert.ok(trace.some(({ cmd }) => cmd === "ai_request"));
     assert.ok(!JSON.stringify(trace).includes(prompt));
     await verifyDisk(page, ideas, original);
-    await capture(page, "compact-ai-review", { rejectBox, acceptBox });
+    if (split) {
+        const currentPanel = await bounds(panel, { hit: false });
+        assert.ok(Math.max(acceptBox.right, rejectBox.right) <= currentPanel.left + 1,
+            "Keep both review actions clear of the AI panel");
+    }
+    await capture(page, prefix + "-review", { rejectBox, acceptBox });
     await reject.click();
     await reject.waitFor({ state: "hidden" });
     await page.waitForFunction((proposal) => [...document.querySelectorAll(".cm-content")].some((editor) =>
         editor.getClientRects().length && editor.innerText.includes("Build a better") &&
         !editor.innerText.includes(proposal)), proposal);
-    await button(page, "File saved").waitFor();
-    await capture(page, "compact-ai-rejected", { bytes: await verifyDisk(page, ideas, original) });
+    await button(page, "Saved").waitFor();
+    await capture(page, prefix + "-rejected", { bytes: await verifyDisk(page, ideas, original) });
 }
 
 async function center(locator) {
@@ -787,11 +1393,14 @@ async function reducedMotion(page) {
     await page.waitForFunction(() => !document.documentElement.classList.contains("motion"));
     await page.locator("#features:not([data-animated])").waitFor({ state: "attached" });
     const visible = await page.evaluate(() => {
-        const elements = document.querySelectorAll(".hero .say, .release dl > div, .end .buddy");
-        return elements.length > 1 && [...elements].every((el) => {
-            const style = getComputedStyle(el);
-            return style.visibility === "visible" && style.opacity === "1" && style.transform === "none";
-        }) && Number(getComputedStyle(document.querySelector(".hero h1")).getPropertyValue("--raw")) === 0;
+        const selectors = [".hero .say", ".hero .buddy", ".release .shot img", ".release dl > div", ".end .buddy"];
+        return selectors.every((selector) => {
+            const elements = document.querySelectorAll(selector);
+            return elements.length > 0 && [...elements].every((el) => {
+                const style = getComputedStyle(el);
+                return style.visibility === "visible" && style.opacity === "1" && style.transform === "none";
+            });
+        }) && parseFloat(getComputedStyle(document.querySelector(".hero h1")).getPropertyValue("--raw")) === 0;
     });
     assert.ok(visible, "Motion preference must not leave faded or hidden sections behind");
     assert.ok(await page.locator("#download .buddy").evaluate((el) => {
@@ -851,22 +1460,47 @@ async function site(page, phone) {
     for (const mode of ["Reader", "Split", "Edit"]) {
         modes[mode] = await bounds(button(demo, mode), { parent: container, minimum: 44 });
     }
-    await button(demo, "Split").click();
-    await demo.locator('[data-mode="Split"][aria-pressed=true]').waitFor();
+    async function chooseMode(mode) {
+        await button(demo, mode).click();
+        const state = await demo.evaluate((node) => ({
+            mode: node.dataset.mode,
+            pressed: [...node.querySelectorAll("button[aria-pressed=true]")].map((b) => b.dataset.mode),
+            sourceInert: node.querySelector("#note").inert,
+            previewInert: node.querySelector("#preview").inert,
+        }));
+        assert.deepEqual(state, { mode, pressed: [mode], sourceInert: mode === "Reader", previewInert: mode === "Edit" });
+    }
+    // Split is already selected on first paint. Return from Reader so
+    // a dead Split control or a still-inert textarea cannot pass.
+    await chooseMode("Reader");
+    await chooseMode("Split");
+    await input.waitFor();
+    await page.locator("#preview").waitFor();
     await capture(page, prefix + "-split", { swatches, container, modes });
-    await button(demo, "Reader").click();
-    await button(demo, "Edit").click();
+    await chooseMode("Reader");
+    await chooseMode("Edit");
     await focused(input);
-    assert.equal(await page.locator("#preview").evaluate((node) => node.inert), true);
     const sample = await input.inputValue();
     const draft = "# A browser-only note\n\nA **small** change.";
     await input.fill(draft);
     if (!phone) {
         await page.emulateMedia({ reducedMotion: "no-preference" });
         await page.locator("html.motion #features[data-animated]").waitFor({ state: "attached" });
-        // Interrupt the animated theme reveal with an editor interaction.
-        await page.locator('#themes [data-theme="Light"]').click();
-        await input.focus();
+        // Observe both states during the same click. Waiting only for
+        // the final class also passes when the animation runs to the end.
+        const light = page.locator('#themes [data-theme="Light"]');
+        await light.evaluate((button) => {
+            button.addEventListener("click", () => {
+                const root = document.documentElement;
+                const field = document.querySelector("#note");
+                const started = root.classList.contains("repaint");
+                field.focus({ preventScroll: true });
+                window.themeInterrupt = [started, document.activeElement === field,
+                    !root.classList.contains("repaint")];
+            }, { once: true });
+        });
+        await light.click();
+        assert.deepEqual(await page.evaluate(() => window.themeInterrupt), [true, true, true]);
         await page.locator('#themes [data-theme="Light"][aria-pressed=true]').waitFor();
         await page.locator("html:not(.repaint)").waitFor({ state: "attached" });
         assert.equal(await demo.evaluate((node) => node.style.viewTransitionName), "");
@@ -890,30 +1524,74 @@ async function site(page, phone) {
     await capture(page, prefix + "-edit");
     await page.locator("#reset").click();
     assert.equal(await input.inputValue(), sample);
+    assert.match(await page.locator("#demo-warning").textContent(), /until you edit/);
     await page.locator("#reset").click();
     assert.equal(await input.inputValue(), draft);
-    await button(demo, "Reader").click();
+    await chooseMode("Reader");
     await page.locator("#preview strong").filter({ hasText: "small" }).waitFor();
-    assert.equal(await input.evaluate((node) => node.inert), true);
     await center(page.locator("#themes"));
+    const background = () => demo.evaluate((node) => getComputedStyle(node).backgroundColor);
+    const paper = await background();
     await page.locator('#themes [data-theme="Dark"]').click();
     await page.locator('#themes [data-theme="Dark"][aria-pressed=true]').waitFor();
+    assert.equal(await page.locator("#themes [aria-pressed=true]").count(), 1);
+    assert.notEqual(await background(), paper, "The selected theme must repaint the demo");
     await center(demo);
     await capture(page, prefix + "-reader");
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 }
 
 async function siteGuides(page) {
-    for (const slug of ["features", "guide", "compare", "faq", "privacy", "open-source"]) {
-        const response = await page.goto(base + slug + "/");
+    const titles = {
+        features: "Writing tools for Markdown",
+        guide: "Your first note in Paperling",
+        compare: "Which editor fits the way you write?",
+        faq: "Good questions. Straight answers.",
+        privacy: "Privacy policy. Your notes stay yours.",
+        "open-source": "Small app. Open notebook.",
+    };
+    for (const [slug, title] of Object.entries(titles)) {
+        const destination = base + slug + "/";
+        const response = await page.goto(destination);
         assert.equal(response?.status(), 200, slug);
+        assert.equal(page.url(), destination, slug);
         const heading = page.locator("main#content h1");
         await heading.waitFor();
-        assert.ok((await heading.innerText()).trim(), slug + " needs a title");
+        assert.equal((await heading.innerText()).replace(/\s+/g, " ").trim(), title, slug);
         await page.evaluate(() => document.fonts.ready.then(() => true));
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
             slug + " overflows the viewport");
         await capture(page, "website-" + slug + "-" + page.viewportSize().width);
+        if (slug === "features") {
+            const filter = page.locator("[data-palette-input]");
+            const firstTitle = (await page.locator("#toolkit-list [data-name]").first().textContent()).trim();
+            const total = await page.locator("#toolkit-list [data-name]").count();
+            await filter.fill(firstTitle);
+            const active = page.locator("#toolkit-list .active [data-name]");
+            await active.waitFor();
+            assert.equal((await active.textContent()).trim(), firstTitle);
+            const shown = await page.locator("#toolkit-list li:not([hidden])").count();
+            assert.ok(shown > 0 && shown < total, "Filtering should narrow the toolkit");
+            assert.equal((await page.locator("[data-count]").innerText()).trim(), shown + " of " + total);
+            for (const key of ["Enter", "Escape"]) {
+                for (const isComposing of [true, false]) {
+                    const handled = await filter.evaluate((field, { key, isComposing }) => {
+                        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, isComposing });
+                        if (!isComposing) Object.defineProperty(event, "keyCode", { value: 229 });
+                        return !field.dispatchEvent(event);
+                    }, { key, isComposing });
+                    assert.equal(handled, false, "Leave the candidate list to the input method");
+                    assert.equal(await filter.inputValue(), firstTitle);
+                }
+            }
+            // A search input can clear by itself. Also verify the list, its
+            // selection and the counter were reset by the site's handler.
+            await filter.press("Escape");
+            assert.equal(await filter.inputValue(), "");
+            assert.equal(await page.locator("#toolkit-list .active, #toolkit-list li[hidden]").count(), 0);
+            assert.equal(await page.locator("#toolkit-list [data-name]").count(), total);
+            assert.equal((await page.locator("[data-count]").innerText()).trim(), total + " things");
+        }
     }
 }
 
@@ -927,6 +1605,7 @@ async function smallSite(page) {
     const actions = page.locator(".hero-actions");
     const buddy = page.locator(".hero .buddy");
     const links = await actions.locator("a").all();
+    assert.equal(links.length, 2, "Both Download and Try it here must be accessible");
     assert.ok(await fits());
     assert.ok((await actions.boundingBox()).y + (await actions.boundingBox()).height <= (await buddy.boundingBox()).y + 1,
         "Hero links overlap the mascot");
@@ -941,6 +1620,7 @@ async function smallSite(page) {
     await bounds(release);
     await capture(page, "website-download-" + suffix);
     await page.locator("#android summary").click();
+    await page.locator("#android[open] a[href]").waitFor();
     await center(page.locator("#android summary"));
     assert.ok(await fits(), "Installer instructions overflow");
     await capture(page, "website-install-" + suffix);
@@ -948,6 +1628,10 @@ async function smallSite(page) {
 
 await mkdir(dir, { recursive: true });
 try {
+    if (app) {
+        const probe = spawnSync(python, ["-I", "-c", "import sys, zipfile; sys.exit(sys.version_info < (3, 6))"], { timeout: 5000 });
+        assert.equal(probe.status, 0, "The Word export check needs Python 3.6 or newer. Make sure " + python + " is on your path.");
+    }
     const { chromium } = await import("playwright-core");
     axe = createRequire(import.meta.url).resolve("axe-core/axe.min.js");
     await waitForServer();
@@ -964,7 +1648,9 @@ try {
         await scenario("desktop-mac", 600, 480, (page) => compact(page, true), { ai: true });
         await scenario("mobile", 375, 760, mobile, { touch: true, ai: true });
         await scenario("mobile-save", 375, 760, phoneSave, { touch: true });
-        await scenario("compact-ai", 400, 760, compactAI, { ai: true });
+        await scenario("mobile-back", 320, 568, phoneLayers, { touch: true, fresh: true });
+        await scenario("compact-ai", 400, 760, reviewAI, { ai: true });
+        await scenario("split-ai", 880, 640, (page) => reviewAI(page, true), { ai: true });
     } else {
         await scenario("public-site", 1280, 800, (page) => site(page, false), { motion: "no-preference" });
         await scenario("public-site-mobile", 375, 760, (page) => site(page, true), { touch: true });

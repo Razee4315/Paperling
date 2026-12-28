@@ -150,11 +150,11 @@ export function tEn(key: TKey, params?: TParams): string {
  * time) plus the locale itself, and subscribes the calling component so both
  * a language switch and a lazy dictionary chunk arrival re-render its text.
  */
-export function useI18n(): { t: typeof t; locale: Locale; preference: LocalePreference } {
+export function useI18n(): { t: typeof t; locale: Locale; preference: LocalePreference; revision: number } {
     const locale = useLocale();
-    useSyncExternalStore(subscribeLocale, getDictRevision, getDictRevision);
+    const revision = useSyncExternalStore(subscribeLocale, getDictRevision, getDictRevision);
     const preference = useLocalePreference();
-    return { t, locale, preference };
+    return { t, locale, preference, revision };
 }
 
 const numberFormatters = new Map<Locale, Intl.NumberFormat>();

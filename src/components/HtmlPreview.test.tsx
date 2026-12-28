@@ -1,9 +1,16 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { render, waitFor } from "@testing-library/react";
+import { cleanup, render, waitFor } from "@testing-library/react";
+import { setRemoteImages } from "../utils/persistence";
 import { HtmlPreview } from "./HtmlPreview";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+
+afterEach(() => {
+    cleanup();
+    vi.mocked(invoke).mockReset();
+    localStorage.removeItem("paperling:remoteImages");
+});
 
 describe("HtmlPreview (#295)", () => {
     it("renders the page in a frame with no sandbox permissions", async () => {
@@ -27,10 +34,36 @@ describe("HtmlPreview (#295)", () => {
         expect(container.querySelector("iframe")?.getAttribute("referrerpolicy")).toBe("no-referrer");
     });
 
+    it("rechecks a failed opt-out before mounting a pending remote-enabled frame", async () => {
+        setRemoteImages(true);
+        let finish: (() => void) | undefined;
+        vi.mocked(invoke).mockImplementationOnce(() => new Promise((resolve) => {
+            finish = () => resolve({ content: "p { color: green }" });
+        })).mockResolvedValueOnce({ content: "p { color: blue }" });
+        const content = '<link rel="stylesheet" href="style.css"><img src="https://example.com/image.png">';
+        const { container, unmount } = render(<HtmlPreview content={content} fileName="page.html" filePath="/docs/page.html" />);
+        try {
+            await waitFor(() => expect(finish).toBeDefined());
+            const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+            try {
+                setRemoteImages(false);
+            } finally {
+                write.mockRestore();
+            }
+            // Simulate a storage notification that has not arrived yet.
+            finish!();
+            await waitFor(() => expect(container.querySelector("iframe")?.srcdoc).toContain("img-src data:;"));
+        } finally {
+            unmount();
+            setRemoteImages(true);
+        }
+    });
+
     it("passes the document folder to the native stylesheet reader", async () => {
         vi.mocked(invoke).mockResolvedValueOnce({ content: "p{color:green}" });
         const { container } = render(<HtmlPreview content={'<link rel="stylesheet" href="style.css"><p>Text</p>'} fileName="page.html" filePath="/docs/page.html" />);
         await waitFor(() => expect(container.querySelector("iframe")?.srcdoc).toContain("color:green"));
+        expect(invoke).toHaveBeenCalledTimes(1);
         expect(invoke).toHaveBeenCalledWith("read_file", { path: "/docs/style.css", stylesheetRoot: "/docs" });
     });
 });

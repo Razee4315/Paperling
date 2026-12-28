@@ -40,9 +40,9 @@
 
 ## First steps
 
-1. If the file is unfamiliar, turn off **Load remote images** in **Settings → Editor** first. Open a Markdown file from the welcome screen.
+1. If the file is unfamiliar, turn off **Load remote images** in **Settings → Editor** first. On desktop, choose **Open file** on the welcome screen. On Android, use **Menu → Open from device** for a file outside Paperling or tap **Open** on the welcome screen to browse private notes.
 2. Switch between **Reader** and **Edit** to view the formatted page or change the source. On desktop, **Split** shows both. Use **Save As** first if you want to keep the original untouched. New profiles have autosave enabled.
-3. On desktop, open the command palette with **Ctrl+P** (**⌘P** on Mac) to find an action. On Android, use **Menu → Open from device** for existing files and **Files** for private notes.
+3. On desktop, open the command palette with **Ctrl+P** (**⌘P** on Mac) to find an action. On Android, choose **Menu → All commands**.
 
 ## Why Paperling?
 
@@ -98,8 +98,8 @@ The features below describe the current source. Older releases can differ. Short
 - **Right-to-left languages** — Arabic, Hebrew, Persian and Urdu lines read right-to-left automatically. On Windows and Linux, Ctrl+Right Shift sets RTL and Ctrl+Left Shift returns to Auto. Change the keyboard settings if these clash with your input method
 - **Smart paste** — URL → link, rich HTML → markdown, TSV → GFM table
 - **Folding** — collapse headings, lists and code blocks from the gutter or Ctrl+Shift+[ / ]
-- **Text commands** — sort lines, change case, and insert the date, from the palette or the slash menu
-- **Table of contents** — insert one that stays linked and refreshes, or write `[TOC]`
+- **Text commands** — sort lines or change case from the command palette. Insert the date from the palette or the slash menu
+- **Table of contents** — run **Insert or update table of contents** to create or refresh a linked list. Put `[TOC]` on its own line for a live list in the preview
 - **Emoji** — `:rocket:` renders, and typing `:roc` offers matches
 
 ### <img src="images/art/icon-flask.png" width="26" alt=""> Preview
@@ -109,8 +109,8 @@ The features below describe the current source. Older releases can differ. Short
 - **Math** via KaTeX (`$inline$`, `$$block$$`) — loaded only when needed
 - **Chemistry** via mhchem — `$\ce{2 H2 + O2 -> 2 H2O}$`, ions, isotopes, Kröger-Vink defects
 - **Mermaid diagrams** (` ```mermaid `) — flowcharts, sequence, class, state, gantt, ER, mindmaps; zoom, pan, fullscreen, copy as PNG, save as SVG
-- **Callouts, #tags and %%comments%%** — Obsidian-style `> [!NOTE]` boxes (foldable), tag pills that search your folder, hidden comments
-- **Image lightbox & drag-drop** — click to zoom, lazy loading, drop images to copy into `./images/`, and resize embeds with `![[image|WxH]]`
+- **Callouts, #tags and %%comments%%** — use `> [!NOTE]` for an Obsidian-style callout, `> [!NOTE]-` to start collapsed or `> [!NOTE]+` to start expanded. Tag pills search your folder. Comments stay hidden in Reader
+- **Image lightbox & drag-drop** — images load as needed. Click to zoom. On desktop, save your Markdown file first, then drop images to copy them into `./images/`. Resize embeds with `![[image|WxH]]`
 - **Interactive task checkboxes** — toggling writes back to source
 - **Heading anchors** with click-to-jump
 - **Wikilinks** `[[other-file]]`, `[[folder/note]]`, and `[[other-file#Heading]]` resolve across workspace subfolders and open tabs. Use Ctrl+Alt+← / → to go back and forward
@@ -146,10 +146,10 @@ New chats are associated with the full endpoint and the note path or temporary t
 - **File history** — compare and restore up to 40 versions per file from the past 30 days. Large notes can be skipped and older copies can remain until cleanup succeeds. Keep separate backups of important notes
 - **HTML files** — open `.html` and `.htm` pages in a sandboxed reader with scripts disabled. Interactive pages and linked resources may look different
 - **File encodings** — supports UTF-8, UTF-16 and Windows-1252. Saving a character outside the current encoding can require a switch to UTF-8
-- **Copy as rich text or HTML** — paste a whole document into Word, Gmail or Google Docs with its formatting
+- **Copy as rich text** preserves formatting when pasting into Word, Gmail or Google Docs. **Copy as HTML** copies the markup as plain text
 - **Recent files** on the welcome screen — missing files marked
 - **Reopen last session** — restore saved tabs and cursor lines on launch. Turning this off leaves draft recovery active
-- **File Explorer** with inline expandable folder trees, a filter, recent folders, new note / new folder, rename (F2), duplicate, copy path, reveal in system file manager, and move to trash
+- **File Explorer** with inline expandable folder trees, a filter, recent folders, new note / new folder, rename (F2), duplicate, copy path, reveal in the system file manager (desktop), and move to trash
 - **Custom keyboard shortcuts** — rebind or disable listed commands in Settings → Shortcuts
 - **Outline pane** that follows the cursor
 - **Backlinks panel** showing which notes in the current folder link to the open file
@@ -168,7 +168,7 @@ New chats are associated with the full endpoint and the note path or temporary t
 ### <img src="images/art/icon-bolt.png" width="26" alt=""> Platform
 
 - **Native performance** — built with Tauri
-- **Cross-platform** — Windows, macOS, Linux, and Android (arm64). The phone layout has Reader and Edit views, private Notes, a device picker and HTML export. Split view, AI, PDF and Word export are desktop features
+- **Cross-platform** — Windows, macOS, Linux, and Android (arm64). The phone layout has Reader and Edit views, private Notes and a device picker. Saving to Downloads and exporting HTML require Android 10 or later. Split view, AI, PDF and Word export are desktop features
 
 ## Privacy and backups
 

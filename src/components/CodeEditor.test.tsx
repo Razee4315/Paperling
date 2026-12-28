@@ -15,10 +15,19 @@ import { TableToolbar } from "./TableToolbar";
 import * as smartPaste from "../utils/smartPaste";
 import { EditorView } from "@codemirror/view";
 import { CodeEditor } from "./CodeEditor";
+import { MobileTopBar } from "./MobileTopBar";
 import { installCodeMirrorDomPolyfills } from "../test/codemirrorDom";
+import * as emoji from "../utils/emoji";
+import { completionStatus, startCompletion } from "@codemirror/autocomplete";
+
+const platform = vi.hoisted(() => ({ IS_MOBILE: false }));
+vi.mock("../utils/platform", async (original) => ({
+    ...await original<typeof import("../utils/platform")>(),
+    get IS_MOBILE() { return platform.IS_MOBILE; },
+}));
 
 beforeAll(installCodeMirrorDomPolyfills);
-afterEach(cleanup);
+afterEach(() => { cleanup(); platform.IS_MOBILE = false; });
 
 describe("editor selection theming", () => {
     it("overrides CodeMirror's focused-selection base rule with --selection-bg", async () => {
@@ -208,6 +217,124 @@ function command(name: string, detail: Record<string, unknown>) {
     return event.defaultPrevented;
 }
 
+describe("Android Back in the editor", () => {
+    it("returns from source Find to the phone action and respects a later focus choice", () => {
+        platform.IS_MOBILE = true;
+        const { container } = render(<>
+            <MobileTopBar fileName="one.md" isDirty={false} onOpenMenu={vi.fn()} onOpenPalette={vi.fn()}
+                onFind={() => { command("open-find", {}); }} />
+            <CodeEditor content="one" onChange={vi.fn()} />
+        </>);
+        const trigger = screen.getByRole("button", { name: "Find" });
+        fireEvent.click(trigger);
+        expect(screen.getByLabelText("Find text")).toHaveFocus();
+        command("close-find", {});
+        expect(screen.queryByLabelText("Find text")).toBeNull();
+        expect(trigger).toHaveFocus();
+        expect(mountedEditor(container).hasFocus).toBe(false);
+
+        command("open-replace", {});
+        screen.getByLabelText("Replace with").focus();
+        fireEvent.click(screen.getByRole("button", { name: "Close find" }));
+        expect(trigger).toHaveFocus();
+        fireEvent.click(trigger);
+        const menu = screen.getByRole("button", { name: "Menu" });
+        menu.focus();
+        command("close-find", {});
+        expect(menu).toHaveFocus();
+        expect(screen.queryByLabelText("Find text")).toBeNull();
+    });
+
+    it("closes the slash list before the table toolbar and skips covered or hidden controls", () => {
+        platform.IS_MOBILE = true;
+        const content = "| A | B |\n| --- | --- |\n|  | x |";
+        const onChange = vi.fn();
+        const { container, rerender } = render(<CodeEditor content={content} onChange={onChange} />);
+        const view = mountedEditor(container);
+        const coords = vi.spyOn(view, "coordsAtPos").mockReturnValue(view.scrollDOM.getBoundingClientRect());
+        const back = () => command("overlay-back", {});
+        const toolbar = () => screen.queryByRole("button", { name: "Delete column" });
+        try {
+            const from = content.lastIndexOf("  ") + 1;
+            act(() => { view.dispatch({ changes: { from, insert: "/" }, selection: { anchor: from + 1 }, userEvent: "input.type" }); });
+            expect(screen.getByRole("listbox")).toBeInTheDocument();
+            expect(toolbar()).toBeEnabled();
+            expect(back()).toBe(true);
+            expect(screen.queryByRole("listbox")).toBeNull();
+            expect(toolbar()).toBeEnabled();
+            const sheet = render(<nav data-panel="left" />);
+            expect(back()).toBe(false);
+            expect(toolbar()).toBeEnabled();
+            sheet.unmount();
+            command("open-find", {});
+            expect(back()).toBe(false);
+            expect(toolbar()).toBeEnabled();
+            command("close-find", {});
+            expect(back()).toBe(true);
+            expect(toolbar()).toBeNull();
+            expect(back()).toBe(false);
+            expect(view.state.doc.toString()).toBe(content.replace("  ", " / "));
+            // Typing again can show table tools but must not reopen the dismissed slash token.
+            act(() => { view.dispatch({ changes: { from: from + 1, insert: "h" }, selection: { anchor: from + 2 }, userEvent: "input.type" }); });
+            expect(screen.queryByRole("listbox")).toBeNull();
+            expect(toolbar()).toBeEnabled();
+            rerender(<CodeEditor visible={false} content={view.state.doc.toString()} onChange={onChange} />);
+            expect(toolbar()).toBeNull();
+            expect(back()).toBe(false);
+        } finally { coords.mockRestore(); }
+    });
+
+    it("dismisses a real completion without accepting it or parking it in Reader", async () => {
+        platform.IS_MOBILE = true;
+        const names = vi.spyOn(emoji, "loadEmojiNames").mockResolvedValue({ rocket: "🚀" });
+        const props = { content: ":rock", onChange: vi.fn() };
+        try {
+            const { container, rerender } = render(<CodeEditor {...props} />);
+            const view = mountedEditor(container);
+            act(() => { view.dispatch({ selection: { anchor: props.content.length } }); });
+            const suggest = async () => {
+                act(() => { startCompletion(view); });
+                await waitFor(() => expect(completionStatus(view.state)).toBe("active"));
+            };
+            await suggest();
+            expect(command("overlay-back", {})).toBe(true);
+            expect(completionStatus(view.state)).toBeNull();
+            expect(command("overlay-back", {})).toBe(false);
+            await suggest();
+            rerender(<CodeEditor {...props} visible={false} />);
+            expect(completionStatus(view.state)).toBeNull();
+            expect(command("overlay-back", {})).toBe(false);
+            rerender(<CodeEditor {...props} />);
+            expect(completionStatus(view.state)).toBeNull();
+            expect(view.state.doc.toString()).toBe(props.content);
+            expect(props.onChange).not.toHaveBeenCalled();
+        } finally { names.mockRestore(); }
+    });
+
+    it("closes selection assist without reopening the phone keyboard or editing the note", () => {
+        platform.IS_MOBILE = true;
+        const enabled = vi.spyOn(persistence, "getAIEnabled").mockReturnValue(true);
+        const props = { content: "text", onChange: vi.fn(), aiConfig: { endpoint: "https://example.invalid", model: "test", apiKey: "" } };
+        try {
+            const { container, rerender } = render(<CodeEditor {...props} />);
+            const view = mountedEditor(container);
+            act(() => { view.focus(); view.dispatch({ selection: { anchor: 0, head: 4 } }); });
+            expect(view.hasFocus).toBe(true);
+            expect(command("ai-assist", {})).toBe(true);
+            expect(screen.getByRole("button", { name: "Rewrite" })).toHaveFocus();
+            expect(command("overlay-back", {})).toBe(true);
+            expect(screen.queryByRole("dialog")).toBeNull();
+            expect(view.hasFocus).toBe(false);
+            expect(command("overlay-back", {})).toBe(false);
+            rerender(<CodeEditor {...props} visible={false} />);
+            expect(command("ai-assist", {})).toBe(false);
+            expect(command("overlay-back", {})).toBe(false);
+            expect(view.hasFocus).toBe(false);
+            expect(props.onChange).not.toHaveBeenCalled();
+        } finally { enabled.mockRestore(); }
+    });
+});
+
 describe("AI review editing boundaries", () => {
     it("blocks manual input, external insertions and text commands, without putting rejected text in history", async () => {
         const { undo } = await import("@codemirror/commands");
@@ -232,6 +359,25 @@ describe("AI review editing boundaries", () => {
         expect(view.state.doc.toString()).toBe("mine");
         expect(view.state.readOnly).toBe(false);
         expect(undo(view)).toBe(false);
+    });
+
+    it("keeps a single set of actions above a narrow split without restarting review", async () => {
+        const host = document.createElement("div");
+        document.body.append(host);
+        const props = { content: "mine", onChange: vi.fn(), reviewDoc: "proposed", onReviewResolve: vi.fn() };
+        try {
+            const { rerender } = render(<CodeEditor {...props} />);
+            const reject = { name: /^Reject (all|remaining)/i };
+            await screen.findByRole("button", reject);
+            rerender(<CodeEditor {...props} reviewHost={host} />);
+            const action = screen.getByRole("button", reject);
+            expect(host).toContainElement(action);
+            fireEvent.click(action);
+            expect(props.onReviewResolve).toHaveBeenCalledExactlyOnceWith("mine");
+            expect(host).toBeEmptyDOMElement();
+        } finally {
+            host.remove();
+        }
     });
 
     it("applies the resolved text as one undoable change", async () => {
@@ -365,7 +511,10 @@ describe("delayed editor commands", () => {
     it("only the surviving editor consumes a selection when React replays mount effects", async () => {
         const ready = vi.fn(() => {
             window.dispatchEvent(new CustomEvent("paperling:reveal-text", {
-                detail: { docKey: "a", docSwapId: 1, line: 2, text: "fake disk" },
+                detail: {
+                    docKey: "a", docSwapId: 1, line: 2, text: "fake disk",
+                    cue: { run: "fake disk", offset: 0, endLine: 2 },
+                },
             }));
         });
         window.addEventListener("paperling:editor-ready", ready);
@@ -382,6 +531,35 @@ describe("delayed editor commands", () => {
         } finally {
             window.removeEventListener("paperling:editor-ready", ready);
         }
+    });
+
+    it("replaces only the second occurrence and clears a restored range on an uncertain handoff", () => {
+        const content = "Header\ndraft and draft\n\n%%draft%% draft\n\ndraft";
+        const { container } = render(<CodeEditor content={content} onChange={vi.fn()} />);
+        const view = mountedEditor(container);
+        command("reveal-text", { line: 2, text: "draft", cue: { run: "draft and draft", offset: 10, endLine: 2 } });
+        expect(view.state.selection.main.from).toBe(view.state.doc.line(2).from + 10);
+        act(() => { view.dispatch(view.state.replaceSelection("final")); });
+        expect(view.state.doc.toString()).toBe(content.replace("and draft", "and final"));
+
+        act(() => { view.dispatch({ selection: { anchor: 0, head: 6 } }); });
+        command("reveal-text", { line: 4, text: "draft", cue: { run: " draft", offset: 1, endLine: 4 } });
+        expect(view.state.selection.main.empty).toBe(true);
+        expect(view.state.selection.main.head).toBe(view.state.doc.line(4).from);
+        command("reveal-text", { line: 3, text: "draft", cue: { run: "draft", offset: 0, endLine: 3 } });
+        expect(view.state.selection.main.empty).toBe(true);
+        expect(view.state.selection.main.head).toBe(view.state.doc.line(3).from);
+    });
+
+    it("clears the selection instead of matching an escaped label to a later spelling", () => {
+        const content = "**a\\!b** and **a!b**";
+        const { container } = render(<CodeEditor content={content} onChange={vi.fn()} />);
+        const view = mountedEditor(container);
+        act(() => { view.dispatch({ selection: { anchor: 2, head: 6 } }); });
+        command("reveal-text", { line: 1, text: "a!b", cue: { run: "a!b", offset: 0, endLine: 1 } });
+        expect(view.state.selection.main.empty).toBe(true);
+        expect(view.state.selection.main.head).toBe(0);
+        expect(view.state.doc.toString()).toBe(content);
     });
 
     it("accepts navigation immediately on ready without consuming a later preview restore", async () => {
@@ -525,6 +703,26 @@ describe("delayed editor commands", () => {
         expect(view.state.selection.eq(selection)).toBe(true);
     });
 
+    it.each([true, false])("keeps formatting controls together and reachable when AI enabled is %s", (ai) => {
+        const enabled = vi.spyOn(persistence, "getAIEnabled").mockReturnValue(ai);
+        try {
+            const { container } = render(<CodeEditor content="note" onChange={vi.fn()} showToolbar />);
+            const toolbar = container.querySelector<HTMLElement>(".format-toolbar")!;
+            const groups = Array.from(toolbar.children);
+            expect(groups.map(group => group.querySelectorAll("button").length)).toEqual([3, 4, 4, ai ? 5 : 4]);
+            expect(groups[3]).toContainElement(screen.getByRole("button", { name: "Insert table" }));
+            if (ai) expect(groups[3]).toContainElement(screen.getByRole("button", { name: /^AI assist/ }));
+            for (const button of toolbar.querySelectorAll("button")) {
+                expect(button.tabIndex).toBe(0);
+                expect(button).toHaveAccessibleName();
+            }
+            const table = screen.getByRole("button", { name: "Insert table" });
+            expect(fireEvent.mouseDown(table)).toBe(false); // preserve the editor selection
+        } finally {
+            enabled.mockRestore();
+        }
+    });
+
     it("removes Markdown-only formatting from an HTML tab even when the editor is reused", () => {
         const props = { content: "# title", onChange: vi.fn(), showToolbar: true };
         const { container, rerender } = render(<CodeEditor {...props} docKey="a" />);
@@ -613,6 +811,125 @@ describe("table insertion (TABLE-09)", () => {
     });
 });
 
+describe("mixed HTML table paste (PASTE-09)", () => {
+    const grid = '<table><thead><tr><th>Item</th><th align="right">Qty</th></tr></thead>' +
+        '<tbody><tr><td>Tea | coffee</td><td><em>2</em></td></tr></tbody></table>';
+    const html = "<h2>Report</h2><p>Rating <strong>now</strong></p><div>" + grid + "</div>";
+    const plain = "Report\nRating now\nItem\tQty\nTea | coffee\t2";
+    const markdown = "## Report\n\nRating **now**\n\n| Item | Qty |\n| --- | ---: |\n| Tea \\| coffee | *2* |";
+
+    function paste(view: EditorView, rich: string, text: string) {
+        const clipboardData = {
+            items: [],
+            getData: (type: string) => type === "text/html" ? rich : type === "text/plain" || type === "text" ? text : "",
+        };
+        act(() => view.focus());
+        fireEvent.paste(view.contentDOM, { clipboardData });
+    }
+
+    it("preserves surrounding prose, cell formatting and block boundaries in one undo step", async () => {
+        const { undo } = await import("@codemirror/commands");
+        const onChange = vi.fn();
+        const { container } = render(<CodeEditor content="beforeoldafter | outside" onChange={onChange} />);
+        const view = mountedEditor(container);
+        act(() => { view.dispatch({ selection: { anchor: 6, head: 9 } }); });
+        paste(view, html, plain.replace(/\n/g, "\r\n"));
+        const expected = "before\n\n" + markdown + "\n\nafter | outside";
+        await waitFor(() => expect(view.state.doc.toString()).toBe(expected));
+        expect(onChange.mock.calls).toEqual([[expected]]);
+        expect(view.state.doc.sliceString(view.state.selection.main.head)).toBe("\nafter | outside");
+        act(() => { expect(undo(view)).toBe(true); });
+        expect(view.state.doc.toString()).toBe("beforeoldafter | outside");
+        expect(undo(view)).toBe(false);
+    });
+
+    it("falls back to all plain text without inserting partial Markdown when a cell spans blocks", async () => {
+        const { container } = render(<CodeEditor content="" onChange={vi.fn()} />);
+        const view = mountedEditor(container);
+        const rich = html.replace("Tea | coffee", "<p>Tea</p><p>coffee</p>");
+        const text = plain.replace("Tea | coffee", "Tea\ncoffee");
+        paste(view, rich, text);
+        await waitFor(() => expect(view.state.doc.toString()).toBe(text));
+    });
+
+    it.each([
+        ["ragged", html.replace("<td><em>2</em></td>", "")],
+        ["merged", html.replace("<td>", '<td rowspan="2">')],
+        ["layout", html.replace("<table>", '<table role="presentation">')],
+        ["missing headers", html.replace(/<(\/?)th\b/g, "<$1td")],
+        ["mismatched clipboard flavours", html.replace("Rating", "Different")],
+        ["code", "<pre>" + plain + "</pre>"],
+    ])("keeps %s as the exact original text", (_kind, rich) => {
+        const { container } = render(<CodeEditor content="" onChange={vi.fn()} />);
+        const view = mountedEditor(container);
+        paste(view, rich, plain);
+        expect(view.state.doc.toString()).toBe(plain);
+    });
+
+    it("keeps empty cells and following rich text without a thead wrapper", async () => {
+        const { container } = render(<CodeEditor content="" onChange={vi.fn()} />);
+        const view = mountedEditor(container);
+        const table = "<table><tr><th>A</th><th>B</th><th>C</th></tr><tr><td></td><td>2</td><td></td></tr></table>";
+        paste(view, table + "<p><strong>After</strong></p>", "A\tB\tC\n\t2\t\nAfter");
+        await waitFor(() => expect(view.state.doc.toString()).toBe(
+            "| A | B | C |\n| --- | --- | --- |\n|  | 2 |  |\n\n**After**\n",
+        ));
+    });
+
+    it.each([
+        ["ordinary", grid],
+        ["role=grid", grid.replace("<table>", '<table role="grid">')],
+        ["inline code", grid.replace("Tea | coffee", "<code>Tea | coffee</code>")],
+        ["wrapped sheet", "<style>td { color: black }</style><div>" + grid + "</div>"],
+        ["sheet with title", "<html><head><title>January</title></head><body>" + grid + "</body></html>"],
+    ])("uses the synchronous TSV path for a single spreadsheet (%s)", (_kind, rich) => {
+        const { container } = render(<CodeEditor content="" onChange={vi.fn()} />);
+        const view = mountedEditor(container);
+        paste(view, rich, "Item\tQty\nTea | coffee\t2");
+        expect(view.state.doc.toString()).toBe("| Item | Qty |\n| --- | --- |\n| Tea \\| coffee | 2 |\n");
+    });
+
+    it("keeps adjacent tables separate even when their plain rows form one rectangle", async () => {
+        const { undo } = await import("@codemirror/commands");
+        const { container } = render(<CodeEditor content="" onChange={vi.fn()} />);
+        const view = mountedEditor(container);
+        const rows = "Item\tQty\nTea | coffee\t2";
+        paste(view, grid + grid, rows + "\n" + rows);
+        const table = markdown.slice(markdown.indexOf("| Item"));
+        await waitFor(() => expect(view.state.doc.toString()).toBe(table + "\n\n" + table + "\n"));
+        act(() => { expect(undo(view)).toBe(true); });
+        expect(view.state.doc.toString()).toBe("");
+    });
+
+    it.each([
+        ["blank line inside a table", html, plain.replace("Qty\n", "Qty\n\n")],
+        ["div before the header", "<div>Report</div>" + grid, "Report Item\tQty\nTea | coffee\t2"],
+        ["bare text after the table", grid + "End", "Item\tQty\nTea | coffee\t2 End"],
+        ["already escaped code pipe", html.replace("Tea | coffee", "<code>a\\|b</code>"), plain.replace("Tea | coffee", "a\\|b")],
+        ["two headerless sheets", (grid + grid).replace(/<(\/?)th\b/g, "<$1td"), "Item\tQty\nTea | coffee\t2\nItem\tQty\nTea | coffee\t2"],
+    ])("keeps the original text for %s", (_kind, rich, text) => {
+        const { container } = render(<CodeEditor content="" onChange={vi.fn()} />);
+        const view = mountedEditor(container);
+        paste(view, rich, text);
+        expect(view.state.doc.toString()).toBe(text);
+    });
+
+    it("keeps oversized clipboard flavours out of rich and grid conversion", () => {
+        const padding = " ".repeat(2 * 1024 * 1024);
+        expect(smartPaste.tabbedPasteSource("Report" + padding + grid, "Report Item\tQty\nTea | coffee\t2")).toBe("plain");
+        expect(smartPaste.tabbedPasteSource(grid, "A\tB\nC\tD" + padding)).toBe("plain");
+    });
+
+    it("protects a literal backslash before a pipe without splitting a cell", async () => {
+        const { container } = render(<CodeEditor content="" onChange={vi.fn()} />);
+        const view = mountedEditor(container);
+        const cell = String.raw`a\|b`;
+        paste(view, html.replace("Tea | coffee", cell), plain.replace("Tea | coffee", cell));
+        const expected = markdown.replace(String.raw`Tea \| coffee`, String.raw`a\\\|b`) + "\n";
+        await waitFor(() => expect(view.state.doc.toString()).toBe(expected));
+    });
+});
+
 describe("delayed paste", () => {
     function pasteHtml(view: EditorView, plain = "paste") {
         const clipboardData = { items: [], getData: (type: string) => type === "text/html" ? "<b>paste</b>" : plain };
@@ -652,7 +969,7 @@ describe("delayed paste", () => {
         }
     });
 
-    it("cancels a pending paste even if the same tab reopens before completion", async () => {
+    it.each(["reload", "switch"])("rejects a delayed paste after a same-key %s", async (operation) => {
         const convert = vi.spyOn(smartPaste, "htmlToMarkdown").mockResolvedValue("**paste**");
         try {
             const props = { content: "mine", docKey: "a", onChange: vi.fn() };
@@ -660,7 +977,9 @@ describe("delayed paste", () => {
             const view = mountedEditor(container);
             pasteHtml(view);
             expect(convert).toHaveBeenCalled();
-            rerender(<CodeEditor {...props} content="other" docKey="b" docSwapId={2} />);
+            if (operation === "switch") {
+                rerender(<CodeEditor {...props} content="other" docKey="b" docSwapId={2} />);
+            }
             rerender(<CodeEditor {...props} docSwapId={3} />);
             await act(async () => { await Promise.resolve(); });
             expect(view.state.doc.toString()).toBe("mine");
@@ -706,6 +1025,10 @@ it("recognizes a table beyond row 500 and rechecks edited delimiters and interru
         replaceLine(2, "| --- | --- |");
         expect(remove()).toBeEnabled();
         replaceLine(245, "# heading | separate");
+        expect(remove()).toBeNull();
+        replaceLine(245, "| row | x |");
+        expect(remove()).toBeEnabled();
+        replaceLine(245, "%% hidden | comment %%");
         expect(remove()).toBeNull();
     } finally {
         coords.mockRestore();

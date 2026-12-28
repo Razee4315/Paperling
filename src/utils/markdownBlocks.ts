@@ -102,12 +102,12 @@ function groupRanges(ranges: { start: number; end: number }[], lines: string[], 
 
 /** `chunkChars` 0 returns every top-level block on its own (tests). */
 export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHARS): MarkdownBlock[] | null {
-    if (FOOTNOTE_DEF.test(body)) return null;
+    const mayHaveFootnotes = body.includes("[^");
     const lines = body.split("\n");
 
     const ranges: { start: number; end: number }[] = [];
     const refDefs: string[] = [];
-    let fence: { char: string; len: number } | null = null;
+    let fence: { char: string; len: number; standalone: boolean } | null = null;
     let inMath = false;
     let inComment = false;
     let htmlDepth = 0;
@@ -121,6 +121,12 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
             if (blank) continue;
             start = i;
         }
+
+        // PERF-D4. A literal footnote in a code example must not force
+        // the whole note through one renderer. Stay conservative inside
+        // raw HTML or an indented list continuation where code can end
+        // with its container before a document-wide definition.
+        if (mayHaveFootnotes && !fence?.standalone && FOOTNOTE_DEF.test(line)) return null;
 
         // --- constructs that can span blank lines ---
         if (fence) {
@@ -138,7 +144,10 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
         }
         const open = line.match(FENCE_OPEN);
         if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
-            fence = { char: open[1][0], len: open[1].length };
+            fence = {
+                char: open[1][0], len: open[1].length,
+                standalone: htmlDepth === 0 && (start === i || line[0] !== " "),
+            };
             continue;
         }
         const trimmed = line.trim();

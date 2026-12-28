@@ -98,7 +98,7 @@ export function Modal({
                 aria-label={ariaLabel}
                 aria-describedby={describedBy}
                 tabIndex={-1}
-                className={`relative z-10 min-w-0 min-h-0 max-h-full overflow-x-hidden overflow-y-auto overscroll-contain outline-none bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl animate-fade-in ${panelClassName}`}
+                className={`app-modal relative z-10 min-w-0 min-h-0 max-h-full overflow-x-hidden overflow-y-auto overscroll-contain outline-none bg-[var(--bg-primary)] border border-[var(--border)] rounded-[var(--radius-lg)] shadow-2xl animate-fade-in ${panelClassName}`}
             >
                 {children}
             </div>

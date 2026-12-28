@@ -47,6 +47,10 @@ function getBridge(...methods: (keyof PaperlingBridge)[]): PaperlingBridge | und
     return undefined;
 }
 
+export function canFinishApp(): boolean {
+    return !!getBridge("finishApp");
+}
+
 /** Consume only a handoff the editor finished loading. A newer marker wins. */
 export function acknowledgeOpen(token?: string | null, path?: string): void {
     if (!token?.trim() && !path?.trim()) return;
@@ -58,9 +62,13 @@ export function acknowledgeOpen(token?: string | null, path?: string): void {
  * exposes JavascriptInterface to every frame, so the Activity also asks its
  * top-level page to confirm this one request. A timeout revokes the token,
  * even if native code later resumes. Recheck that the user has not edited
- * while the UI thread was busy. True means the handoff was accepted.
+ * while the UI thread was busy. Commit the decision synchronously, just
+ * before returning true to Android. Dispatch alone cannot release drafts.
  */
-export async function finishApp(stillApproved: () => boolean = () => true): Promise<boolean> {
+export async function finishApp(
+    stillApproved: () => boolean = () => true,
+    onConfirmed?: () => void,
+): Promise<boolean> {
     if (typeof window === "undefined" || window !== window.top) return false;
     const page = window as Window & { __paperlingConfirmFinish?: (token: string) => boolean };
     let dispatch: (token: string) => void;
@@ -73,19 +81,30 @@ export async function finishApp(stillApproved: () => boolean = () => true): Prom
         token = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
     } catch { return false; }
     return new Promise<boolean>((resolve) => {
+        const timeoutMs = 5000;
+        const expiresAt = Date.now() + timeoutMs;
+        let pending = true;
         const end = (accepted: boolean) => {
+            pending = false;
             window.clearTimeout(timer);
             if (page.__paperlingConfirmFinish === confirm) delete page.__paperlingConfirmFinish;
             resolve(accepted);
         };
         const confirm = (requested: string) => {
-            if (requested !== token || page.__paperlingConfirmFinish !== confirm) return false;
+            if (!pending || requested !== token || page.__paperlingConfirmFinish !== confirm) return false;
+            pending = false;
             let accepted = false;
-            try { accepted = stillApproved() === true; } catch { /* keep the editor open */ }
+            try {
+                // A suspended WebView may run native JS before an overdue timer.
+                if (Date.now() < expiresAt && stillApproved() === true) {
+                    onConfirmed?.();
+                    accepted = true;
+                }
+            } catch { /* keep the editor open */ }
             end(accepted);
             return accepted;
         };
-        const timer = window.setTimeout(() => end(false), 5000);
+        const timer = window.setTimeout(() => end(false), timeoutMs);
         page.__paperlingConfirmFinish = confirm;
         try { dispatch(token); } catch { end(false); }
     });
@@ -189,6 +208,11 @@ function downloadsBridge(): PaperlingBridge | undefined {
 
 export function downloadsSaveAvailable(): boolean {
     return !!downloadsBridge();
+}
+
+// Save and export share one native callback. saveToDownloads rechecks it.
+export function downloadsSaveBusy(): boolean {
+  return savePending;
 }
 
 export interface SyncSourceResult {

@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState, useTransition, memo, createContext, useContext } from "react";
 import { flushSync } from "react-dom";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
@@ -24,12 +25,16 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { parseFrontmatter, updateFrontmatterKey, type FrontmatterValue } from "../utils/frontmatter";
 import { IS_MOBILE } from "../utils/platform";
 import { createLocalImageCache } from "../utils/localImageCache";
+import { activeImageRefresh } from "../utils/exportPreview";
+import { errMessage } from "../utils/errors";
+import { fileErrorKind } from "../utils/fileErrors";
 import { writeCleanSelection } from "../utils/previewCopy";
+import { readerCue, type ShownReaderSelection } from "../utils/revealText";
 import { isBottomFraction, lineToOffset, offsetToLine, type AnchorList, type Scroller } from "../utils/scrollSync";
 import { MermaidBlock, isMermaidLanguage } from "./MermaidBlock";
 import { wikilinkLabel } from "../utils/wikilinkAnchor";
 import { isEscaped } from "../utils/editorLinks";
-import remarkNoteSyntax, { stripNoteComments } from "../utils/remarkNoteSyntax";
+import remarkNoteSyntax, { INLINE_PROTECTED_RE, stripNoteComments, WIKILINK_RE } from "../utils/remarkNoteSyntax";
 import { splitMarkdownBlocks, type MarkdownBlock as MarkdownChunk } from "../utils/markdownBlocks";
 import { joinTableTrees, splitLargeTable } from "../utils/largeTables";
 import { FIRST_STEP_CHARS, FIRST_WINDOW, RENDER_ALL_EVENT, WHOLE_NOTE, nextStepChars, visibleBlockCount, widerWindow, type RenderWindow } from "../utils/progressiveBlocks";
@@ -383,7 +388,7 @@ interface MarkdownPreviewProps {
     docSwapId?: number;
     /** The text last selected in the reader and its content-relative source
      *  line (null when cleared), so Ctrl+E can put the caret on it. MODE-03. */
-    onReaderSelection?: (sel: { line: number; text: string } | null) => void;
+    onReaderSelection?: (sel: ShownReaderSelection | null) => void;
 }
 
 /** Jumps instead of gliding for someone who asked Windows for less motion. */
@@ -391,11 +396,6 @@ const scrollMotion = (): ScrollBehavior =>
     window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
 
 /* ---------- Wikilink pre-processing (NAV-08) ---------- */
-
-const WIKILINK_RE = /(!?)\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]/g;
-// One capture group → String.split keeps protected spans at odd indices:
-// code spans, single-line $$…$$ and inline $…$ are literal text, never links.
-const INLINE_PROTECTED_RE = /(`+[^`]*`+|\$\$[^$]*\$\$|\$[^$\n]+\$)/;
 
 function parseEmbedSize(raw: string): { width: number; height?: number } | null {
     const match = /^(\d{1,4})(?:x(\d{1,4}))?$/i.exec(raw.trim());
@@ -502,7 +502,14 @@ const getCachedLocalImageUrl = createLocalImageCache({
             // mtime", not a crash: the cached copy stays and the read below
             // still reports a genuinely missing file.
             (info) => info?.modified ?? null,
-            () => null,
+            (error: unknown) => {
+                // A confirmed deletion or access refusal must not leave the
+                // old picture eligible for export. Preserve the unknown-time
+                // fallback for providers that cannot supply metadata.
+                const kind = fileErrorKind(errMessage(error));
+                if (kind === "missing" || kind === "denied") throw error;
+                return null;
+            },
         ),
     // Read via the validated Rust command (containment + symlink-safe) instead
     // of the broad plugin-fs readFile. Returns an ArrayBuffer
@@ -511,6 +518,7 @@ const getCachedLocalImageUrl = createLocalImageCache({
     createUrl: (blob) => URL.createObjectURL(blob),
     revokeUrl: (url) => URL.revokeObjectURL(url),
     statTtlMs: 2000,
+    now: () => Date.now(),
     preferEvictUnretained: true,
 });
 
@@ -521,7 +529,7 @@ const imageVisibilityCallbacks = new Map<Element, () => void>();
 let imageIO: IntersectionObserver | null = null;
 const imageFocusSubscribers = new Set<() => void>();
 const imageRemoteToggleSubscribers = new Set<() => void>();
-const imageForceLoadSubscribers = new Set<() => void>();
+const imageForceLoadSubscribers = new Set<(refresh?: symbol) => void>();
 let imageWindowListenersBound = false;
 
 const dispatchImageFocus = () => {
@@ -530,8 +538,17 @@ const dispatchImageFocus = () => {
 const dispatchImageRemoteToggle = () => {
     for (const cb of imageRemoteToggleSubscribers) cb();
 };
-const dispatchImageForceLoad = () => {
-    for (const cb of imageForceLoadSubscribers) cb();
+const dispatchImageForceLoad = (event: Event) => {
+    // All copies share one disk read per explicit export. Ordinary polling
+    // and beforeprint still only wake images that have not loaded.
+    const detail = event instanceof CustomEvent ? event.detail : null;
+    const recheck = detail?.recheckLocal === true
+        ? (typeof detail.refresh === "symbol" ? detail.refresh : Symbol()) : undefined;
+    const wake = () => { for (const cb of imageForceLoadSubscribers) cb(recheck); };
+    // Mark the previous pictures and failures pending in one commit before
+    // export can sample the DOM. Disk IPC and image decoding stay async.
+    if (recheck) flushSync(wake);
+    else wake();
 };
 
 function bindImageWindowListeners() {
@@ -558,7 +575,7 @@ function maybeUnbindImageWindowListeners() {
     }
 }
 
-function subscribeImageWindowEvents(onRemoteToggle: () => void, onFocus: () => void, onForceLoad: () => void): () => void {
+function subscribeImageWindowEvents(onRemoteToggle: () => void, onFocus: () => void, onForceLoad: (refresh?: symbol) => void): () => void {
     bindImageWindowListeners();
     imageRemoteToggleSubscribers.add(onRemoteToggle);
     imageFocusSubscribers.add(onFocus);
@@ -639,12 +656,20 @@ export function decodeMarkdownPath(path: string): string {
 function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string; baseDir: string | null } & React.ImgHTMLAttributes<HTMLImageElement>) {
     useContext(LanguageContext);
     const linked = useContext(InsideLinkContext);
-    const [imageSrc, setImageSrc] = useState<string>('');
-    const [error, setError] = useState(false);
+    type ImageResult = {
+        key: string;
+        tick: number;
+        url: string;
+        error: "placeholder" | "local" | null;
+    };
+    const [result, setResult] = useState<ImageResult | null>(null);
     const [remoteEnabled, setRemoteEnabled] = useState(getRemoteImages);
     const [approvedSrc, setApprovedSrc] = useState<string | null>(null);
     const [inView, setInView] = useState(() => typeof IntersectionObserver === "undefined");
-    const placeholderRef = useRef<HTMLSpanElement>(null);
+    // EXPORT-17. The placeholder, image and failure span all belong to the
+    // same export. Keep its body identifiable across those DOM replacements.
+    const imageNode = useRef<Element | null>(null);
+    const rememberNode = useCallback((node: Element | null) => { imageNode.current = node; }, []);
     const remote = /^https:\/\//i.test(src);
     const blocked = remote && !remoteEnabled && approvedSrc !== src;
 
@@ -652,27 +677,31 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
     // the document's own focus-time external-change check. IMG-04.
     // Shared window listeners (PERF-B3): N images register 1 set of listeners.
     const [refreshTick, setRefreshTick] = useState(0);
-    useEffect(
+    const forceRead = useRef<symbol | undefined>(undefined);
+    const local = !!src && !!baseDir && !remote && !/^data:image\//i.test(src);
+    // Subscribe in the same commit as the placeholder. An export of an
+    // already rendered note can start before passive image effects run.
+    useLayoutEffect(
         () =>
             subscribeImageWindowEvents(
                 () => { setRemoteEnabled(getRemoteImages()); setApprovedSrc(null); },
-                () => setRefreshTick((n) => n + 1),
-                () => setInView(true),
+                () => {
+                    // Focus can retry a network failure or recheck a file, but
+                    // inline bytes cannot change without a new source. Never
+                    // restart a failed image during capture. EXPORT-17.
+                    if ((local || remote) && !activeImageRefresh(imageNode.current)) {
+                        setRefreshTick((n) => n + 1);
+                    }
+                },
+                (recheck) => {
+                    setInView(true);
+                    if (!recheck || !local) return;
+                    forceRead.current = recheck;
+                    setRefreshTick((n) => n + 1);
+                },
             ),
-        [],
+        [local, remote],
     );
-
-    useEffect(() => {
-        if (inView) return;
-        const el = placeholderRef.current;
-        if (!el) return;
-        return observeImageVisibility(el, () => setInView(true));
-    }, [inView, blocked, error, imageSrc]);
-
-    // Only a different image (or base folder) clears what is shown; a refresh
-    // keeps the current picture up until the re-checked one is ready, so a
-    // focus doesn't flash every image back to its loading skeleton.
-    const shownKeyRef = useRef<string | null>(null);
 
     // Strip optional `#w=...(&h=...)` embed sizing fragment from `wikilink:`
     // images (`![[img.png|300]]` / `![[img.png|300x200]]`) before loading.
@@ -685,16 +714,26 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
     const rawPath = isWikilink
         ? (wikilinkSizeMatch ? src.slice("wikilink:".length, wikilinkSizeMatch.index) : src.slice("wikilink:".length))
         : src;
-    const cacheSrc = isWikilink ? `wikilink:${rawPath}` : src;
+    const cacheSrc = `${baseDir}\u0000${src}\u0000${blocked}`;
+    const shown = result?.key === cacheSrc ? result : null;
+    const imageSrc = shown?.url ?? "";
+    const error = shown?.error;
 
     useEffect(() => {
-        const shownKey = `${baseDir}\u0000${cacheSrc}\u0000${blocked}`;
-        if (shownKeyRef.current !== shownKey) {
-            shownKeyRef.current = shownKey;
-            setImageSrc("");
-            setError(false);
-        }
-        if (!src) { setError(true); return; } // `![]()`: nothing will ever arrive
+        if (inView || error || imageSrc) return;
+        const el = imageNode.current;
+        if (!el) return;
+        return observeImageVisibility(el, () => setInView(true));
+    }, [inView, blocked, error, imageSrc]);
+
+    useEffect(() => {
+        // EXPORT-17. Discard the old result on a source change. On focus keep
+        // the current picture visible, but only the new lookup can settle it.
+        setResult((old) => old?.key === cacheSrc ? old : null);
+        const setImageSrc = (url: string, error: ImageResult["error"] = null) => {
+            setResult({ key: cacheSrc, tick: refreshTick, url, error });
+        };
+        if (!src) { setImageSrc("", "placeholder"); return; } // `![]()`: nothing will ever arrive
         if (blocked) return;
 
         // `![[image.png]]` embeds arrive pre-rewritten to wikilink: scheme —
@@ -707,14 +746,19 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
         // early-return left them as an eternal loading skeleton. Keep `wikilink:`
         // out of this passthrough so `![[https://...]]` cannot smuggle a remote URL.
         if (!isWikilink && (/^https:\/\//i.test(rawPath) || /^data:image\//i.test(rawPath))) {
+            // A queued render can miss the toggle before it subscribes. Recheck
+            // immediately before supplying a URL, preserving one-picture opt-ins.
+            if (remote && approvedSrc !== src && !getRemoteImages()) {
+                setRemoteEnabled(false);
+                return;
+            }
             setImageSrc(src);
-            setError(false);
             return;
         }
 
         if (!baseDir) {
             // A relative path with no base directory can never resolve.
-            setError(true);
+            setImageSrc("", "placeholder");
             return;
         }
 
@@ -726,7 +770,7 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
         // Decode exactly once before rejecting schemes, traversal and
         // control characters, including encoded equivalents.
         if (/[:\u0000-\u001f]/.test(cleanPath) || isUnsafeRelativePath(cleanPath)) {
-            setError(true);
+            setImageSrc("", "placeholder");
             return;
         }
 
@@ -740,16 +784,17 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
         let cancelled = false;
         // baseDir + cleanPath are joined + validated in the Rust read_image_file
         // command; we no longer build an absolute path on the JS side.
-        getCachedLocalImageUrl(baseDir, cleanPath, mimeType)
+        // A late mount or a previously queued focus update still belongs
+        // to this export, even when a previous note cached the same path.
+        const fresh = forceRead.current ?? activeImageRefresh(imageNode.current);
+        forceRead.current = undefined;
+        getCachedLocalImageUrl(baseDir, cleanPath, mimeType, fresh)
             .then((url) => {
-                if (!cancelled) {
-                    setImageSrc(url);
-                    setError(false);
-                }
+                if (!cancelled) setImageSrc(url);
             })
             .catch((err) => {
                 if (!cancelled) console.warn("Failed to load local image", err instanceof Error ? err.name : "unavailable");
-                if (!cancelled) setError(true);
+                if (!cancelled) setImageSrc("", "local");
             });
 
         return () => {
@@ -757,7 +802,7 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
             // Don't revoke the URL — the cache owns it. Cache eviction handles
             // revocation when the entry is pushed out by LRU pressure.
         };
-    }, [src, cacheSrc, rawPath, isWikilink, baseDir, blocked, refreshTick, inView]);
+    }, [src, cacheSrc, rawPath, isWikilink, baseDir, blocked, remote, approvedSrc, refreshTick, inView]);
 
     // Hold a retain reference on cached blob URLs while this <img> displays them,
     // so LRU eviction doesn't revoke a URL that is still mounted.
@@ -776,22 +821,26 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
         </span>
     );
 
-    // The new source can be committed before the load effect runs. Never
-    // display or export the previous note's image in that intermediate frame.
-    const matchesSource = shownKeyRef.current === `${baseDir}\u0000${cacheSrc}\u0000${blocked}`;
-    if (matchesSource && error) {
+    // A stale error must not reject a retry, and a stale success must
+    // not export old bytes. Only local reads need this extra pending state.
+    const checking = shown?.tick !== refreshTick && (error === "local" || imageSrc.startsWith("blob:"));
+    if (error) {
         return (
             // Spans, not divs: an image sits inside its paragraph, and a <div>
             // in a <p> is invalid HTML that React warns about on every render.
-            <span className="block my-4 p-4 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-secondary)] text-[var(--text-secondary)] text-sm">
-                {t("preview.imageFailed", { name: isWikilink ? decodeMarkdownPath(rawPath) : src })}
+            <span ref={rememberNode} data-pending={checking ? "" : undefined}
+                  data-export-error={!checking && error === "local" ? "local-image" : undefined}
+                  className="block my-4 p-4 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-secondary)] text-[var(--text-secondary)] text-sm">
+                {t("preview.imageFailed", {
+                    name: /^data:image\//i.test(src) ? alt || "data:image" : isWikilink ? decodeMarkdownPath(rawPath) : src,
+                })}
             </span>
         );
     }
 
-    if (!matchesSource || !imageSrc) {
+    if (!imageSrc) {
         return (
-            <span ref={placeholderRef} data-pending="" className="block my-4 p-4 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-secondary)] animate-pulse">
+            <span ref={rememberNode} data-pending="" className="block my-4 p-4 border border-[var(--border-subtle)] rounded-lg bg-[var(--bg-secondary)] animate-pulse">
                 <span className="block h-32 bg-[var(--bg-tertiary)] rounded"></span>
             </span>
         );
@@ -799,9 +848,11 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
 
     return (
         <img
+            key={imageSrc}
             src={imageSrc}
             alt={alt}
             {...props}
+            ref={rememberNode}
             style={{
                 ...(props.style ?? {}),
                 ...(validEmbedWidth ? { width: `${validEmbedWidth}px` } : {}),
@@ -810,7 +861,10 @@ function LocalImage({ src, alt, baseDir, ...props }: { src: string; alt: string;
             data-remote-approved={remote && approvedSrc === src ? "" : undefined}
             referrerPolicy="no-referrer"
             loading="lazy"
-            onError={() => setError(true)}
+            data-pending={checking ? "" : undefined}
+            onError={() => setResult((old) => old?.key === cacheSrc && old.url === imageSrc
+                ? { ...old, url: "", error: /^(?:blob:|data:image\/)/i.test(imageSrc) ? "local" : "placeholder" }
+                : old)}
             className={`max-w-full ${validEmbedHeight ? "" : "h-auto "}rounded-lg my-4 cursor-zoom-in transition-transform hover:scale-[1.01]`}
             {...(!linked && {
                 role: "button",
@@ -1078,9 +1132,9 @@ function FrontmatterCard({
                                     type="button"
                                     onClick={() => updateKey(k, v.filter((_, idx) => idx !== i))}
                                     aria-label={t("preview.removeValue", { value: item })}
-                                    className="shrink-0 min-w-7 min-h-7 opacity-75 hover:opacity-100 focus-visible:opacity-100"
+                                    className="panel-close shrink-0 min-w-7 min-h-7 opacity-75 hover:opacity-100 focus-visible:opacity-100"
                                 >
-                                    <span aria-hidden="true" className="material-symbols-outlined text-[12px]">close</span>
+                                    <CloseIcon size={16} />
                                 </button>
                             )}
                         </span>
@@ -1324,8 +1378,8 @@ function AnchorRenderer({ href, children: content, node: _node, ...rest }: React
             <a
                 {...rest}
                 href="#"
-                // Marker for the exporter, which turns wikilinks into
-                // plain text (they're meaningless outside the app).
+                // Copy and export remove the internal target but keep
+                // the label's formatting and pictures.
                 data-wikilink={target}
                 onClick={(e) => {
                     e.preventDefault();
@@ -1829,7 +1883,10 @@ function MarkdownPreviewImpl({
     useEffect(() => {
         if (!zoomImage && !readerEditing) return;
         const back = (event: Event) => {
-            if (event.defaultPrevented) return;
+            if (event.defaultPrevented || (!zoomImage && IS_MOBILE && document.querySelector("[data-panel]"))) return;
+            // FIND-24. The phone shell closes Find after higher overlays.
+            // A zoomed image is above it, the Reader session is underneath.
+            if (!zoomImage && document.querySelector('.find-bar[role="dialog"]')) return;
             event.preventDefault();
             if (zoomImage) setZoomImage(null);
             else if (readerLink !== null) setReaderLink(null);
@@ -2452,7 +2509,10 @@ function MarkdownPreviewImpl({
                 onReaderSelectionRef.current?.(null);
                 return;
             }
-            onReaderSelectionRef.current?.({ line: sourceLineOf(block) + fmOffsetRef.current, text });
+            const line = sourceLineOf(block) + fmOffsetRef.current;
+            const span = Number(block.getAttribute("data-source-end-line")) - Number(block.getAttribute("data-source-line"));
+            const cue = readerFrozenRef.current ? null : readerCue(range, text, line + Math.max(0, span));
+            onReaderSelectionRef.current?.({ line, text, cue, source: renderedContentRef.current });
         };
         document.addEventListener("selectionchange", onChange);
         return () => document.removeEventListener("selectionchange", onChange);
@@ -2677,9 +2737,9 @@ function MarkdownPreviewImpl({
                         onClick={() => setZoomImage(null)}
                         ref={closeZoomRef}
                         aria-label={t("preview.closeImage")}
-                        className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center backdrop-blur"
+                        className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/10 hover:bg-white/30 active:bg-white/45 active:ring-2 active:ring-white text-white flex items-center justify-center backdrop-blur"
                     >
-                        <span aria-hidden="true" className="material-symbols-outlined text-[20px]">close</span>
+                        <CloseIcon size={20} />
                     </button>
                 </div>
             )}

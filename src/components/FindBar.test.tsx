@@ -2,6 +2,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, act, fireEvent, cleanup } from "@testing-library/react";
 import { FindBar, type FindController, type FindResult } from "./FindBar";
 
+const platform = vi.hoisted(() => ({ IS_MOBILE: false }));
+vi.mock("../utils/platform", async (original) => ({
+    ...await original<typeof import("../utils/platform")>(),
+    get IS_MOBILE() { return platform.IS_MOBILE; },
+}));
+
 // A recording mock controller. `results` maps a query to the match set it finds
 // so tests can assert what got searched/painted without a real editor or DOM.
 function mockController(over: Partial<FindController> = {}): FindController & {
@@ -30,7 +36,7 @@ function mockController(over: Partial<FindController> = {}): FindController & {
 
 describe("FindBar", () => {
     beforeEach(() => { localStorage.clear(); vi.useFakeTimers(); });
-    afterEach(() => { cleanup(); vi.useRealTimers(); });
+    afterEach(() => { cleanup(); vi.useRealTimers(); platform.IS_MOBILE = false; });
 
     const type = (value: string) =>
         act(() => { fireEvent.change(screen.getByLabelText("Find text"), { target: { value } }); });
@@ -210,6 +216,79 @@ describe("FindBar", () => {
         expect(c.calls).toContain("clear");
     });
 
+    it("keeps Close beside the phone query, with one live count by the navigation buttons", () => {
+        platform.IS_MOBILE = true;
+        const onClose = vi.fn();
+        const c = mockController({ supportsReplace: true, supportsRegex: true });
+        render(<FindBar isOpen initialMode="replace" controller={c} revision={0} onClose={onClose} />);
+        type("a");
+        act(() => { vi.advanceTimersByTime(100); });
+        const query = screen.getByLabelText("Find text");
+        const close = screen.getByRole("button", { name: "Close find" });
+        const next = screen.getByRole("button", { name: "Next match" });
+        const count = screen.getByRole("status");
+        expect(screen.getByRole("dialog").style.maxWidth).toBe("");
+        expect(query.nextElementSibling).toBe(close);
+        expect(close.tabIndex).toBe(0);
+        expect(count.parentElement).toBe(next.parentElement);
+        expect(count.parentElement).not.toBe(query.parentElement);
+        expect(count).toHaveTextContent("1 of 3");
+        fireEvent.click(next);
+        expect(count).toHaveTextContent("2 of 3");
+        fireEvent.keyDown(screen.getByLabelText("Replace with"), { key: "Escape" });
+        expect(onClose).toHaveBeenCalledOnce();
+    });
+
+    it("keeps phone input and selection when tapping Find tools and returns from a collapsed replacement", () => {
+        platform.IS_MOBILE = true;
+        const c = mockController({ supportsReplace: true, supportsRegex: true });
+        render(<FindBar isOpen initialMode="replace" controller={c} revision={0} onClose={() => {}} />);
+        type("a");
+        act(() => { vi.advanceTimersByTime(100); });
+        const query = screen.getByLabelText("Find text") as HTMLInputElement;
+        const replacement = screen.getByLabelText("Replace with");
+        const next = screen.getByRole("button", { name: "Next match" });
+        expect(query).toHaveFocus();
+        query.select();
+        expect(fireEvent.mouseDown(next.querySelector("span")!)).toBe(false);
+        fireEvent.click(next);
+        expect(screen.getByRole("status")).toHaveTextContent("2 of 3");
+        expect(query).toHaveFocus();
+        expect([query.selectionStart, query.selectionEnd]).toEqual([0, 1]);
+
+        expect(fireEvent.mouseDown(replacement)).toBe(true);
+        replacement.focus();
+        fireEvent.change(replacement, { target: { value: "draft" } });
+        const hide = screen.getByLabelText("Hide replace");
+        expect(fireEvent.mouseDown(hide)).toBe(false);
+        fireEvent.click(hide);
+        expect(query).toHaveFocus();
+        fireEvent.click(screen.getByLabelText("Show replace"));
+        expect(screen.getByLabelText("Replace with")).toHaveValue("draft");
+
+        next.focus();
+        expect(fireEvent.mouseDown(hide)).toBe(true);
+        expect(next).toHaveFocus();
+    });
+
+    it("leaves desktop Find button focus to the browser", () => {
+        render(<FindBar isOpen controller={mockController()} revision={0} onClose={() => {}} />);
+        expect(screen.getByLabelText("Find text")).toHaveFocus();
+        expect(fireEvent.mouseDown(screen.getByTitle("Match case"))).toBe(true);
+    });
+
+    it("includes the visible Aa in the spoken toggle name and switches case sensitivity", () => {
+        const c = mockController();
+        render(<FindBar isOpen controller={c} revision={0} onClose={() => {}} />);
+        const toggle = screen.getByRole("button", { name: "Match case (Aa)", pressed: false });
+        expect(toggle).toHaveTextContent("Aa");
+        type("A");
+        fireEvent.click(toggle);
+        act(() => { vi.advanceTimersByTime(100); });
+        expect(toggle).toHaveAttribute("aria-pressed", "true");
+        expect(c.search).toHaveBeenLastCalledWith("A", { caseSensitive: true, regex: false });
+    });
+
     it("hides replace and regex when the controller doesn't support them", () => {
         const c = mockController({ supportsReplace: false, supportsRegex: false });
         render(<FindBar isOpen controller={c} revision={0} onClose={() => {}} />);
@@ -276,7 +355,8 @@ describe("findSeedFromSelection", () => {
 });
 
 describe("slow patterns and button keys", () => {
-    afterEach(cleanup);
+    beforeEach(() => { localStorage.clear(); });
+    afterEach(() => { cleanup(); localStorage.clear(); });
     const controller = (over: Partial<FindController>): FindController => ({
         supportsReplace: true, supportsRegex: true, isValidPattern: () => true,
         search: vi.fn(() => ({ count: 2, activeIndex: 0 })), setActive: vi.fn(), clear: vi.fn(), ...over,

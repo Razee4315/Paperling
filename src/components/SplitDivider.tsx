@@ -1,14 +1,12 @@
 import { memo, useCallback, useEffect, useRef } from "react";
 import { useI18n } from "../i18n";
+import { clampRatio, MAX_RATIO, MIN_RATIO } from "../utils/splitRatio";
 
 interface SplitDividerProps {
     onDrag: (ratio: number) => void;
     ratio?: number;
     containerRef: React.RefObject<HTMLElement | null>;
 }
-
-const MIN_RATIO = 0.2;
-const MAX_RATIO = 0.8;
 
 /**
  * The panes' flex-basis percentages resolve against the container's CONTENT
@@ -23,9 +21,6 @@ export function contentBox(el: HTMLElement): { left: number; width: number } {
     const pr = parseFloat(cs.paddingRight) || 0;
     return { left: rect.left + pl, width: Math.max(1, rect.width - pl - pr) };
 }
-
-const clampRatio = (value: number) =>
-    Number.isFinite(value) ? Math.max(MIN_RATIO, Math.min(MAX_RATIO, value)) : 0.5;
 
 export const SplitDivider = memo(function SplitDivider({ onDrag, containerRef, ratio = 0.5 }: SplitDividerProps) {
     const { t } = useI18n();

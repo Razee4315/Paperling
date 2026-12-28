@@ -25,7 +25,7 @@
         # result is pinned by hash). Add a platform by building once and
         # copying the `got: sha256-...` line nix prints.
         bunDepsHashes = {
-          x86_64-linux = "sha256-qDsrSbaut32iRR6JdsBZ75gfXDOzJgcIQhWNWPYpV0U=";
+          x86_64-linux = "sha256-cJ/pMVoUO67fNu7mMhqoQVnjDmNBU87WXuCAp+UCY6o=";
         };
 
         # Dependency fetch (fixed-output, so the sandbox grants network).
@@ -111,6 +111,9 @@
           # The Rust crate lives in src-tauri with its own Cargo.lock.
           sourceRoot = "source/src-tauri";
           cargoLock.lockFile = ./src-tauri/Cargo.lock;
+          # Direct Cargo builds skip the desktop CLI. Enable its packaging
+          # feature so the window uses the embedded site even without Vite.
+          buildFeatures = [ "tauri/custom-protocol" ];
 
           nativeBuildInputs = with pkgs;
             [

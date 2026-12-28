@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { attachFocusTrap, dismissOnEscape } from "../utils/focusTrap";
@@ -25,10 +26,13 @@ interface CommandPaletteProps {
     isOpen: boolean;
     items: PaletteCommand[];
     onClose: () => void;
+    /** Runs in the same flush as dismissal, only for a committed selection. */
+    onBeforeRun?: (id: string) => void;
     /** Text to start with, e.g. ":" for go-to-line (Ctrl+G). */
     initialQuery?: string;
     /** Total lines in the open document, for the ":N" go-to-line mode. */
     lineCount?: number;
+    onGoToLine?: (line: number) => void;
 }
 
 const MAX_RENDERED_RESULTS = 120;
@@ -208,13 +212,13 @@ function isShortcutHint(hint: string): boolean {
     return /^(Ctrl|Alt|Shift|⌘|Meta)\+|^(Ctrl|Alt|Shift|⌘|Meta)$|^F\d{1,2}$/.test(hint.trim());
 }
 
-export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery, lineCount }: CommandPaletteProps) {
-    const { t, locale } = useI18n();
+export function CommandPalette({ isOpen, items: rawItems, onClose, onBeforeRun, initialQuery, lineCount, onGoToLine }: CommandPaletteProps) {
+    const { t, locale, revision } = useI18n();
     const items = useMemo(
         () => (isOpen ? rawItems.map((it) => localizeCommand(it, t)) : rawItems),
-        // `t` never changes identity; `locale` is what makes this recompute.
+        // Both a language change and its later dictionary arrival update the rows.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [isOpen, rawItems, t, locale],
+        [isOpen, rawItems, t, locale, revision],
     );
     const [query, setQuery] = useState("");
     const [activeId, setActiveId] = useState<string | null>(null);
@@ -259,7 +263,7 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
         if (query.startsWith(":")) {
             const digits = query.slice(1).trim();
             const n = Number(digits);
-            const valid = /^\d+$/.test(digits) && Number.isSafeInteger(n) && n >= 1;
+            const valid = !!onGoToLine && /^\d+$/.test(digits) && Number.isSafeInteger(n) && n >= 1;
             const line = valid ? Math.min(n, Math.max(1, lineCount ?? Infinity)) : 0;
             return [{
                 id: "goto.line",
@@ -270,7 +274,7 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
                 section: t("palette.goToLine"),
                 icon: "move_down",
                 run: () => {
-                    if (valid) window.dispatchEvent(new CustomEvent("paperling:goto-line", { detail: { line } }));
+                    if (valid) onGoToLine?.(line);
                 },
             }];
         }
@@ -283,7 +287,7 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
         }
         scored.sort((a, b) => a.score - b.score);
         return scored.map((r) => r.item);
-    }, [items, query, preparedQuery, isOpen, lineCount, t, locale]);
+    }, [items, query, preparedQuery, isOpen, lineCount, onGoToLine, t, locale]);
 
     const visibleRanked = useMemo(
         () => (ranked.length > MAX_RENDERED_RESULTS ? ranked.slice(0, MAX_RENDERED_RESULTS) : ranked),
@@ -311,9 +315,12 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
         // PAL-08. Release the focus trap first. Otherwise its cleanup
         // restores the old trigger over a command that synchronously
         // focuses the document, Find, or a newly opened control.
-        flushSync(onCloseRef.current);
+        flushSync(() => {
+            onCloseRef.current();
+            onBeforeRun?.(cmd.id);
+        });
         cmd.run();
-    }, []);
+    }, [onBeforeRun]);
 
     // Visual render order matches `grouped`, not global score-sorted `ranked`,
     // so keyboard navigation & Enter stay aligned with the highlighted row.
@@ -385,8 +392,8 @@ export function CommandPalette({ isOpen, items: rawItems, onClose, initialQuery,
                         className="flex-1 min-w-0 bg-transparent text-[var(--text-primary)] outline-none text-sm placeholder:text-[var(--text-muted)]"
                     />
                     <button type="button" title={t("common.close")} aria-label={t("common.close")} onClick={onClose}
-                        className="min-w-9 min-h-9 flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] rounded">
-                        {IS_TOUCH ? <span aria-hidden="true" className="material-symbols-outlined">close</span> :
+                        className="panel-close min-w-9 min-h-9 flex items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] rounded">
+                        {IS_TOUCH ? <CloseIcon size={20} /> :
                             <kbd className="px-1.5 py-0.5 text-[11px] font-mono rounded border border-[var(--border)] bg-[var(--bg-input)]">Esc</kbd>}
                     </button>
                 </div>

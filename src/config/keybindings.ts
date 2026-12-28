@@ -116,6 +116,7 @@ const tabOwner: Partial<Record<BindingId, "nextTab" | "prevTab">> = {
     nextTabPage: "nextTab", nextTabAlt: "nextTab",
     prevTabPage: "prevTab", prevTabAlt: "prevTab",
 };
+const tabAliases = Object.keys(tabOwner) as BindingId[];
 
 function unavailable(id: BindingId): boolean {
     return (IS_MOBILE && id === "toggleSplit") ||
@@ -179,14 +180,21 @@ function loadOverrides(): Partial<Record<BindingId, BindingOverride>> {
 /** The effective binding: the user's override, else the default (null when disabled/unbound). */
 export function getBinding(id: BindingId): Binding | null {
     const owner = tabOwner[id];
-    if (unavailable(id) || (owner && isOverridden(owner))) return null;
-    const over = overrides[id];
+    if (unavailable(id) || (owner && effectiveOverrides[owner] !== undefined)) return null;
+    const over = effectiveOverrides[id];
     if (over === false) return null;
     return over ?? BINDINGS[id];
 }
 
+// SHC-21. A legacy alias can have its own saved customization. Surface
+// Reset on its visible command without suppressing the other tab keys.
+function hasTabOverride(id: BindingId): boolean {
+    return (id === "nextTab" || id === "prevTab") &&
+        tabAliases.some((alias) => tabOwner[alias] === id && effectiveOverrides[alias] !== undefined);
+}
+
 export function isOverridden(id: BindingId): boolean {
-    return overrides[id] !== undefined;
+    return effectiveOverrides[id] !== undefined || hasTabOverride(id);
 }
 
 export function isDisabled(id: BindingId): boolean {
@@ -194,6 +202,8 @@ export function isDisabled(id: BindingId): boolean {
 }
 
 function persistOverrides() {
+    // A different command may just have released a previously taken alias.
+    normalizeOverrides();
     try {
         localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
     } catch {
@@ -202,12 +212,18 @@ function persistOverrides() {
     if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("paperling:keybindings-changed"));
 }
 
-/** Rebind a command; null restores its default. */
+/** Recording the primary default also restores its secondary shortcuts. */
 export function setBindingOverride(id: BindingId, binding: Binding | null): void {
     if (binding && isReservedCombo(binding)) return;
     const next = { ...overrides };
-    if (binding) next[id] = binding;
-    else delete next[id];
+    if (binding && !isDefaultBinding(id, binding)) next[id] = binding;
+    else {
+        if (defaultConflict(id)) return;
+        delete next[id];
+        for (const alias of tabAliases) {
+            if (tabOwner[alias] === id) delete next[alias];
+        }
+    }
     overrides = next;
     persistOverrides();
 }
@@ -229,6 +245,7 @@ export function resetAllBindings(): void {
 /** Test-only: re-read overrides from storage. */
 export function __reloadBindingOverrides(): void {
     overrides = loadOverrides();
+    normalizeOverrides();
 }
 
 // SHC-14. The recorder emits mod for Ctrl on Windows/Linux. Several
@@ -241,6 +258,11 @@ const sameCombo = (a: Binding, b: Binding) =>
     !!a.alt === !!b.alt &&
     (isSymbolKey(a.key) || !!a.shift === !!b.shift);
 
+export function isDefaultBinding(id: BindingId, binding: Binding): boolean {
+    const primary = BINDINGS[id];
+    return !!primary && sameCombo(primary, binding);
+}
+
 /** Commands outside the configurable registry still own their shortcuts. */
 export function isReservedCombo(binding: Binding): boolean {
     const key = binding.key.toLowerCase();
@@ -251,9 +273,10 @@ export function isReservedCombo(binding: Binding): boolean {
     return !isMac && sameCombo(binding, { key: "F4", alt: true });
 }
 
-// Storage validation calls isReservedCombo → sameCombo. Initialize the
-// overrides only once both comparison helpers above are available.
-let overrides: Partial<Record<BindingId, BindingOverride>> = loadOverrides();
+let overrides = loadOverrides();
+// SHC-22. A restored default can be unavailable until another command
+// releases it. Keep these temporary restrictions out of saved preferences.
+let effectiveOverrides = overrides;
 
 /** Another command already using this combo (effective bindings + active aliases), if any. */
 export function findConflict(id: BindingId, binding: Binding): BindingId | null {
@@ -271,11 +294,10 @@ export function findConflict(id: BindingId, binding: Binding): BindingId | null 
 /** A reset also restores aliases such as F1. Warn if one was reassigned. */
 export function defaultConflict(id: BindingId): { binding: Binding; conflict: BindingId } | null {
     const defaults: Array<Binding | null> = [BINDINGS[id], ...(ALIASES[id] ?? [])];
-    // Resetting a tab command also brings back its platform aliases.
-    for (const alias of Object.keys(tabOwner) as BindingId[]) {
-        if (tabOwner[alias] !== id || unavailable(alias)) continue;
-        const binding = overrides[alias] ?? BINDINGS[alias];
-        if (binding) defaults.push(binding);
+    // Restoring the owner clears old per-alias overrides. Check the
+    // actual defaults that will become active, including disabled keys.
+    for (const alias of tabAliases) {
+        if (tabOwner[alias] === id && !unavailable(alias)) defaults.push(BINDINGS[alias]);
     }
     for (const binding of defaults) {
         if (!binding) continue;
@@ -284,6 +306,54 @@ export function defaultConflict(id: BindingId): { binding: Binding; conflict: Bi
     }
     return null;
 }
+
+// Compare against the complete map, independent of storage key order.
+// Older recorders saved even the primary default. Keep it if deleting it
+// would reclaim another command's shortcut or revive a hidden custom key.
+// Reading settings never rewrites storage.
+function normalizeOverrides() {
+    effectiveOverrides = overrides;
+    // A redundant child entry must not hide a redundant parent entry.
+    for (const alias of tabAliases) {
+        const binding = overrides[alias];
+        if (binding && isDefaultBinding(alias, binding)) delete overrides[alias];
+    }
+    for (const id of Object.keys(overrides) as BindingId[]) {
+        const binding = overrides[id];
+        if (binding && isDefaultBinding(id, binding) && !hasTabOverride(id) && !defaultConflict(id)) {
+            delete overrides[id];
+        }
+    }
+
+    // Rejecting a reserved or malformed shortcut can revive its primary
+    // and aliases underneath a valid assignment. Preserve that assignment,
+    // even when the restored command had no surviving entry in storage.
+    if (!Object.keys(overrides).length) return;
+    effectiveOverrides = { ...overrides };
+    const ids = Object.keys(BINDINGS) as BindingId[];
+    // SHC-23. Visible assignments outrank legacy tab keys that become
+    // active again. Resolve aliases that disable the opposite direction
+    // first, so its inactive keys cannot claim an unrelated shortcut.
+    // Registry order breaks a reciprocal claim independently of storage.
+    const visible = ids.filter((id) => !tabOwner[id]);
+    const linked = tabAliases.filter((id) => {
+        const binding = overrides[id];
+        const other = tabOwner[id] === "nextTab" ? "prevTab" : "nextTab";
+        return binding && isDefaultBinding(other, binding);
+    });
+    for (const source of [...visible, ...linked, ...tabAliases.filter((id) => !linked.includes(id))]) {
+        const assigned = getBinding(source);
+        if (!assigned || isDefaultBinding(source, assigned)) continue;
+        for (const id of ids) {
+            if (source === id || tabOwner[source] === id) continue;
+            const primary = getBinding(id);
+            if (!primary || (!tabOwner[id] && !isDefaultBinding(id, primary))) continue;
+            if (sameCombo(primary, assigned)) effectiveOverrides[id] = false;
+            else if (ALIASES[id]?.some((alias) => sameCombo(alias, assigned))) effectiveOverrides[id] = primary;
+        }
+    }
+}
+normalizeOverrides();
 
 const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "OS", "AltGraph", "CapsLock", "Dead", "Process", "Unidentified"]);
 

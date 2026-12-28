@@ -1,12 +1,23 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { parseFrontmatter } from "../utils/frontmatter";
 import { matchesBinding, isMac } from "../config/keybindings";
-import { applyReaderChange, applyReaderEdit, computeLineStarts, preloadReaderConverter, readerChange, readerEditRange, readerHtmlToMarkdown, readerIslands, READER_ISLAND_ATTR, type ReaderChange, type ReaderEditRange, type ReaderIsland, type ReaderIslandKind } from "../utils/readerEdits";
+import { applyReaderChange, applyReaderEdit, computeLineStarts, preloadReaderConverter, readerChange, readerEditRange, readerHtmlToMarkdown, readerIslands, rememberReaderHistory, trimReaderUndo, READER_HISTORY_UNITS, READER_ISLAND_ATTR, type ReaderChange, type ReaderEditRange, type ReaderIsland, type ReaderIslandKind } from "../utils/readerEdits";
 import { t } from "../i18n";
 
-interface Cursor { start: number; anchor: number; focus: number }
+// READ-13. A <br> contributes zero characters to Range.toString().
+// Weak keys give collapsed carets a DOM identity without keeping a
+// detached Reader subtree alive in a tab's undo history.
+const caretNodes = new WeakMap<Node, symbol>();
+interface HardBreakOffset { index: number; chars: number }
+interface Cursor {
+    start: number; anchor: number; focus: number;
+    point?: { node: symbol; offset: number; afterBreak?: HardBreakOffset };
+    // Two sides of a selected line break can have equal text offsets.
+    rangeBreaks?: { anchor?: HardBreakOffset; focus?: HardBreakOffset };
+}
+type ReaderPosition = Pick<Cursor, "anchor" | "focus" | "point" | "rangeBreaks">;
 interface HistoryEntry { change: ReaderChange; before: Cursor; after: Cursor; group: string; time: number }
-interface History { expected: string; undo: HistoryEntry[]; redo: HistoryEntry[] }
+interface History { expected: string; units: number; undo: HistoryEntry[]; redo: HistoryEntry[] }
 interface Active { element: HTMLElement; original: string; range: ReaderEditRange; html: string; selection: Cursor }
 interface Options {
     enabled: boolean;
@@ -119,8 +130,46 @@ function textOffset(element: HTMLElement, node: Node, offset: number): number {
     return range.toString().length;
 }
 
-function textPoint(element: HTMLElement, offset: number): [Node, number] {
+// READ-14. The editable DOM can have "a<br>b" while the Markdown
+// renderer puts a formatting LF between the break and b. Restore from
+// the previous break, ignoring that LF in either representation.
+function hardBreakOffset(element: HTMLElement, node: Node, offset: number): HardBreakOffset | undefined {
+    const breaks = element.querySelectorAll("br");
+    if (!breaks.length) return;
+    const prefix = document.createRange();
+    prefix.selectNodeContents(element);
+    prefix.setEnd(node, offset);
+    // The prefix contains a contiguous run of breaks. Avoid walking
+    // every later line on each keystroke near the top of a long block.
+    let lo = 0, hi = breaks.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (prefix.intersectsNode(breaks[mid])) lo = mid + 1;
+        else hi = mid;
+    }
+    if (!lo) return;
+    const br = breaks[lo - 1];
+    if (br.closest('[contenteditable="false"]')) return;
+    prefix.setStartAfter(br);
+    const line = prefix.toString();
+    // Only the renderer's immediate text sibling can supply a separator.
+    // A newline inside emphasis or code is part of that formatted run.
+    const separator = br.nextSibling?.nodeType === Node.TEXT_NODE && line.startsWith("\n") && br.nextSibling.textContent?.startsWith("\n");
+    return { index: lo - 1, chars: line.length - (separator ? 1 : 0) };
+}
+
+function textPoint(element: HTMLElement, offset: number, afterBreak?: HardBreakOffset): [Node, number] {
     let remaining = Math.max(0, offset);
+    const br = afterBreak && element.querySelectorAll("br")[afterBreak.index];
+    if (afterBreak && br?.parentNode && !br.closest('[contenteditable="false"]')) {
+        const next = br.nextSibling;
+        const lf = next?.nodeType === Node.TEXT_NODE && next.textContent?.startsWith("\n");
+        if (!afterBreak.chars && !lf) {
+            if (next?.nodeType === Node.TEXT_NODE) return [next, 0];
+            return [br.parentNode, Array.prototype.indexOf.call(br.parentNode.childNodes, br) + 1];
+        }
+        remaining = textOffset(element, br, 0) + afterBreak.chars + (lf ? 1 : 0);
+    }
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     // Cursor offsets count island text too (including KaTeX's nested
     // nodes). Keep that coordinate system but land on an editable edge.
@@ -142,10 +191,11 @@ function textPoint(element: HTMLElement, offset: number): [Node, number] {
     return last ? point(last, last.textContent?.length ?? 0) : [element, 0];
 }
 
-function selectText(element: HTMLElement, anchor: number, focus = anchor) {
+function selectText(element: HTMLElement, { anchor, focus, point, rangeBreaks }: ReaderPosition) {
     element.focus({ preventScroll: true });
     const selection = window.getSelection();
-    const a = textPoint(element, anchor), f = textPoint(element, focus);
+    const a = textPoint(element, anchor, rangeBreaks?.anchor ?? point?.afterBreak);
+    const f = anchor === focus && !rangeBreaks ? a : textPoint(element, focus, rangeBreaks?.focus);
     selection?.setBaseAndExtent(a[0], a[1], f[0], f[1]);
 }
 
@@ -191,10 +241,8 @@ export function useReaderEditor(options: Options) {
         const key = latest.current.docKey;
         let h = histories.current.get(key);
         if (!h) {
-            h = { expected: source(), undo: [], redo: [] };
-            histories.current.set(key, h);
-            // Keep bounded histories for recently used tabs, not full notes per key.
-            if (histories.current.size > 20) histories.current.delete(histories.current.keys().next().value!);
+            h = { expected: source(), units: 0, undo: [], redo: [] };
+            rememberReaderHistory(histories.current, key, h);
         }
         return h;
     }
@@ -204,7 +252,23 @@ export function useReaderEditor(options: Options) {
         if (!edit) return { start: 0, anchor: 0, focus: 0 };
         const selection = window.getSelection();
         if (selection?.anchorNode && selection.focusNode && edit.element.contains(selection.anchorNode) && edit.element.contains(selection.focusNode)) {
-            edit.selection = { start: edit.range.start, anchor: textOffset(edit.element, selection.anchorNode, selection.anchorOffset), focus: textOffset(edit.element, selection.focusNode, selection.focusOffset) };
+            const anchor = textOffset(edit.element, selection.anchorNode, selection.anchorOffset);
+            const focus = selection.isCollapsed ? anchor : textOffset(edit.element, selection.focusNode, selection.focusOffset);
+            edit.selection = { start: edit.range.start, anchor, focus };
+            if (selection.isCollapsed) {
+                const node = selection.focusNode;
+                let id = caretNodes.get(node);
+                if (!id) { id = Symbol(); caretNodes.set(node, id); }
+                edit.selection.point = {
+                    node: id, offset: selection.focusOffset,
+                    afterBreak: hardBreakOffset(edit.element, node, selection.focusOffset),
+                };
+            } else {
+                edit.selection.rangeBreaks = {
+                    anchor: hardBreakOffset(edit.element, selection.anchorNode, selection.anchorOffset),
+                    focus: hardBreakOffset(edit.element, selection.focusNode, selection.focusOffset),
+                };
+            }
         }
         return { ...edit.selection, start: edit.range.start };
     }
@@ -318,7 +382,7 @@ export function useReaderEditor(options: Options) {
         return liveRange;
     }
 
-    function activate(element: HTMLElement, position?: { anchor: number; focus: number }) {
+    function activate(element: HTMLElement, position?: ReaderPosition) {
         if (!latest.current.enabled || !latest.current.onChange) return;
         if (active.current?.element === element) return;
         if (!initialize()) { setNotice(t("preview.readerUpdating")); return; }
@@ -345,8 +409,14 @@ export function useReaderEditor(options: Options) {
         element.setAttribute("aria-multiline", "true");
         element.classList.add("reader-editing-block");
         element.dataset.placeholder = t("preview.typeHere");
-        active.current = { element, range, original: range.source, html: cleanHtml(element), selection: { start: range.start, anchor: position?.anchor ?? 0, focus: position?.focus ?? position?.anchor ?? 0 } };
-        selectText(element, active.current.selection.anchor, active.current.selection.focus);
+        const selection: Cursor = {
+            start: range.start, anchor: position?.anchor ?? 0, focus: position?.focus ?? 0,
+            point: position?.point, rangeBreaks: position?.rangeBreaks,
+        };
+        active.current = { element, range, original: range.source, html: cleanHtml(element), selection };
+        selectText(element, selection);
+        // The restored node belongs to a new DOM, with its own identity.
+        cursor();
         const caretNode = window.getSelection()?.focusNode;
         const caretElement = caretNode instanceof HTMLElement ? caretNode : caretNode?.parentElement;
         caretElement?.scrollIntoView?.({ block: "nearest" });
@@ -362,12 +432,19 @@ export function useReaderEditor(options: Options) {
             return;
         }
         if (!root()?.contains(element)) return;
-        let offset = 0;
+        let offset = 0, caret: Cursor["point"];
         if (point) {
             const range = document.caretRangeFromPoint?.(point.x, point.y);
-            if (range && element.contains(range.startContainer) && !(range.startContainer.parentElement?.closest("button"))) offset = textOffset(element, range.startContainer, range.startOffset);
+            if (range && element.contains(range.startContainer) && !range.startContainer.parentElement?.closest("button")) {
+                const { startContainer: node, startOffset: index } = range;
+                offset = textOffset(element, node, index);
+                // A hit on the first character after a hard break has the
+                // same text offset as the end of the preceding line.
+                const afterBreak = hardBreakOffset(element, node, index);
+                if (afterBreak) caret = { node: Symbol(), offset: index, afterBreak };
+            }
         }
-        activate(element, { anchor: offset, focus: offset });
+        activate(element, { anchor: offset, focus: offset, point: caret });
     }
 
     function record(before: string, after: string, from: Cursor, to: Cursor, group: string) {
@@ -376,15 +453,21 @@ export function useReaderEditor(options: Options) {
         const h = history();
         if (h.expected !== before) { h.undo = []; h.redo = []; }
         const previous = h.undo[h.undo.length - 1], now = Date.now();
-        if (previous && group && previous.group === group && now - previous.time < 800) {
+        // READ-13. Two edits in the same block can be a Home/End jump
+        // apart. Continue only from the collapsed caret the last edit left.
+        if (previous && group && previous.group === group && now - previous.time < 800 &&
+            previous.after.start === from.start && previous.after.focus === from.focus &&
+            from.point && previous.after.point && previous.after.point.node === from.point.node &&
+            previous.after.point.offset === from.point.offset) {
             const original = applyReaderChange(before, previous.change, true);
             const combined = original == null ? null : readerChange(original, after);
-            if (combined) { previous.change = combined; previous.after = to; previous.time = now; }
-            else if (original === after) h.undo.pop();
+            if (combined && combined.before.length + combined.after.length <= READER_HISTORY_UNITS) {
+                previous.change = combined; previous.after = to; previous.time = now;
+            } else if (original === after) h.undo.pop();
             else h.undo.push({ change, before: from, after: to, group, time: now });
         } else h.undo.push({ change, before: from, after: to, group, time: now });
         h.redo = [];
-        while (h.undo.length > 200 || h.undo.reduce((size, entry) => size + entry.change.before.length + entry.change.after.length, 0) > 1_000_000) h.undo.shift();
+        h.units = trimReaderUndo(h.undo);
     }
 
     function publish(next: string): boolean {
@@ -403,7 +486,11 @@ export function useReaderEditor(options: Options) {
             return false;
         }
         latest.current.contentRef.current = next;
-        history().expected = next;
+        // READ-15. Only an accepted change refreshes an existing tab's
+        // recency or borrows history space from less recently edited tabs.
+        const h = history();
+        h.expected = next;
+        rememberReaderHistory(histories.current, latest.current.docKey, h);
         latest.current.onRendered?.(next);
         touch();
         return true;
@@ -459,7 +546,7 @@ export function useReaderEditor(options: Options) {
         if (!edit) return;
         const position = cursor();
         beforeInput.current = { cursor: position, type: "format" };
-        selectText(edit.element, position.anchor, position.focus);
+        selectText(edit.element, position);
         if (!document.execCommand?.(name, false, value)) {
             beforeInput.current = null;
             setNotice(t("preview.readerSpecial"));
@@ -533,7 +620,7 @@ export function useReaderEditor(options: Options) {
         const edit = active.current;
         if (!edit) return;
         const position = cursor();
-        selectText(edit.element, position.anchor, position.focus);
+        selectText(edit.element, position);
         const text = window.getSelection()?.toString() ?? "";
         if (!text) { setNotice(t("preview.selectForCode")); return; }
         const code = document.createElement("code"); code.textContent = text;
@@ -659,13 +746,21 @@ export function useReaderEditor(options: Options) {
         if (event.key === "Escape" && active.current) { event.preventDefault(); event.stopPropagation(); finish(); return; }
         if (event.key === "Enter" && !active.current && !(event.target as HTMLElement).closest("button")) { event.preventDefault(); begin(event.target as HTMLElement); return; }
         const edit = active.current;
-        if (!edit || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (!edit || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
         if (!edit.element.contains(event.target as Node)) return;
-        if (event.key === "Enter" && !event.shiftKey && /^(P|H[1-6])$/.test(edit.element.tagName)) { event.preventDefault(); splitParagraph(); return; }
-        if (event.key === "Enter" && !event.shiftKey && leaveEmptyItem()) { event.preventDefault(); return; }
+        if (event.key === "Enter" && /^(P|H[1-6])$/.test(edit.element.tagName)) { event.preventDefault(); splitParagraph(); return; }
+        if (event.key === "Enter" && leaveEmptyItem()) { event.preventDefault(); return; }
+        if (!["Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
         const position = cursor(), length = edit.element.textContent?.length ?? 0;
-        if (position.anchor !== position.focus) return;
-        const start = position.focus === 0, end = position.focus === length;
+        if (position.rangeBreaks || position.anchor !== position.focus) return;
+        // A leading or trailing hard break has no text length. Keep its
+        // adjacent delete and arrow keys native instead of joining blocks.
+        const after = position.point?.afterBreak;
+        const count = edit.element.querySelectorAll("br").length;
+        // Browsers can leave one placeholder break in an empty block.
+        const empty = length === 0 && count <= 1;
+        const start = position.focus === 0 && (!after || empty);
+        const end = position.focus === length && (empty || (after?.index ?? -1) + 1 === count);
         if ((event.key === "Backspace" && start) || (event.key === "Delete" && end)) {
             if (join(event.key === "Backspace" ? -1 : 1)) event.preventDefault();
             return;
@@ -673,7 +768,15 @@ export function useReaderEditor(options: Options) {
         const direction = start && ["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : end && ["ArrowRight", "ArrowDown"].includes(event.key) ? 1 : 0;
         if (direction) {
             const next = adjacent(direction);
-            if (next) { event.preventDefault(); activate(next, { anchor: direction < 0 ? next.textContent?.length ?? 0 : 0, focus: direction < 0 ? next.textContent?.length ?? 0 : 0 }); }
+            if (next) {
+                event.preventDefault();
+                const offset = direction < 0 ? next.textContent?.length ?? 0 : 0;
+                const afterBreak = direction < 0 ? hardBreakOffset(next, next, next.childNodes.length) : undefined;
+                activate(next, {
+                    anchor: offset, focus: offset,
+                    point: afterBreak ? { node: Symbol(), offset: next.childNodes.length, afterBreak } : undefined,
+                });
+            }
         }
     }
 
@@ -711,7 +814,7 @@ export function useReaderEditor(options: Options) {
     useLayoutEffect(() => {
         const h = histories.current.get(options.docKey);
         const external = h && h.expected !== options.content;
-        if (external) { h.undo = []; h.redo = []; h.expected = options.content; touch(); }
+        if (external) { h.undo = []; h.redo = []; h.units = 0; h.expected = options.content; touch(); }
         if ((snapshot.current != null && (external || !options.enabled)) || (active.current && !active.current.element.isConnected)) {
             pending.current = null; finish();
             if (external) setNotice(t("preview.changedClick"));

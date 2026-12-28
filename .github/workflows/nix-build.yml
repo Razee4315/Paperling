@@ -2,8 +2,8 @@ name: Nix build
 
 # Verifies flake.nix (issue #117) actually builds the app on a fresh Nix.
 # Heavy (full Rust + frontend build, no shared cache), which is why it is a
-# separate workflow and not part of ci.yml. Runs on the flake and on Rust
-# lockfile changes.
+# separate workflow and not part of ci.yml. Run it when a build input
+# or packaging configuration changes.
 on:
   workflow_dispatch:
   push:
@@ -13,6 +13,9 @@ on:
       - ".github/workflows/nix-build.yml"
       - "flake.lock"
       - "src-tauri/Cargo.lock"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/build.rs"
+      - "src-tauri/tauri.conf.json"
       - "package.json"
       - "bun.lock"
   pull_request:
@@ -22,10 +25,13 @@ on:
       - "package.json"
       - "bun.lock"
       - "src-tauri/Cargo.lock"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/build.rs"
+      - "src-tauri/tauri.conf.json"
       - ".github/workflows/nix-build.yml"
 
 concurrency:
-  group: nix-${{ github.head_ref || github.ref_name }}
+  group: nix-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 # Build-only workflow: the flake build publishes nothing, so the job gets a
@@ -50,5 +56,5 @@ jobs:
         # The GUI can't start headless; verify the store link and binary exist.
         run: |
           test -x result/bin/paperling
-          test -L result || true
+          test -L result
           echo "built: $(readlink -f result/bin/paperling)"

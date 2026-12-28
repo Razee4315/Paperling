@@ -32,7 +32,7 @@ on:
 # Supersede the previous validation of a working branch on a new push.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Builds need only read access. OSV's SARIF integration is scoped below.
 permissions:
@@ -50,29 +50,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        # The stable toolchain installs with the minimal profile, which omits
-        # clippy — request it explicitly so the lint step below has it.
-        with:
-          components: clippy
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
-        # Caching is an optimization — a flaky GitHub cache service must never
-        # fail the build (it took down a Windows release once).
-        continue-on-error: true
-        with:
-          workspaces: './src-tauri -> target'
-          # PRs restore main's cache but must not duplicate gigabytes per ref.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-24.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -94,22 +71,81 @@ jobs:
         if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         run: bun run test
 
-      # clippy compiles the crate (so it subsumes `cargo check`) while also
-      # failing the build on any lint warning, keeping the Rust side clean.
-      - name: Lint Rust (clippy)
+      - name: Require the production bundle inspected by Vitest
         if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
+        shell: bash
+        run: test -s dist/index.html && test -d dist/assets
+
+  # cargo test and Clippy build the native development configuration.
+  # Tauri uses devUrl in that profile. The real Vite build and its bundle
+  # assertions stay together above, on every platform, including ARM64.
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows-latest, windows-11-arm, ubuntu-24.04, macos-latest]
+        task: [test, clippy]
+    runs-on: ${{ matrix.platform }}
+    env:
+      # Omit debug symbols while keeping assertions. Never change the
+      # production, installer or developer profiles for this optimization.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          components: ${{ matrix.task == 'clippy' && 'clippy' || '' }}
+
+      - name: Rust dependency cache
+        uses: swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        continue-on-error: true
+        with:
+          workspaces: './src-tauri -> target'
+          # Keep Clippy metadata apart from test binaries. Ref scoping stops
+          # pull requests from writing to the base branch. Do not save PRs.
+          shared-key: ci-${{ matrix.task }}-v1
+          cache-bin: false
+          save-if: ${{ github.event_name != 'pull_request' }}
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Lint Rust (clippy)
+        if: matrix.task == 'clippy'
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
-
       - name: Test Rust
-        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
+        if: matrix.task == 'test'
         working-directory: src-tauri
         run: cargo test --locked
+
+  # Neither cargo tree nor generating notices needs GTK or native binaries.
+  dependencies:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.0"
+
+      - name: Install frontend dependencies
+        id: frontend
+        run: bun install --frozen-lockfile
 
       # OSV also scans dormant entries in Cargo.lock. Check normal and build
       # edges independently for each shipped target (RUSTSEC-2026-0724).
       - name: Verify the active D-Bus stacks
-        if: ${{ !cancelled() && matrix.platform == 'ubuntu-24.04' && steps.frontend.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         working-directory: src-tauri
         shell: bash
         run: |
@@ -125,14 +161,14 @@ jobs:
           done
 
       - name: Set up Node for third-party notices
-        if: ${{ !cancelled() && matrix.platform == 'ubuntu-24.04' && steps.frontend.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
 
       - name: Regenerate notices from locked dependencies
         id: notices
-        if: ${{ !cancelled() && matrix.platform == 'ubuntu-24.04' && steps.frontend.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         run: node scripts/make-notices.mjs
 
       - name: Keep generated notices for review
@@ -198,8 +234,20 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
 
-      - name: Install cargo-deny
-        run: cargo install cargo-deny --locked --version 0.20.2
+      - name: Install the pinned cargo-deny checker
+        shell: bash
+        run: |
+          set -euo pipefail
+          package=cargo-deny-0.20.2-x86_64-unknown-linux-musl
+          archive="$RUNNER_TEMP/$package.tar.gz"
+          tools="$RUNNER_TEMP/deny-bin"
+          mkdir -p "$tools"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/$package.tar.gz" -o "$archive"
+          echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $archive" | sha256sum --check
+          tar -xzOf "$archive" "$package/cargo-deny" > "$tools/cargo-deny"
+          chmod +x "$tools/cargo-deny"
+          echo "$tools" >> "$GITHUB_PATH"
 
       - name: Check advisories, bans, and sources
         run: cargo deny --manifest-path src-tauri/Cargo.toml check advisories bans sources
@@ -218,10 +266,8 @@ jobs:
       actions: read
     with:
       upload-sarif: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
-      # Report-only for now: the existing dependency tree already has known npm
-      # advisories, so blocking would fail every PR on pre-existing debt. Results
-      # still upload to the Security tab. Once the current vulns are cleaned up,
-      # set this to true to make it a hard gate on newly-introduced vulnerabilities.
+      # Keep the report visible without treating every dormant lockfile entry
+      # as active. cargo-deny and the target-specific checks above still gate CI.
       fail-on-vuln: false
       scan-args: |-
         -r

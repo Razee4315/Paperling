@@ -137,14 +137,13 @@ export const SlashMenu = memo(function SlashMenu({ ownerRef, isOpen, position, q
             // palette or a search is open, and Enter there also turned the "/"
             // into a heading. SLASH-03.
             if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
-            if (!ownsInput(e.target)) return;
+            if (!filtered.length || !ownsInput(e.target)) return;
             if (e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();
                 onClose();
                 return;
             }
-            if (!filtered.length) return;
             if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setActiveIdx((i) => (i + 1) % filtered.length);
@@ -164,10 +163,18 @@ export const SlashMenu = memo(function SlashMenu({ ownerRef, isOpen, position, q
         const onPointer = (e: PointerEvent) => {
             if (e.target instanceof Node && !menuRef.current?.contains(e.target)) onClose();
         };
+        const onBack = (event: Event) => {
+            // A slash token can remain active with no matching menu on screen.
+            if (event.defaultPrevented || !menuRef.current) return;
+            event.preventDefault();
+            onClose();
+        };
+        window.addEventListener("paperling:overlay-back", onBack, true);
         document.addEventListener("pointerdown", onPointer, true);
         document.addEventListener("keydown", handler, true);
         document.addEventListener("focusin", onFocus);
         return () => {
+            window.removeEventListener("paperling:overlay-back", onBack, true);
             document.removeEventListener("pointerdown", onPointer, true);
             document.removeEventListener("keydown", handler, true);
             document.removeEventListener("focusin", onFocus);

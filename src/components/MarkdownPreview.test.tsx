@@ -9,8 +9,10 @@ import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { render, cleanup, waitFor, fireEvent, screen, act } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { setRemoteImages } from "../utils/persistence";
+import { exportPreview } from "../utils/exportPreview";
 import config from "../../src-tauri/tauri.conf.json";
 import { MarkdownPreview, reconcileBlockKeys, sourceLineOf } from "./MarkdownPreview";
+import { FindBar } from "./FindBar";
 import { startTransition, Suspense, useLayoutEffect, useRef, useState } from "react";
 import { changeLocale, ensureAllLocalesLoaded } from "../i18n";
 
@@ -24,6 +26,13 @@ afterEach(() => { cleanup(); localStorage.clear(); });
 
 /** Start a Reader editing session the way the palette command does. */
 const startReaderSession = () => act(() => { window.dispatchEvent(new CustomEvent("paperling:reader-edit-start")); });
+
+// Observe every synchronous dispatch (including duplicates), then detach
+// even if the expected event was missing or the trigger threw.
+function listenDuring(name: string, listener: EventListener, trigger: () => void) {
+    window.addEventListener(name, listener);
+    try { trigger(); } finally { window.removeEventListener(name, listener); }
+}
 
 describe("wide code blocks (RLL-02, #294)", () => {
     it("wraps a code block so it can grow past the reading column with its Copy button", async () => {
@@ -104,6 +113,7 @@ describe("remote images (#224)", () => {
         const { container } = renderPreview("![Badge](https://example.com/badge.svg)");
         const load = await screen.findByRole("button", { name: "Load image" });
         expect(container.querySelector('img[src="https://example.com/badge.svg"]')).toBeNull();
+        expect(container.querySelector("[data-export-error]")).toBeNull();
         fireEvent.click(load);
         await waitFor(() => expect(container.querySelector('img[src="https://example.com/badge.svg"]')).toBeTruthy());
         expect(container.querySelector("img")).toHaveAttribute("data-remote-approved");
@@ -113,6 +123,27 @@ describe("remote images (#224)", () => {
         });
         expect(container.querySelector('img[src="https://example.com/badge.svg"]')).toBeNull();
     });
+    it("checks permission again when storage changed between initial render and image loading", async () => {
+        const key = "paperling:remoteImages";
+        localStorage.setItem(key, "false");
+        const original = Storage.prototype.getItem;
+        let first = true;
+        const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, name: string) {
+            if (name === key && first) {
+                first = false;
+                return "true";
+            }
+            return original.call(this, name);
+        });
+        try {
+            const { container } = renderPreview("![Badge](https://example.com/pending.png)");
+            expect(await screen.findByRole("button", { name: "Load image" })).toBeInTheDocument();
+            expect(container.querySelector('img[src="https://example.com/pending.png"]')).toBeNull();
+        } finally {
+            read.mockRestore();
+        }
+    });
+
     it("loads HTTPS by default and rejects plain HTTP", async () => {
         const { container } = renderPreview("![Badge](https://example.com/badge.svg)\n\n![Unsafe](http://example.com/pixel.gif)");
         await waitFor(() => expect(container.querySelector('img[src="https://example.com/badge.svg"]')).toBeTruthy());
@@ -290,6 +321,162 @@ describe("optional Reader editing (#213)", () => {
         fireEvent.click(screen.getByRole("button", { name: "Done", exact: true }));
         expect(screen.getByLabelText("Source Markdown").textContent).toBe(original.replace("# Heading", "# Heading\n\nA new paragraph"));
         await waitFor(() => expect(screen.getAllByText("A new paragraph", { exact: true, selector: "p" })).toHaveLength(1));
+    });
+
+    function insertReaderText(block: HTMLElement, node: Text, at: number, data: string, end = at) {
+        window.getSelection()!.setBaseAndExtent(node, end, node, at);
+        const init = { bubbles: true, cancelable: true, inputType: "insertText", data };
+        fireEvent(block, new InputEvent("beforeinput", init));
+        node.replaceData(at, end - at, data);
+        window.getSelection()!.collapse(node, at + data.length);
+        fireEvent.input(block, init);
+    }
+
+    it.each(["End", "a selection"])("groups adjacent typing but undoes %s separately (READ-13)", async (move) => {
+        render(<EditablePreview />);
+        startReaderSession();
+        fireEvent.pointerDown(await screen.findByRole("heading", { name: /^Heading\b/ }));
+        const block = await screen.findByRole("textbox", { name: "Reader text block" });
+        const node = block.firstChild as Text;
+        const source = () => screen.getByLabelText("Source Markdown").textContent;
+        const typeAt = (at: number, data: string, end = at) => insertReaderText(block, node, at, data, end);
+        // Keep all four insertions within one typing interval even on slow CI.
+        const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
+        try {
+            typeAt(0, "A");
+            typeAt(1, "B");
+            if (move === "End") {
+                fireEvent.keyDown(block, { key: "End" });
+                typeAt(node.length, "C");
+                typeAt(node.length, "D");
+            } else {
+                // A backwards selection can end at the old caret.
+                typeAt(2, "C", 3);
+                typeAt(3, "D");
+            }
+        } finally {
+            clock.mockRestore();
+        }
+        const edited = original.replace("Heading", move === "End" ? "ABHeadingCD" : "ABCDeading");
+        expect(source()).toBe(edited);
+        const click = (name: string) => fireEvent.click(screen.getByRole("button", { name, exact: true }));
+        click("Undo");
+        expect(source()).toBe(original.replace("Heading", "ABHeading"));
+        click("Undo");
+        expect(source()).toBe(original);
+        click("Redo");
+        expect(source()).toBe(original.replace("Heading", "ABHeading"));
+        click("Redo");
+        expect(source()).toBe(edited);
+    });
+
+    it("restores a backward selection after a hard break on Undo (READ-14)", async () => {
+        render(<EditablePreview />);
+        fireEvent.doubleClick(screen.getByText("Plain", { exact: false, selector: "p" }));
+        const block = screen.getByRole("textbox", { name: "Reader text block" });
+        block.innerHTML = "Left<br>Right";
+        fireEvent.input(block);
+        insertReaderText(block, block.lastChild as Text, 0, "New", 5);
+        fireEvent.click(screen.getByRole("button", { name: "Undo", exact: true }));
+        await waitFor(() => {
+            const selection = window.getSelection()!;
+            expect(selection.toString()).toBe("Right");
+            expect(selection.getRangeAt(0).cloneContents().querySelector("br")).toBeNull();
+            expect(selection.anchorOffset).toBeGreaterThan(selection.focusOffset);
+        });
+    });
+
+    it.each(["Delete", "Backspace", "ArrowRight", "ArrowLeft"])("keeps Shift+%s native at a paragraph boundary", (key) => {
+        const backward = key === "Backspace" || key === "ArrowLeft";
+        const change = vi.fn();
+        renderPreview("Before\n\nMiddle\n\nAfter", { onContentChange: change });
+        fireEvent.doubleClick(screen.getByText("Middle"));
+        const block = screen.getByRole("textbox", { name: "Reader text block" });
+        window.getSelection()!.collapse(block, backward ? 0 : block.childNodes.length);
+        expect(fireEvent.keyDown(block, { key, shiftKey: true })).toBe(true);
+        expect(document.activeElement).toBe(block);
+        expect(change).not.toHaveBeenCalled();
+    });
+
+    it.each(["Delete", "Backspace", "ArrowRight", "ArrowLeft"])("leaves %s beside a hard break to the browser (READ-14)", (key) => {
+        const backward = key === "Backspace" || key === "ArrowLeft";
+        const change = vi.fn();
+        renderPreview("Before\n\nMiddle\n\nAfter", { onContentChange: change });
+        fireEvent.doubleClick(screen.getByText("Middle"));
+        const block = screen.getByRole("textbox", { name: "Reader text block" });
+        block.innerHTML = backward ? "<br>Middle" : "Middle<br>";
+        window.getSelection()!.collapse(block, 1);
+        expect(fireEvent.keyDown(block, { key })).toBe(true);
+        expect(document.activeElement).toBe(block);
+        expect(change).not.toHaveBeenCalled();
+    });
+
+    it("starts on the requested side of a hard break (READ-14)", () => {
+        renderPreview("Left  \nRight", { onContentChange: vi.fn() });
+        const block = screen.getByText(/Left/, { selector: "p" });
+        const br = block.querySelector("br")!;
+        const start = document.createRange();
+        start.setStartAfter(br);
+        start.collapse(true);
+        const original = Object.getOwnPropertyDescriptor(document, "caretRangeFromPoint");
+        Object.defineProperty(document, "caretRangeFromPoint", { configurable: true, value: () => start });
+        try {
+            fireEvent.doubleClick(block);
+            const selection = window.getSelection()!;
+            expect(block.contains(selection.focusNode)).toBe(true);
+            const remainder = document.createRange();
+            remainder.selectNodeContents(block);
+            remainder.setStart(selection.focusNode!, selection.focusOffset);
+            expect(remainder.cloneContents().querySelector("br")).toBeNull();
+            expect(remainder.toString().trim()).toBe("Right");
+        } finally {
+            if (original) Object.defineProperty(document, "caretRangeFromPoint", original);
+            else Reflect.deleteProperty(document, "caretRangeFromPoint");
+        }
+    });
+
+    it.each(["", "Above"])("restores both sides of a hard break with preceding line %j (READ-13/14)", async (earlier) => {
+        render(<EditablePreview />);
+        fireEvent.doubleClick(screen.getByText("Plain", { exact: false, selector: "p" }));
+        const block = await screen.findByRole("textbox", { name: "Reader text block" });
+        block.innerHTML = (earlier ? earlier + "<br>" : "") + "Left<br>Right";
+        fireEvent.input(block);
+        const source = () => screen.getByLabelText("Source Markdown").textContent;
+        const initial = source();
+        const right = block.lastChild as Text, left = right.previousSibling!.previousSibling as Text;
+        const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
+        try {
+            insertReaderText(block, left, left.length, "X");
+            insertReaderText(block, right, 0, "Y");
+        } finally {
+            clock.mockRestore();
+        }
+        const expectCaret = (visible: string, afterBreak: boolean) => waitFor(() => {
+            const current = screen.getByRole("textbox", { name: "Reader text block" });
+            const selection = window.getSelection()!;
+            expect(current.textContent?.replace(/\n/g, "")).toBe(earlier + visible);
+            expect(selection.isCollapsed).toBe(true);
+            expect(current.contains(selection.focusNode)).toBe(true);
+            const suffix = document.createRange();
+            suffix.selectNodeContents(current);
+            suffix.setStart(selection.focusNode!, selection.focusOffset);
+            expect(suffix.cloneContents().querySelectorAll("br")).toHaveLength(afterBreak ? 0 : 1);
+            expect(afterBreak ? suffix.toString() : suffix.toString().replace(/^\n/, "")).toBe("Right");
+        });
+        const click = (name: string) => fireEvent.click(screen.getByRole("button", { name, exact: true }));
+        const edited = initial!.replace("Left", "LeftX").replace("Right", "YRight");
+        expect(source()).toBe(edited);
+        click("Undo");
+        expect(source()).toBe(initial!.replace("Left", "LeftX"));
+        await expectCaret("LeftXRight", true);
+        click("Redo");
+        expect(source()).toBe(edited);
+        await expectCaret("LeftXYRight", true);
+        click("Undo");
+        await expectCaret("LeftXRight", true);
+        click("Undo");
+        expect(source()).toBe(initial);
+        await expectCaret("LeftRight", false);
     });
 
     it.each(["historyUndo", "historyRedo"])("leaves %s to the IME during composition", (inputType) => {
@@ -470,6 +657,28 @@ describe("extended markdown syntax", () => {
         expect(headings[2].id).toBe("dup-1");
     });
 
+    // EXPORT-13. Exercise the first request in this file, before chemistry
+    // seeds the module's KaTeX cache. Keep the real dynamic imports.
+    it("signals readiness only after both emoji and math are rendered", async () => {
+        const note = "Ship :rocket: and $x^2$";
+        const onRendered = vi.fn((content: string) => {
+            const body = document.querySelector(".markdown-body")!;
+            return {
+                content,
+                emoji: body.textContent?.includes("🚀"),
+                math: !!body.querySelector(".katex .katex-html"),
+                pending: body.hasAttribute("data-pending"),
+            };
+        });
+        const { container } = renderPreview(note, { onRendered });
+        expect(container.querySelector(".markdown-body")).toHaveAttribute("data-pending");
+        expect(onRendered).not.toHaveBeenCalled();
+        await waitFor(() => expect(onRendered).toHaveBeenCalled(), { timeout: 10_000 });
+        expect(onRendered).toHaveBeenCalledOnce();
+        expect(onRendered).toHaveReturnedWith({ content: note, emoji: true, math: true, pending: false });
+        expect(container.querySelector(".markdown-body")).not.toHaveAttribute("data-pending");
+    }, 15_000);
+
     it("renders the chemistry extension on the same KaTeX instance as the document", async () => {
         const { container } = renderPreview("Water is $\\ce{H2O}$.");
         await waitFor(() => expect(container.querySelector(".katex .katex-html")).toBeTruthy(), { timeout: 10000 });
@@ -562,6 +771,99 @@ describe("local images (IMG-04)", () => {
         await waitFor(() => expect(container.querySelector("img")).toBeTruthy());
     }
 
+    const refreshForExport = () => new CustomEvent("paperling:load-all-images", { detail: { recheckLocal: true } });
+
+    it.each(["focus", "export"])("marks a failed local read until a %s refresh succeeds", async (reason) => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            // The cache stats a new path before reading its bytes.
+            vi.mocked(invoke).mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("missing"));
+            const relPath = `missing-${reason}.png`;
+            const { container } = renderPreview(`![Chart](${relPath})`, { filePath: "/notes/report.md" });
+            const failed = await screen.findByText(/Failed to load image/);
+            expect(imageRequests()).toEqual([{ baseDir: "/notes", relPath }]);
+            expect(failed).toHaveAttribute("data-export-error", "local-image");
+            expect(failed).not.toHaveAttribute("data-pending");
+            let finish!: (bytes: ArrayBuffer) => void;
+            const retry = new Promise<ArrayBuffer>((resolve) => { finish = resolve; });
+            vi.mocked(invoke).mockResolvedValueOnce(null).mockReturnValueOnce(retry);
+            act(() => { window.dispatchEvent(reason === "export" ? refreshForExport() : new Event("focus")); });
+            await waitFor(() => expect(imageRequests()).toHaveLength(2));
+            expect(failed).toHaveAttribute("data-pending");
+            expect(container.querySelector("[data-export-error]")).toBeNull();
+            await act(async () => { finish(new ArrayBuffer(1)); });
+            await screen.findByAltText("Chart");
+            expect(container.querySelector("[data-pending], [data-export-error]")).toBeNull();
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it.each(["unchanged", "replaced", "unreadable", "deleted"])("waits for a delayed focus check of the same %s file", async (outcome) => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const originalRevoke = URL.revokeObjectURL;
+        const revoke = vi.fn();
+        let version = 0;
+        URL.createObjectURL = () => `blob:${outcome}-${++version}`;
+        URL.revokeObjectURL = revoke;
+        try {
+            vi.mocked(invoke).mockResolvedValueOnce({ modified: 1 });
+            const { container } = renderPreview(`![Map](${outcome}.png)`, { filePath: "/notes/report.md" });
+            const first = await screen.findByAltText("Map");
+            expect(first).toHaveAttribute("src", `blob:${outcome}-1`);
+
+            let finish!: () => void;
+            vi.mocked(invoke).mockReturnValueOnce(new Promise((resolve, reject) => {
+                finish = () => outcome === "deleted"
+                    ? reject("File not found: /notes/deleted.png")
+                    : resolve({ modified: outcome === "unchanged" ? 1 : 2 });
+            }));
+            if (outcome === "unreadable") vi.mocked(invoke).mockRejectedValueOnce(new Error("missing"));
+            // Expire the 2s stat cache without sleeping or faking React's timers.
+            const later = Date.now() + 2100;
+            const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+            try {
+                act(() => { window.dispatchEvent(new Event("focus")); });
+            } finally { clock.mockRestore(); }
+            expect(screen.getByAltText("Map")).toBe(first);
+            expect(first).toHaveAttribute("data-pending");
+            expect(revoke).not.toHaveBeenCalled();
+
+            await act(async () => { finish(); });
+            await waitFor(() => expect(container.querySelector("[data-pending]")).toBeNull());
+            if (outcome === "unchanged") {
+                expect(screen.getByAltText("Map")).toBe(first);
+                expect(revoke).not.toHaveBeenCalled();
+                expect(imageRequests()).toHaveLength(1);
+            } else {
+                expect(revoke).toHaveBeenCalledExactlyOnceWith(`blob:${outcome}-1`);
+                expect(imageRequests()).toHaveLength(outcome === "deleted" ? 1 : 2);
+                if (outcome === "unreadable" || outcome === "deleted") {
+                    expect(container.querySelector('[data-export-error="local-image"]')).toHaveTextContent(`${outcome}.png`);
+                } else {
+                    fireEvent.error(first); // A detached request cannot poison the replacement.
+                    expect(screen.getByAltText("Map")).toHaveAttribute("src", "blob:replaced-2");
+                    expect(container.querySelector("[data-export-error]")).toBeNull();
+                }
+            }
+        } finally {
+            warn.mockRestore();
+            URL.revokeObjectURL = originalRevoke;
+        }
+    });
+
+    it("distinguishes a failed local blob from a remote image error", async () => {
+        const { container } = renderPreview("![[broken.png]]\n\n![Badge](https://example.com/badge.png)", {
+            filePath: "/notes/report.md",
+        });
+        await waitFor(() => expect(container.querySelectorAll("img")).toHaveLength(2));
+        const [local, remote] = container.querySelectorAll("img");
+        fireEvent.error(remote);
+        expect(container.querySelector("[data-export-error]")).toBeNull();
+        fireEvent.error(local);
+        expect(container.querySelector('[data-export-error="local-image"]')).toHaveTextContent("broken.png");
+    });
+
     it("asks for the DECODED path when the file name is Chinese", async () => {
         const { container } = renderPreview("![图示](第01章_化学计量_assets/solid.png)", {
             filePath: "D:\\notes\\chem\\chapter1.md",
@@ -619,6 +921,7 @@ describe("local images (IMG-04)", () => {
         );
         // Not one IPC call: the decoded `../../` must hit the guard, not Rust.
         expect(imageRequests()).toEqual([]);
+        expect(container.querySelector("[data-export-error]")).toBeNull();
     });
 
     it("leaves a literal `%` that is not valid escape syntax alone instead of throwing", async () => {
@@ -628,6 +931,130 @@ describe("local images (IMG-04)", () => {
         await renderAndSettle(container);
 
         expect(imageRequests()).toEqual([{ baseDir: "D:\\notes\\chem", relPath: "assets/100%.png" }]);
+    });
+
+    it("rechecks visible copies once on export even within the focus debounce", async () => {
+        const original = URL.revokeObjectURL;
+        const revoke = vi.fn();
+        let version = 0;
+        URL.createObjectURL = () => `blob:export-${++version}`;
+        URL.revokeObjectURL = revoke;
+        try {
+            vi.mocked(invoke).mockResolvedValueOnce({ modified: 1 });
+            const { container } = renderPreview("![First](export.png)\n\n![Again](export.png)", { filePath: "/notes/report.md" });
+            await waitFor(() => expect(container.querySelectorAll('img[src="blob:export-1"]')).toHaveLength(2));
+            let finish!: () => void;
+            vi.mocked(invoke).mockReturnValueOnce(new Promise((resolve) => {
+                finish = () => resolve({ modified: 1 }); // An overwrite can preserve mtime.
+            }));
+            act(() => { window.dispatchEvent(refreshForExport()); });
+            expect(container.querySelectorAll("img[data-pending]")).toHaveLength(2);
+            expect(revoke).not.toHaveBeenCalled();
+            act(() => { window.dispatchEvent(new Event("paperling:load-all-images")); });
+            await act(async () => { finish(); });
+            await waitFor(() => expect(container.querySelectorAll('img[src="blob:export-2"]')).toHaveLength(2));
+            expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "get_file_info")).toHaveLength(2);
+            expect(imageRequests()).toHaveLength(2);
+            expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:export-1");
+            expect(container.querySelector("[data-pending], [data-export-error]")).toBeNull();
+        } finally { URL.revokeObjectURL = original; }
+    });
+
+    it.each(["late mount", "image error"])("keeps one export refresh across focus and %s", async (outcome) => {
+        const filePath = `/notes/${outcome}/late-export.md`;
+        const original = URL.revokeObjectURL;
+        URL.revokeObjectURL = vi.fn();
+        let version = 0;
+        URL.createObjectURL = () => "blob:late-" + ++version;
+        let current = true;
+        let capture: ReturnType<typeof exportPreview> | undefined;
+        try {
+            const seed = renderPreview("![Seed](late-only.png)", { filePath });
+            expect(await screen.findByAltText("Seed")).toHaveAttribute("src", "blob:late-1");
+            seed.unmount();
+            function Staged({ late }: { late: boolean }) {
+                return <div data-testid="export-body">
+                    <MarkdownPreview content="![First](early.png)" filePath={filePath} />
+                    {late ? <MarkdownPreview content={"![Again](early.png)\n\n![Late](late-only.png)"} filePath={filePath} />
+                        : <span data-pending="" />}
+                </div>;
+            }
+            const view = render(<Staged late={false} />);
+            const body = screen.getByTestId("export-body");
+            expect(await screen.findByAltText("First")).toHaveAttribute("src", "blob:late-2");
+            await act(async () => {
+                capture = exportPreview(() => body, () => true, () => current, 3000);
+            });
+            await waitFor(() => expect(screen.getByAltText("First")).toHaveAttribute("src", "blob:late-3"));
+            // The second block keeps capture open. Returning from another
+            // app after the normal cache TTL must not start a new lookup.
+            const focusAfterTtl = () => {
+                const later = Date.now() + 2100;
+                const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+                try {
+                    act(() => { window.dispatchEvent(new Event("focus")); });
+                } finally { clock.mockRestore(); }
+            };
+            focusAfterTtl();
+            expect(screen.getByAltText("First")).not.toHaveAttribute("data-pending");
+            expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "get_file_info")).toHaveLength(3);
+            if (outcome === "image error") {
+                fireEvent.error(screen.getByAltText("First"));
+                act(() => { window.dispatchEvent(new Event("focus")); });
+                expect(body.querySelector('[data-export-error="local-image"]')).not.toBeNull();
+                expect(await capture).toEqual({ error: "image" });
+                // A regular focus check is allowed again after capture ends.
+                focusAfterTtl();
+                await screen.findByAltText("First");
+                expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "get_file_info")).toHaveLength(4);
+                return;
+            }
+            view.rerender(<Staged late />);
+            expect(await screen.findByAltText("Late")).toHaveAttribute("src", "blob:late-4");
+            expect(await screen.findByAltText("Again")).toHaveAttribute("src", "blob:late-3");
+            expect(await capture).toEqual({ html: expect.stringContaining('src="blob:late-4"') });
+            expect(imageRequests()).toHaveLength(4);
+            expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "get_file_info")).toHaveLength(4);
+        } finally {
+            current = false;
+            await capture;
+            URL.revokeObjectURL = original;
+        }
+    });
+
+    it("exports fresh bytes for every copy while the initial image read is paused", async () => {
+        let finish!: (bytes: ArrayBuffer) => void;
+        const old = new Promise<ArrayBuffer>((resolve) => { finish = resolve; });
+        URL.createObjectURL = (blob) => "blob:pending-" + (blob instanceof Blob ? blob.size : 0);
+        vi.mocked(invoke).mockResolvedValueOnce({ modified: 1 }).mockReturnValueOnce(old);
+        const { container } = renderPreview("![Map](pending-export.png)\n\n![Again](pending-export.png)", {
+            filePath: "/notes/report.md",
+        });
+        await waitFor(() => expect(imageRequests()).toHaveLength(1));
+        vi.mocked(invoke).mockResolvedValueOnce({ modified: 1 }).mockResolvedValueOnce(new ArrayBuffer(9));
+        act(() => { window.dispatchEvent(refreshForExport()); });
+        await waitFor(() => expect(container.querySelectorAll('img[src="blob:pending-9"]')).toHaveLength(2));
+        act(() => { window.dispatchEvent(new Event("paperling:load-all-images")); });
+        await act(async () => { finish(new ArrayBuffer(2)); });
+        expect(container.querySelectorAll('img[src="blob:pending-9"]')).toHaveLength(2);
+        expect(container.querySelector("[data-pending], [data-export-error]")).toBeNull();
+        expect(imageRequests()).toHaveLength(2);
+    });
+
+    it("marks an inline image error and omits the payload from the failure text", async () => {
+        const { container } = renderPreview("[![Map](data:image/png;base64,AAAA)](wikilink:Private)", {
+            filePath: "/notes/report.md",
+        });
+        const image = await screen.findByAltText("Map");
+        expect(image.closest("a")).toHaveAttribute("data-wikilink", "Private");
+        fireEvent.error(image);
+        act(() => { window.dispatchEvent(refreshForExport()); });
+        act(() => { window.dispatchEvent(new Event("focus")); });
+        expect(container.querySelector("img")).toBeNull();
+        const failure = container.querySelector('[data-export-error="local-image"]');
+        expect(failure).toHaveTextContent("Map");
+        expect(failure).not.toHaveTextContent("AAAA");
+        expect(imageRequests()).toEqual([]);
     });
 
     it("still sends remote and data: images straight to the <img>, with no file read", async () => {
@@ -844,6 +1271,7 @@ describe("shared frozen processor & security equivalence (PERF-A1)", () => {
             '<iframe src="https://evil.example"></iframe>',
             '<img src="x" onerror="alert(1)" />',
             '[bad](javascript:alert(1))',
+            '[reference](https://example.org/docs)',
             '<svg onload="alert(1)"></svg>',
             '<details><summary>Safe</summary>\n\n==kept== and <kbd>Ctrl</kbd>\n\n</details>',
         ].join("\n\n");
@@ -854,6 +1282,7 @@ describe("shared frozen processor & security equivalence (PERF-A1)", () => {
         expect(container.querySelector("[onerror]")).toBeNull();
         expect(container.querySelector("[onload]")).toBeNull();
         const links = Array.from(container.querySelectorAll("a"));
+        expect(links.find((a) => a.textContent === "reference")?.getAttribute("href")).toBe("https://example.org/docs");
         for (const a of links) {
             expect(a.getAttribute("href") ?? "").not.toMatch(/^\s*javascript:/i);
         }
@@ -1041,7 +1470,7 @@ describe("task boxes in every kind of list (TASK-02)", () => {
     it("an image without an address is not waited for (EXPORT-12)", async () => {
         const { container } = renderPreview("text ![]() end");
         await waitFor(() => expect(container.textContent).toContain("text"));
-        await waitFor(() => expect(container.querySelector("[data-pending]")).toBeNull());
+        await waitFor(() => expect(container.querySelector("[data-pending], [data-export-error]")).toBeNull());
     });
 
     it("never shows a tick that was not written", async () => {
@@ -1050,6 +1479,16 @@ describe("task boxes in every kind of list (TASK-02)", () => {
         fireEvent.click(box);
         expect(box.checked).toBe(false);
     });
+});
+
+it("renders alias pipes inside one cell and a hidden row as the end of the table", () => {
+    const { container } = renderPreview([
+        "| Name | Age |", "| --- | --- |", "| [[Secret|Label]] | 30 |",
+        "%% draft | keep %%", "Summary | important",
+    ].join("\n"));
+    expect(Array.from(container.querySelectorAll("td"), (cell) => cell.textContent)).toEqual(["Label", "30"]);
+    expect(container.querySelector(".markdown-body p")).toHaveTextContent("Summary | important");
+    expect(container.textContent).not.toContain("draft");
 });
 
 describe("very long tables (PERF-D2)", () => {
@@ -1110,19 +1549,98 @@ it.each([false, true])("remembers the prior Reader position across a hidden tab 
     expect(main.scrollTop).toBe(632);
 });
 
+it("copies only the visible part of an aliased wikilink and leaves Reader navigation intact", () => {
+    const { container } = renderPreview("[[Private project|Label]]");
+    const link = container.querySelector("a[data-wikilink]")!;
+    expect(link.getAttribute("title")).toContain("Private project");
+    const selection = window.getSelection()!;
+    const data = new Map<string, string>();
+    try {
+        selection.setBaseAndExtent(link.firstChild!, 1, link.firstChild!, 4);
+        fireEvent.copy(link, { clipboardData: { setData: (key: string, value: string) => data.set(key, value) } });
+        expect(data.get("text/plain")).toBe("abe");
+        expect(data.get("text/html")).toContain("abe");
+        expect(data.get("text/html")).not.toMatch(/Private|wikilink|<a\b/);
+        expect(link).toHaveAttribute("data-wikilink", "Private project");
+        expect(link).toHaveTextContent("Label");
+    } finally {
+        selection.removeAllRanges();
+    }
+});
+
 it("uses the first selected source line for a backward drag and clears a whitespace-only selection", () => {
     const onReaderSelection = vi.fn();
-    const { container } = renderPreview("---\ntitle: Test\n---\nAlpha beta\n\nGamma", { onReaderSelection });
+    const source = "---\ntitle: Test\n---\nAlpha beta\n\nGamma";
+    const { container } = renderPreview(source, { onReaderSelection });
     const paragraphs = container.querySelectorAll(".markdown-body p");
     const first = paragraphs[0].firstChild!, last = paragraphs[1].firstChild!;
     const selection = window.getSelection()!;
     try {
         selection.setBaseAndExtent(last, 3, first, 0);
         fireEvent(document, new Event("selectionchange"));
-        expect(onReaderSelection).toHaveBeenLastCalledWith({ line: 4, text: expect.stringContaining("Alpha") });
+        expect(onReaderSelection).toHaveBeenLastCalledWith({
+            line: 4, text: expect.stringContaining("Alpha"), source, cue: null,
+        });
         selection.setBaseAndExtent(first, 5, first, 6);
         fireEvent(document, new Event("selectionchange"));
         expect(onReaderSelection).toHaveBeenLastCalledWith(null);
+    } finally {
+        selection.removeAllRanges();
+    }
+});
+
+it("tracks the second word in a backward selection with whitespace, frontmatter and a block offset", () => {
+    const onReaderSelection = vi.fn();
+    const source = "---\ntitle: Test\n---\nBefore\n\ndraft and draft after";
+    const { container } = renderPreview(source, { onReaderSelection });
+    const node = container.querySelectorAll(".markdown-body p")[1].firstChild!;
+    const selection = window.getSelection()!;
+    try {
+        selection.setBaseAndExtent(node, 16, node, 9);
+        fireEvent(document, new Event("selectionchange"));
+        expect(onReaderSelection).toHaveBeenLastCalledWith({
+            line: 6, text: "draft", source, cue: { run: "draft and draft after", offset: 10, endLine: 6 },
+        });
+    } finally {
+        selection.removeAllRanges();
+    }
+});
+
+it.each(["node", "contents"])("captures a whole bold element before mounting the editor (%s)", (selectionKind) => {
+    const onReaderSelection = vi.fn();
+    const source = "This is a **fake disk** used for browser testing. Link to [[Ideas]] or [[Journal#Monday]].";
+    const { container } = renderPreview(source, { onReaderSelection });
+    const range = document.createRange();
+    const strong = container.querySelector("strong")!;
+    if (selectionKind === "node") range.selectNode(strong);
+    else range.selectNodeContents(strong);
+    const selection = window.getSelection()!;
+    try {
+        selection.removeAllRanges();
+        selection.addRange(range);
+        fireEvent(document, new Event("selectionchange"));
+        expect(onReaderSelection).toHaveBeenLastCalledWith({
+            line: 1, text: "fake disk", source, cue: { run: "fake disk", offset: 0, endLine: 1 },
+        });
+    } finally {
+        selection.removeAllRanges();
+    }
+});
+
+it("does not confuse two bold runs that render alike after Markdown escaping", () => {
+    const onReaderSelection = vi.fn();
+    const source = "**a\\!b** and **a!b**";
+    const { container } = renderPreview(source, { onReaderSelection });
+    const runs = container.querySelectorAll("strong");
+    expect(Array.from(runs, (run) => run.textContent)).toEqual(["a!b", "a!b"]);
+    const selection = window.getSelection()!;
+    try {
+        const range = document.createRange();
+        range.selectNodeContents(runs[0]);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        fireEvent(document, new Event("selectionchange"));
+        expect(onReaderSelection).toHaveBeenLastCalledWith({ line: 1, text: "a!b", source, cue: null });
     } finally {
         selection.removeAllRanges();
     }
@@ -1227,8 +1745,17 @@ it("updates the active line after a reflow without sending a synthetic scroll to
 
 
 describe("long notes render from the top down (PERF-D1)", { timeout: 30_000 }, () => {
-    const long = Array.from({ length: 100 }, (_, i) => `## Part ${i}\n\n${"words ".repeat(250)}\n`).join("\n");
-    const parts = (container: HTMLElement) => container.querySelectorAll("h2").length;
+    // One chunk per heading. Four 10.5k sections cross the 40k first window.
+    // Nine leave a real hidden tail. Fourteen still have >40k left after the
+    // first 60k step, so a jump or a background commit can stop partway.
+    const paragraph = "word ".repeat(2_100);
+    const note = (count: number) => Array.from({ length: count }, (_, i) => `## Part ${i}\n\n${paragraph}\n`).join("\n");
+    const long = note(9), stepped = note(14);
+    const parts = (container: ParentNode) => container.querySelectorAll(".markdown-body h2").length;
+    const jumpAhead = (source = stepped) => {
+        const line = source.split("\n").indexOf("## Part 5") + 1;
+        window.dispatchEvent(new CustomEvent("paperling:goto-line", { detail: { line } }));
+    };
 
     it("maps the rendered tail only to visible lines, but an editor End reaches the real bottom", () => {
         const registerScroller = vi.fn();
@@ -1247,103 +1774,140 @@ describe("long notes render from the top down (PERF-D1)", { timeout: 30_000 }, (
         expect(scroller.getTopLine()).toBeGreaterThan(firstHiddenLine - 2);
         expect(scroller.getTopLine()).toBeLessThan(firstHiddenLine);
         act(() => scroller.setFraction(1));
-        expect(parts(container)).toBe(100);
+        expect(parts(container)).toBe(9);
         expect(scroller.isPartial()).toBe(false);
         expect(main.scrollTop).toBe(main.scrollHeight - main.clientHeight);
     });
 
-    it("shows the first screens at once, reports only the finished note", async () => {
-        const onRendered = vi.fn();
-        const { container } = renderPreview(long, { onRendered });
-        expect(parts(container)).toBeGreaterThan(10);
-        expect(parts(container)).toBeLessThan(50);
-        expect(onRendered).not.toHaveBeenCalled();
-        await waitFor(() => expect(parts(container)).toBe(100), { timeout: 25_000 });
-        await waitFor(() => expect(onRendered).toHaveBeenCalledWith(long));
+    it("paints an intermediate step and reports only the finished note", async () => {
+        vi.useFakeTimers();
+        try {
+            const onRendered = vi.fn();
+            const { container } = renderPreview(stepped, { onRendered });
+            const body = container.querySelector(".markdown-body");
+            expect(parts(container)).toBe(4);
+            expect(body).toHaveAttribute("data-pending");
+            expect(onRendered).not.toHaveBeenCalled();
+
+            // Each timeout starts a transition. Commit it before ticking the next.
+            await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(parts(container)).toBe(10); // four visible plus the first 60k step
+            expect(body).toHaveAttribute("data-pending");
+            expect(onRendered).not.toHaveBeenCalled();
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+            expect(parts(container)).toBe(14);
+            expect(body).not.toHaveAttribute("data-pending");
+            expect(onRendered).toHaveBeenCalledExactlyOnceWith(stepped);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("does not let a hidden empty placeholder disable progressive rendering (PERF-D3)", () => {
         const { container, rerender } = renderPreview("Short", { docKey: "a" });
         rerender(<MarkdownPreview content="" docKey="b" visible={false} />);
         rerender(<MarkdownPreview content={long} docKey="b" visible />);
-        expect(parts(container)).toBeGreaterThan(10);
-        expect(parts(container)).toBeLessThan(50);
+        expect(parts(container)).toBe(4);
     });
 
     it("pauses background steps when hidden but still honors an explicit export", async () => {
         vi.useFakeTimers();
         try {
             const { container, rerender } = renderPreview(long);
-            const first = parts(container);
+            expect(parts(container)).toBe(4);
             await act(async () => { await Promise.resolve(); });
             rerender(<MarkdownPreview content={long} visible={false} />);
             await act(async () => { await vi.advanceTimersByTimeAsync(50); });
-            expect(parts(container)).toBe(first);
-            expect(first).toBeLessThan(50);
-            act(() => { window.dispatchEvent(new Event("paperling:load-all-images")); });
-            expect(parts(container)).toBe(100);
+            expect(parts(container)).toBe(4);
+            act(() => { window.dispatchEvent(new CustomEvent("paperling:load-all-images")); });
+            expect(parts(container)).toBe(9);
         } finally {
             vi.useRealTimers();
         }
     });
 
-    it.each(["paperling:preview-render-all", "beforeprint", "paperling:load-all-images", "paperling:reader-edit-start"])("%s completes it immediately", (event) => {
-        const { container } = renderPreview(long, { onContentChange: () => {} });
-        expect(parts(container)).toBeLessThan(50);
-        act(() => { window.dispatchEvent(new CustomEvent(event)); });
-        expect(parts(container)).toBe(100);
+    it.each(["paperling:preview-render-all", "beforeprint", "paperling:load-all-images"])("%s completes the visible note before other listeners run", (event) => {
+        // Mount after the consuming listener. Only a synchronous capture handler
+        // can make the unseen sections available during the very same event.
+        const seen = vi.fn(() => parts(document));
+        listenDuring(event, seen, () => {
+            const { container } = renderPreview(long);
+            expect(parts(container)).toBe(4);
+            act(() => { window.dispatchEvent(new CustomEvent(event)); });
+            expect(parts(container)).toBe(9);
+        });
+        expect(seen).toHaveBeenCalledOnce();
+        expect(seen).toHaveReturnedWith(9);
     });
 
-    it("Ctrl+A selects the whole note, not the part shown so far", () => {
-        const { container } = renderPreview(long);
-        Object.defineProperty(container.querySelector<HTMLElement>("[data-preview-pane]")!, "clientHeight", { value: 600 });
-        act(() => { fireEvent.keyDown(document.body, { key: "a", ctrlKey: true }); });
-        expect(parts(container)).toBe(100);
+    it("opens a Reader editing session with every block mounted", () => {
+        const { container } = renderPreview(long, { onContentChange: vi.fn() });
+        expect(parts(container)).toBe(4);
+        startReaderSession();
+        expect(parts(container)).toBe(9);
+        expect(screen.getByRole("button", { name: "Stop editing" })).toBeInTheDocument();
+    });
+
+    it("makes the whole note available for native Ctrl+A in a visible pane", () => {
+    const seen = vi.fn(() => parts(document));
+    listenDuring("keydown", seen, () => {
+      const { container } = renderPreview(long);
+      expect(parts(container)).toBe(4);
+      Object.defineProperty(container.querySelector<HTMLElement>("[data-preview-pane]")!, "clientHeight", { value: 600 });
+      expect(fireEvent.keyDown(document.body, { key: "a", ctrlKey: true })).toBe(true);
+    });
+    expect(seen).toHaveBeenCalledOnce();
+    expect(seen).toHaveReturnedWith(9);
     });
 
     it("renders down to a line someone jumps to", () => {
-        const { container } = renderPreview(long);
+        const { container } = renderPreview(stepped);
         const main = container.querySelector<HTMLElement>("[data-preview-pane]")!;
         main.scrollTo = vi.fn() as unknown as typeof main.scrollTo;
-        const line = long.split("\n").indexOf("## Part 35") + 1;
-        act(() => { window.dispatchEvent(new CustomEvent("paperling:goto-line", { detail: { line } })); });
-        expect(container.querySelector("#part-35")).not.toBeNull();
-        expect(parts(container)).toBeLessThan(100);
+        expect(container.querySelector("#part-5")).toBeNull();
+        act(() => jumpAhead());
+        expect(container.querySelector("#part-5")).not.toBeNull();
+        expect(parts(container)).toBeLessThan(14);
         expect(main.scrollTo).toHaveBeenCalledTimes(1);
     });
 
     it("a new Ctrl+click anchor wins over a line jump still waiting for its blocks", () => {
-        const { container } = renderPreview("[Earlier](#part-2)\n\n" + long);
+        const source = "[Earlier](#part-2)\n\n" + stepped;
+        const { container } = renderPreview(source);
+        expect(container.querySelector("#part-5")).toBeNull();
         const main = container.querySelector<HTMLElement>("[data-preview-pane]")!;
         main.scrollTo = vi.fn() as unknown as typeof main.scrollTo;
         const target = container.querySelector<HTMLElement>("#part-2")!;
         target.scrollIntoView = vi.fn();
         const link = container.querySelector<HTMLAnchorElement>('a[href="#part-2"]')!;
         act(() => {
-            window.dispatchEvent(new CustomEvent("paperling:goto-line", { detail: { line: 180 } }));
+            jumpAhead(source);
             fireEvent.click(link, { ctrlKey: true });
         });
+        expect(container.querySelector("#part-5")).not.toBeNull();
         expect(target.scrollIntoView).toHaveBeenCalledOnce();
         expect(main.scrollTo).not.toHaveBeenCalled();
     });
 
     it("a split-view snap cancels a pending jump to a later section", () => {
         const registerScroller = vi.fn();
-        const { container } = renderPreview(long, { registerScroller });
+        const { container } = renderPreview(stepped, { registerScroller });
+        expect(container.querySelector("#part-5")).toBeNull();
         const main = container.querySelector<HTMLElement>("[data-preview-pane]")!;
         main.scrollTo = vi.fn() as unknown as typeof main.scrollTo;
         act(() => {
-            window.dispatchEvent(new CustomEvent("paperling:goto-line", { detail: { line: 180 } }));
+            jumpAhead();
             registerScroller.mock.calls[0][0].setFraction(0);
         });
+        expect(container.querySelector("#part-5")).not.toBeNull();
         expect(main.scrollTo).not.toHaveBeenCalled();
     });
 
-    it("starts over for the next note", async () => {
+    it("starts over for the next note", () => {
         const { container, rerender } = renderPreview("# Short", { docKey: "a" });
         rerender(<MarkdownPreview content={long} docKey="b" />);
-        expect(parts(container)).toBeGreaterThan(10);
-        expect(parts(container)).toBeLessThan(50);
+        expect(parts(container)).toBe(4);
         rerender(<MarkdownPreview content="# Short" docKey="a" />);
         expect(container.querySelector("h1")?.id).toBe("short");
         expect(parts(container)).toBe(0);
@@ -1382,8 +1946,8 @@ describe("property updates (FM-08)", () => {
         fireEvent.change(field, { target: { value: "N" } });
         fireEvent.change(field, { target: { value: "New" } });
         const snapshot = vi.fn(() => live);
-        window.addEventListener("keydown", snapshot, { once: true });
-        fireEvent.keyDown(field, { key, ctrlKey: true });
+        listenDuring("keydown", snapshot, () => fireEvent.keyDown(field, { key, ctrlKey: true }));
+        expect(snapshot).toHaveBeenCalledOnce();
         expect(snapshot).toHaveReturnedWith(source.replace("Old", "New").replace("Body", "Body edited in Split"));
     });
 
@@ -1464,9 +2028,9 @@ describe("Reader safeguards and accessible controls", () => {
     };
 
     it("accepts a queued edit at readiness and backs out one level at a time", () => {
-        const start = () => window.dispatchEvent(new Event("paperling:reader-edit-start"));
-        window.addEventListener("paperling:reader-ready", start, { once: true });
-        renderPreview("Paragraph", { onContentChange: () => {} });
+        const start = vi.fn(() => window.dispatchEvent(new Event("paperling:reader-edit-start")));
+        listenDuring("paperling:reader-ready", start, () => renderPreview("Paragraph", { onContentChange: vi.fn() }));
+        expect(start).toHaveBeenCalledOnce();
         fireEvent.pointerDown(screen.getByText("Paragraph"));
         expect(screen.getByRole("textbox", { name: "Reader text block" })).toBeTruthy();
         expect(back()).toBe(true);
@@ -1477,28 +2041,54 @@ describe("Reader safeguards and accessible controls", () => {
         expect(back()).toBe(false);
     });
 
-    it("keeps a frozen Reader block out of exports without marking the editor busy", async () => {
+    it("yields Back to Find without ending Reader editing and still closes a zoomed image first", () => {
+        renderPreview("Paragraph", { onContentChange: vi.fn() });
+        startReaderSession();
+        const find = render(<FindBar isOpen revision={0} onClose={vi.fn()} controller={{
+            supportsReplace: false, supportsRegex: false, isValidPattern: () => true,
+            search: () => ({ count: 0, activeIndex: -1 }), setActive: vi.fn(), clear: vi.fn(),
+        }} />);
+        const stop = screen.getByRole("button", { name: "Stop editing" });
+        expect(screen.getByLabelText("Find text")).toHaveFocus();
+        expect(back()).toBe(false);
+        expect(stop).toBeInTheDocument();
+        fireEvent(window, new CustomEvent("paperling:zoom", { detail: { src: "data:image/png;base64,iVBORw0KGgo=", alt: "Map" } }));
+        expect(screen.getByRole("button", { name: "Close image" })).toBeInTheDocument();
+        expect(back()).toBe(true);
+        expect(screen.queryByRole("button", { name: "Close image" })).toBeNull();
+        expect(back()).toBe(false);
+        find.unmount();
+        expect(back()).toBe(true);
+        expect(screen.queryByRole("button", { name: "Stop editing" })).toBeNull();
+    });
+
+    it("keeps a frozen Reader block out of exports without marking the editor busy", () => {
         const { container } = renderPreview("Paragraph", { onContentChange: () => {} });
         const body = container.querySelector(".markdown-body")!;
-        await waitFor(() => expect(body).not.toHaveAttribute("data-pending"));
+        expect(body).not.toHaveAttribute("data-pending");
         fireEvent.doubleClick(screen.getByText("Paragraph"));
         expect(screen.getByRole("textbox", { name: "Reader text block" })).toBeTruthy();
         expect(body).toHaveAttribute("data-pending");
         expect(body).toHaveAttribute("aria-busy", "false");
         expect(back()).toBe(true);
-        await waitFor(() => expect(body).not.toHaveAttribute("data-pending"));
+        expect(body).not.toHaveAttribute("data-pending");
     });
 
     it("restores the note when a write is refused and never publishes the rejected render", () => {
-        const onRendered = vi.fn();
-        renderPreview("Paragraph", { onContentChange: () => false, onRendered });
+        const onContentChange = vi.fn((_next: string) => false);
+        const onRendered = vi.fn((_source: string) => document.querySelector(".markdown-body p")?.textContent);
+        renderPreview("Paragraph", { onContentChange, onRendered });
+        expect(onRendered).toHaveBeenCalledWith("Paragraph");
+        onRendered.mockClear();
         fireEvent.doubleClick(screen.getByText("Paragraph"));
         const block = screen.getByRole("textbox", { name: "Reader text block" });
         block.textContent = "refused";
         fireEvent.input(block);
-        expect(screen.getByText("Paragraph")).toBeTruthy();
+        expect(onContentChange).toHaveBeenCalledExactlyOnceWith("refused");
+        expect(screen.getByText("Paragraph")).toBeInTheDocument();
         expect(screen.queryByText("refused")).toBeNull();
-        expect(onRendered).not.toHaveBeenCalledWith("refused");
+        expect(onRendered).toHaveBeenCalledExactlyOnceWith("Paragraph");
+        expect(onRendered).toHaveReturnedWith("Paragraph");
         expect(screen.getByRole("button", { name: "Undo", exact: true })).toBeDisabled();
     });
 
@@ -1516,22 +2106,16 @@ describe("Reader safeguards and accessible controls", () => {
     it("deduplicates natural and generated suffixes and exposes keyboard actions", () => {
         const { container } = renderPreview("## A\n## A\n## A-1\n\n#work");
         expect(Array.from(container.querySelectorAll("h2"), (heading) => heading.id)).toEqual(["a", "a-1", "a-1-1"]);
-        expect(container.querySelector("h2 button")?.getAttribute("tabindex")).not.toBe("-1");
-        const search = vi.fn();
-        window.addEventListener("paperling:search", search, { once: true });
+        const copies = screen.getAllByRole("button", { name: /^Copy link to "A(?:-1)?"$/ });
+        expect(copies).toHaveLength(3);
+        for (const copy of copies) {
+            expect(copy).toBeEnabled();
+            expect(copy.tabIndex).toBe(0);
+        }
         const tag = screen.getByRole("button", { name: "#work" });
-        fireEvent.keyDown(tag, { key: " " });
+        const search = vi.fn();
+        listenDuring("paperling:search", search, () => fireEvent.keyDown(tag, { key: " " }));
         expect(search).toHaveBeenCalledOnce();
+        expect((search.mock.calls[0][0] as CustomEvent).detail).toEqual({ query: "#work" });
     });
-
-    it("signals readiness only once the rendered emoji and math are present", async () => {
-        const snapshots: string[] = [];
-        const note = "Ship :rocket: and $x^2$";
-        const { container } = renderPreview(note, {
-            onRendered: () => snapshots.push(document.querySelector(".markdown-body")?.innerHTML ?? ""),
-        });
-        await waitFor(() => expect(snapshots.length).toBeGreaterThan(0), { timeout: 10000 });
-        expect(snapshots.every((html) => html.includes("🚀") && html.includes("katex"))).toBe(true);
-        expect(container.querySelector(".markdown-body")!.hasAttribute("data-pending")).toBe(false);
-    }, 15000);
 });

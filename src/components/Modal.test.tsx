@@ -4,8 +4,15 @@ import { SaveAsNameModal } from "./SaveAsNameModal";
 import { Modal } from "./Modal";
 import { UnsavedChangesDialog } from "./UnsavedChangesDialog";
 import { useKeyboardInset } from "../hooks/useKeyboardInset";
+import { saveToDownloads } from "../utils/nativePicker";
 
-afterEach(cleanup);
+const platform = vi.hoisted(() => ({ IS_MOBILE: false }));
+vi.mock("../utils/platform", async (original) => ({
+    ...await original<typeof import("../utils/platform")>(),
+    get IS_MOBILE() { return platform.IS_MOBILE; },
+}));
+
+afterEach(() => { cleanup(); platform.IS_MOBILE = false; });
 
 describe("Modal", () => {
     // DLG-03: every parent render (a toast going away) pulled focus back.
@@ -48,30 +55,51 @@ describe("Modal", () => {
 });
 
 describe("SaveAsNameModal", () => {
-    it.each([false, true])("keeps a scrollable panel inside the safe keyboard area (layout resized %s)", (resized) => {
+    it.each([
+        { width: 320, height: 568, visible: 260, resized: false },
+        { width: 320, height: 568, visible: 260, resized: true },
+        { width: 640, height: 360, visible: 130, resized: false },
+        { width: 640, height: 360, visible: 130, resized: true },
+    ])("reveals the name field at $width × $height with one keyboard inset (resized $resized)", ({ width, height, visible, resized }) => {
+        platform.IS_MOBILE = true;
+        vi.useFakeTimers();
         const root = document.documentElement;
-        const visual = Object.assign(new EventTarget(), { height: 760, scale: 1, offsetTop: 0 });
-        const height = vi.spyOn(root, "clientHeight", "get").mockReturnValue(760);
+        const visual = Object.assign(new EventTarget(), { height, scale: 1, offsetTop: 0 });
+        const layout = vi.spyOn(root, "clientHeight", "get").mockReturnValue(height);
+        const viewport = vi.spyOn(root, "clientWidth", "get").mockReturnValue(width);
         vi.stubGlobal("visualViewport", visual);
         const inset = renderHook(() => useKeyboardInset());
         try {
             render(<SaveAsNameModal isOpen defaultName="Draft" notesPath="/notes/" onConfirm={vi.fn()} />);
             const dialog = screen.getByRole("dialog");
             const layer = dialog.parentElement!;
-            visual.height = 320;
-            if (resized) height.mockReturnValue(320);
+            const input = screen.getByRole("textbox", { name: "Note name" });
+            expect(screen.getByText("Note name", { selector: "label" })).toHaveAttribute("for", input.id);
+            input.scrollIntoView = vi.fn();
+            visual.height = visible;
+            if (resized) layout.mockReturnValue(visible);
             visual.dispatchEvent(new Event("resize"));
-            expect(root.style.getPropertyValue("--keyboard-inset")).toBe(resized ? "0px" : "440px");
+            vi.advanceTimersByTime(250);
+            expect(input.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+            expect(root).toHaveClass("kb-open");
+            expect(root.style.getPropertyValue("--keyboard-inset")).toBe(resized ? "0px" : `${height - visible}px`);
             expect(layer.className).toContain("max(var(--keyboard-inset,0px),var(--safe-area-bottom,0px))");
             for (const side of ["left", "right", "top"]) expect(layer.className).toContain("--safe-area-" + side);
             expect(dialog).toHaveClass("max-h-full", "overflow-y-auto", "overscroll-contain");
             expect(dialog.className).not.toMatch(/dvh|keyboard-inset/);
-            expect(screen.getByRole("textbox")).toHaveFocus();
-            expect(screen.getByRole("button", { name: "Save to Notes" })).toBeEnabled();
+            expect(input).toHaveFocus();
+            const notes = screen.getByRole("button", { name: "Save to Notes" });
+            expect(notes).toBeEnabled();
+            fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
+            expect(notes).toHaveFocus();
+            fireEvent.keyDown(notes, { key: "Tab" });
+            expect(input).toHaveFocus();
         } finally {
             inset.unmount();
-            height.mockRestore();
+            layout.mockRestore();
+            viewport.mockRestore();
             vi.unstubAllGlobals();
+            vi.useRealTimers();
         }
     });
 
@@ -101,7 +129,60 @@ describe("SaveAsNameModal", () => {
             expect(input).not.toHaveAttribute("aria-describedby");
             expect(canSaveToDownloads).toHaveBeenCalledOnce();
             fireEvent.click(downloads);
+            expect(canSaveToDownloads).toHaveBeenCalledTimes(2);
             expect(onConfirm).toHaveBeenCalledWith({ destination: "downloads", name: "Other.md" });
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+  it("keeps the name when an export occupies Downloads and retries after its receipt", async () => {
+    const native = vi.fn();
+    vi.stubGlobal("PaperlingAndroid", { saveToDownloads: native });
+    const pending = saveToDownloads("file.html", "<p>text</p>", "text/html", false);
+    const finish = () => Reflect.get(window, "__paperlingOnSaveResult")?.(true, null, "file.html", native.mock.calls[0][3]);
+    try {
+      const confirm = vi.fn();
+      render(<SaveAsNameModal isOpen defaultName="My:Note" onConfirm={confirm} />);
+      const save = screen.getByRole("button", { name: "Save to Downloads" });
+      const input = screen.getByRole("textbox");
+      fireEvent.click(save);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(input).toHaveValue("My:Note");
+      expect(screen.getByRole("alert")).toHaveTextContent("already in progress");
+      fireEvent.change(input, { target: { value: "My:Edit" } });
+      expect(screen.queryByRole("alert")).toBeNull();
+      finish();
+      expect((await pending).ok).toBe(true);
+      fireEvent.click(save);
+      expect(confirm.mock.calls).toEqual([[{ destination: "downloads", name: "My-Edit.md" }]]);
+    } finally {
+      finish();
+      vi.unstubAllGlobals();
+    }
+  });
+
+    it.each(["notes", "downloads"])("keeps the name after Downloads detaches, then allows %s", (destination) => {
+        const canSaveToDownloads = vi.fn().mockReturnValue(true);
+        vi.stubGlobal("PaperlingAndroid", { canSaveToDownloads, saveToDownloads: vi.fn() });
+        try {
+            const confirm = vi.fn();
+            const invalidate = vi.fn();
+            render(<SaveAsNameModal isOpen onConfirm={confirm} onNameChange={invalidate} />);
+            const input = screen.getByRole("textbox", { name: "Note name" });
+            fireEvent.change(input, { target: { value: "My:Note" } });
+            const save = screen.getByRole("button", { name: "Save to Downloads" });
+            invalidate.mockClear();
+            canSaveToDownloads.mockReturnValue(false);
+            fireEvent.click(save);
+            expect(invalidate).toHaveBeenCalledOnce();
+            expect(confirm).not.toHaveBeenCalled();
+            expect(input).toHaveValue("My:Note");
+            expect(screen.getByRole("alert")).toHaveTextContent("Could not start saving to Downloads");
+            expect(save).toHaveAccessibleDescription(/My-Note\.md.*Could not start/);
+            canSaveToDownloads.mockReturnValue(true);
+            fireEvent.click(destination === "notes" ? screen.getByRole("button", { name: "Save to Notes" }) : save);
+            expect(confirm.mock.calls).toEqual([[{ destination, name: "My-Note.md" }]]);
         } finally {
             vi.unstubAllGlobals();
         }
@@ -120,10 +201,33 @@ describe("SaveAsNameModal", () => {
 });
 
 describe("UnsavedChangesDialog", () => {
+    it("shows the warning first on a phone and keeps the file list and all actions in the focus cycle", () => {
+        platform.IS_MOBILE = true;
+        const names = ["folder/" + "long-".repeat(30) + "a.md", "other/a.md"];
+        const save = vi.fn();
+        const discard = vi.fn();
+        const close = vi.fn();
+        render(<UnsavedChangesDialog isOpen dirtyNames={names} onClose={close} onSave={save} onDiscard={discard} />);
+        const dialog = screen.getByRole("alertdialog");
+        expect(dialog).toHaveFocus();
+        const files = screen.getByRole("list", { name: "2 files have unsaved changes" });
+        expect(files).toHaveTextContent(names[0]);
+        expect(files).toHaveTextContent(names[1]);
+        fireEvent.keyDown(dialog, { key: "Tab" });
+        expect(files).toHaveFocus();
+        fireEvent.keyDown(files, { key: "Tab", shiftKey: true });
+        expect(screen.getByRole("button", { name: "Save all" })).toHaveFocus();
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        expect(close).toHaveBeenCalledOnce();
+        expect(discard).not.toHaveBeenCalled();
+        expect(save).not.toHaveBeenCalled();
+    });
+
     it("keeps a failed save visible and allows a retry without exposing exception data", async () => {
         const onSave = vi.fn().mockRejectedValueOnce(new Error("private document content"));
         const onClose = vi.fn();
         render(<UnsavedChangesDialog isOpen onSave={onSave} onClose={onClose} onDiscard={vi.fn()} dirtyNames={["note.md"]} />);
+        expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
         fireEvent.click(screen.getByRole("button", { name: "Save" }));
         expect(await screen.findByRole("alert")).toHaveTextContent("Failed to save file");
         expect(screen.queryByText(/private document content/)).toBeNull();

@@ -1,4 +1,5 @@
 import { useRef, useCallback, useEffect, useLayoutEffect, useState, useMemo, memo } from "react";
+import { createPortal } from "react-dom";
 import { EditorState as CMEditorState, EditorSelection, Compartment, Prec, type Extension, type StateEffect } from "@codemirror/state";
 import { selectNextOccurrence, highlightSelectionMatches } from "@codemirror/search";
 import {
@@ -14,7 +15,7 @@ import {
 import { history, defaultKeymap, historyKeymap, isolateHistory } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { syntaxHighlighting, HighlightStyle, syntaxTree, codeFolding, foldAll, foldGutter, foldKeymap, unfoldAll } from "@codemirror/language";
-import { autocompletion, closeBrackets, closeBracketsKeymap, type CompletionContext, type CompletionResult, type Completion } from "@codemirror/autocomplete";
+import { autocompletion, closeBrackets, closeBracketsKeymap, closeCompletion, completionStatus, type CompletionContext, type CompletionResult, type Completion } from "@codemirror/autocomplete";
 import { tags as t } from "@lezer/highlight";
 
 type MergeMod = typeof import("@codemirror/merge");
@@ -75,7 +76,7 @@ import { FormatToolbar } from "./FormatToolbar";
 import { SlashMenu, type SlashCommand } from "./SlashMenu";
 import { AIBubble } from "./AIBubble";
 import { TableToolbar } from "./TableToolbar";
-import { PASTE_URL_RE, pasteUrlOnSelection, pasteUrlAutolink, pasteTsvAsTable, htmlToMarkdown } from "../utils/smartPaste";
+import { PASTE_URL_RE, pasteUrlOnSelection, pasteUrlAutolink, pasteTsvAsTable, tabbedPasteSource, htmlToMarkdown } from "../utils/smartPaste";
 import { livePreview as livePreviewExtension } from "../utils/livePreview";
 import { getAIEnabled, setTextDirection } from "../utils/persistence";
 import { t as tr, useI18n } from "../i18n";
@@ -90,7 +91,7 @@ import { parentDirectory } from "../utils/documentPaths";
 import { samePath } from "../utils/tabsModel";
 import { toCmKey, isMac } from "../config/keybindings";
 import { linkAt, type EditorLink } from "../utils/editorLinks";
-import { locateText } from "../utils/revealText";
+import { readerRange, type ReaderSelection } from "../utils/revealText";
 import { highlightCaretLine } from "../utils/caretLineHighlight";
 import { loadEmojiNames, matchEmojiPrefix, rankEmoji } from "../utils/emoji";
 import { EDITOR_COMMAND_EVENT, textCommandHint, textCommandSpec, type FoldCommandId, type TextCommandId } from "../utils/textCommands";
@@ -132,6 +133,7 @@ interface CodeEditorProps {
     /** When non-null, show this proposed document as an inline diff (CodeMirror
      *  merge view) for the user to accept/reject. Null = no review in progress. */
     reviewDoc?: string | null;
+    reviewHost?: HTMLElement | null;
     /** Supplies the resolved text (including individually accepted chunks).
      *  Null means the proposal was superseded or could not load. */
     onReviewResolve?: (finalDoc: string | null) => void;
@@ -460,6 +462,7 @@ function insertRange(
 function insertTableRange(
     view: EditorView, from: number, to: number,
     makeTable: (state: EditorState) => EditorResult | null,
+    follow = true,
 ): boolean {
     const doc = view.state.doc;
     const left = doc.sliceString(Math.max(0, from - 2), from);
@@ -468,8 +471,8 @@ function insertTableRange(
     if (!edit) return false;
     view.dispatch({
         changes: { from, to, insert: edit.text.slice(left.length, edit.text.length - right.length) },
-        selection: { anchor: from + edit.selStart - left.length },
-        scrollIntoView: true,
+        ...(follow ? { selection: { anchor: from + edit.selStart - left.length } } : {}),
+        scrollIntoView: follow,
     });
     return true;
 }
@@ -498,6 +501,7 @@ function CodeEditorImpl({
     directionChordEnabled = true,
     aiConfig,
     reviewDoc,
+    reviewHost,
     onReviewResolve,
     docSwapId,
     docKey = null,
@@ -760,6 +764,12 @@ function CodeEditorImpl({
     const markdownExtensions = useMemo<Extension>(() => [
         wrapSelectionOnType,
         autocompletion({ override: [wikiCompletionSource, emojiCompletionSource], icons: false, aboveCursor: false }),
+        IS_MOBILE ? EditorView.theme({
+            ".cm-tooltip-autocomplete > ul > li": {
+                minHeight: "44px", display: "flex", alignItems: "center",
+                whiteSpace: "pre-wrap", overflowWrap: "anywhere",
+            },
+        }) : [],
         markdown(),
         syntaxHighlighting(markdownHighlight),
     ], [wikiCompletionSource]);
@@ -1265,11 +1275,12 @@ function CodeEditorImpl({
         const range = { from, to, docKey: shownKeyRef.current };
         pendingPastesRef.current.add(range);
         return {
-            insert(text: string) {
+            insert(text: string, block = false) {
                 if (!text || !pendingPastesRef.current.has(range) || view.state.readOnly || htmlRef.current) return false;
                 const now = view.state.selection.main;
                 // The caret follows the paste only if it is still waiting there.
                 const waiting = now.from === range.from && now.to === range.to;
+                if (block) return insertTableRange(view, range.from, range.to, (state) => insertTableBlock(state, text), waiting);
                 insertRange(view, range.from, range.to, text, { follow: waiting });
                 return true;
             },
@@ -1322,21 +1333,26 @@ function CodeEditorImpl({
                 return true;
             }
         }
-        // TSV→table runs BEFORE HTML for Excel/Sheets clipboards. PASTE-02.
-        if (hasTabs && /<pre(?:\s|>)/i.test(html)) return false;
-        if (hasTabs && insertTableRange(view, sel.from, sel.to, (state) => pasteTsvAsTable(state, text))) {
+        // PASTE-09. One sheet still uses TSV. A rich selection may
+        // contain surrounding prose or several independent tables.
+        const tabbed = hasTabs ? tabbedPasteSource(html, text) : null;
+        if (tabbed === "plain") return false;
+        if (tabbed === "tsv") {
+            if (!insertTableRange(view, sel.from, sel.to, (state) => pasteTsvAsTable(state, text))) return false;
             event.preventDefault();
             return true;
         }
-        if (html && !hasTabs && /<\w+/.test(html)) {
+        if (html && /<\w+/.test(html)) {
             event.preventDefault();
             const originDocKey = docKeyRef.current;
             const paste = beginPaste(view);
             (async () => {
                 try {
-                    let insert = text;
-                    try { insert = (await htmlToMarkdown(html)).trim() || text; } catch { /* use the plain clipboard data */ }
-                    if (viewRef.current === view && docKeyRef.current === originDocKey) paste.insert(insert);
+                    let converted = "";
+                    try { converted = (await htmlToMarkdown(tabbed ?? html)).trim(); } catch { /* keep the plain clipboard data */ }
+                    if (viewRef.current === view && docKeyRef.current === originDocKey) {
+                        paste.insert(converted || text, !!tabbed && !!converted);
+                    }
                 } catch (err) {
                     onErrorRef.current?.(err instanceof Error ? err.message : String(err));
                 } finally {
@@ -1397,6 +1413,8 @@ function CodeEditorImpl({
         const view = viewRef.current;
         if (!view) return;
         if (appliedSwapRef.current === docSwapId && shownKeyRef.current === docKey) return;
+        // Never park a suggestion or an unfinished query with the undo history.
+        closeCompletion(view);
         appliedSwapRef.current = docSwapId;
         const doc = contentPropRef.current;
         const cache = stateCacheRef.current;
@@ -1680,6 +1698,7 @@ function CodeEditorImpl({
             finishReview(lastEmittedRef.current, false);
         }
         if (reviewDoc == null) return;
+        closeCompletion(view);
         const base = {
             state: view.state,
             scroll: view.scrollSnapshot(),
@@ -1847,6 +1866,22 @@ function CodeEditorImpl({
         return () => window.removeEventListener("paperling:goto-line", handler);
     }, []);
 
+    // FIND-24. Back, Escape and Close share focus restoration. Returning
+    // to the editable surface on a phone would bring the keyboard back.
+    // Don't steal focus from a user who already left this non-modal bar.
+    const handleFindClose = useCallback(() => {
+        setFindOpen(false);
+        if (!visibleRef.current) return;
+        if (!IS_MOBILE) {
+            viewRef.current?.focus();
+            return;
+        }
+        const active = document.activeElement;
+        if (active !== document.body && !active?.closest(".find-bar")) return;
+        const trigger = document.getElementById("mobile-find-trigger");
+        if (trigger && !trigger.closest("[inert], [hidden]")) trigger.focus({ preventScroll: true });
+    }, []);
+
     // Open the find / find-and-replace bar from outside the editor (the Edit
     // menu and command palette), mirroring the internal Mod-f / Mod-h keymap.
     // The editor's find bar has no other external trigger; this is the same
@@ -1855,20 +1890,19 @@ function CodeEditorImpl({
     useEffect(() => {
         const openFind = (e: Event) => { if (acceptsCommand(e)) requestFindRef.current("find"); };
         const openReplace = (e: Event) => { if (acceptsCommand(e)) requestFindRef.current("replace"); };
-        const closeFind = () => setFindOpen(false);
         window.addEventListener("paperling:open-find", openFind);
         window.addEventListener("paperling:open-replace", openReplace);
-        window.addEventListener("paperling:close-find", closeFind);
+        window.addEventListener("paperling:close-find", handleFindClose);
         // After the swap to the next tab, which parks the closed one's state.
         const forget = (e: Event) => { setTimeout(() => stateCacheRef.current.delete((e as CustomEvent<{ id: string }>).detail.id)); };
         window.addEventListener("paperling:tab-closed", forget);
         return () => {
             window.removeEventListener("paperling:open-find", openFind);
             window.removeEventListener("paperling:open-replace", openReplace);
-            window.removeEventListener("paperling:close-find", closeFind);
+            window.removeEventListener("paperling:close-find", handleFindClose);
             window.removeEventListener("paperling:tab-closed", forget);
         };
-    }, []);
+    }, [acceptsCommand, handleFindClose]);
 
     useEffect(() => {
         if (!IS_MOBILE) return;
@@ -1933,13 +1967,18 @@ function CodeEditorImpl({
         const reveal = (e: Event) => {
             if (!acceptsCommand(e)) return;
             const v = viewRef.current;
-            const detail = (e as CustomEvent).detail as { line?: number; text?: string } | undefined;
+            const detail = (e as CustomEvent<ReaderSelection>).detail;
             if (!v || !detail?.text) return;
-            const hit = locateText(v.state.doc.toString(), Math.max(1, detail.line ?? 1), detail.text);
-            if (!hit) return;
+            const doc = v.state.doc;
+            const line = Number.isInteger(detail.line) && detail.line >= 1 && detail.line <= doc.lines ? detail.line : 1;
+            const end = detail.cue?.endLine ?? line;
+            const cue = line === detail.line && Number.isInteger(end) && end >= line && end <= doc.lines ? detail.cue : null;
+            const start = doc.line(line).from;
+            const block = doc.sliceString(start, doc.line(cue?.endLine ?? line).to);
+            const hit = readerRange(block, detail.text, cue);
             v.dispatch({
-                selection: { anchor: hit.from, head: hit.to },
-                effects: EditorView.scrollIntoView(hit.from, { y: "nearest", yMargin: 48 }),
+                selection: { anchor: start + hit.from, head: start + hit.to },
+                effects: EditorView.scrollIntoView(start + hit.from, { y: "nearest", yMargin: 48 }),
             });
             v.focus();
         };
@@ -1979,7 +2018,7 @@ function CodeEditorImpl({
             if (!view || view.state.readOnly) return;
             const sel = view.state.selection.main;
             if (sel.from !== sel.to) {
-                view.focus();
+                if (!IS_MOBILE) view.focus();
                 openAIBubble();
             } else {
                 window.dispatchEvent(new CustomEvent("paperling:toggle-ai-panel"));
@@ -1990,7 +2029,7 @@ function CodeEditorImpl({
     }, [openAIBubble]);
 
     // Mirror of the Settings "Enable AI" switch; drives whether the format
-    // toolbar shows its AI sparkle. Event-synced so flipping the setting
+    // toolbar shows its AI action. Event-synced so flipping the setting
     // updates an already-mounted editor.
     const [aiEnabled, setAiEnabled] = useState(getAIEnabled);
     useEffect(() => {
@@ -2245,11 +2284,6 @@ function CodeEditorImpl({
         setSlashQuery("");
     }, []);
 
-    const handleFindClose = useCallback(() => {
-        setFindOpen(false);
-        viewRef.current?.focus();
-    }, []);
-
     const handleTableOp = useCallback((op: TableOp) => {
         const v = viewRef.current;
         if (!v || v.state.readOnly || htmlRef.current || !visibleRef.current || !v.state.selection.main.empty || !singleSelection(v)) return;
@@ -2259,8 +2293,30 @@ function CodeEditorImpl({
         v.focus();
     }, []);
 
+    // The slash list and AI bubble take Back in capture phase. A visible
+    // completion is above the table bar, and both sit under phone sheets.
+    useEffect(() => {
+        if (!visible || isHtmlDoc || reviewRequested) return;
+        const back = (event: Event) => {
+            const view = viewRef.current;
+            if (event.defaultPrevented || !visibleRef.current || !view || view.state.readOnly) return;
+            if (IS_MOBILE && document.querySelector('[data-panel]:not([inert]):not([aria-hidden="true"])')) return;
+            if (completionStatus(view.state) === "active" && closeCompletion(view)) {
+                event.preventDefault();
+            } else if (tableUIRef.current && !findOpen) {
+                event.preventDefault();
+                // A pending scroll frame must not immediately reopen the toolbar.
+                tableUIRef.current = null;
+                setTableUI(null);
+            }
+        };
+        window.addEventListener("paperling:overlay-back", back);
+        return () => window.removeEventListener("paperling:overlay-back", back);
+    }, [visible, isHtmlDoc, reviewRequested, findOpen]);
+
     useLayoutEffect(() => {
         if (visible && !isHtmlDoc) return;
+        if (viewRef.current) closeCompletion(viewRef.current);
         setSlashState(null);
         setTableUI(null);
         aiRangeRef.current = null;
@@ -2287,7 +2343,7 @@ function CodeEditorImpl({
     const currentAISelection = () => {
         const view = viewRef.current;
         const range = aiRangeRef.current;
-        if (!view || view.state.readOnly || !getAIEnabled() || !range || range.text !== aiBubble?.text ||
+        if (!view || !visibleRef.current || view.state.readOnly || !getAIEnabled() || !range || range.text !== aiBubble?.text ||
             view.state.doc.sliceString(range.from, range.to) !== range.text) return null;
         return { view, range };
     };
@@ -2307,20 +2363,22 @@ function CodeEditorImpl({
         view.focus();
     };
 
+    const reviewBar = reviewRequested && reviewActive && (
+        <div role="group" aria-label={tr("editor.reviewTitle")} className="review-actions flex flex-wrap items-center gap-2 px-3 py-1 min-h-9 shrink-0 bg-[var(--bg-secondary)] border-b border-[var(--accent)] text-xs no-select">
+            <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse"></span>
+            <span className="min-w-0 [overflow-wrap:anywhere] text-[var(--text-primary)] font-medium">{tr("editor.reviewTitle")}</span>
+            <span className="min-w-0 truncate text-[var(--text-muted)] hidden sm:inline">{tr("editor.reviewHint")}</span>
+            <div className="ml-auto flex flex-wrap justify-end min-w-0 items-center gap-1.5">
+                <button type="button" onClick={rejectAllChanges} className="min-h-8 sm:min-h-7 max-w-full [overflow-wrap:anywhere] px-2.5 py-1 rounded-[var(--radius-sm)] font-medium text-[var(--danger)] hover:bg-[var(--danger)]/10 transition-colors">{tr("editor.rejectAll")}</button>
+                <button type="button" onClick={acceptAllChanges} className="min-h-8 sm:min-h-7 max-w-full [overflow-wrap:anywhere] px-2.5 py-1 rounded-[var(--radius-sm)] font-medium bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 transition-colors">{tr("editor.acceptAll")}</button>
+            </div>
+        </div>
+    );
+
     return (
         <section aria-label={tr("modeToggle.codeAria")} className="flex-1 flex flex-col overflow-hidden relative">
             {reviewRequested && !reviewActive && <div role="status" className="p-2 text-sm">{tr("common.loading")}</div>}
-            {reviewActive && (
-                <div className="flex flex-wrap items-center gap-2 px-3 py-1 min-h-9 shrink-0 bg-[var(--bg-secondary)] border-b border-[var(--accent)] text-xs no-select">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse"></span>
-                    <span className="shrink-0 whitespace-nowrap text-[var(--text-primary)] font-medium">{tr("editor.reviewTitle")}</span>
-                    <span className="min-w-0 truncate text-[var(--text-muted)] hidden sm:inline">{tr("editor.reviewHint")}</span>
-                    <div className="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-                        <button type="button" onClick={rejectAllChanges} className="min-h-8 sm:min-h-7 px-2.5 py-1 rounded-[var(--radius-sm)] font-medium text-[var(--danger)] hover:bg-[var(--danger)]/10 transition-colors">{tr("editor.rejectAll")}</button>
-                        <button type="button" onClick={acceptAllChanges} className="min-h-8 sm:min-h-7 px-2.5 py-1 rounded-[var(--radius-sm)] font-medium bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 transition-colors">{tr("editor.acceptAll")}</button>
-                    </div>
-                </div>
-            )}
+            {reviewHost && reviewBar ? createPortal(reviewBar, reviewHost) : reviewBar}
             {showToolbar && !reviewRequested && !isHtmlDoc && (
                 <FormatToolbar getState={getState} apply={applyResult} insert={insertAtCaret} onAIAssist={aiEnabled ? openAIBubble : undefined} />
             )}
@@ -2362,7 +2420,11 @@ function CodeEditorImpl({
                         }}
                         onReplace={(out) => applyAIResult(out, true)}
                         onInsert={(out) => applyAIResult(out, false)}
-                        onClose={() => { aiRangeRef.current = null; setAIBubble(null); viewRef.current?.focus(); }}
+                        onClose={() => {
+                            aiRangeRef.current = null;
+                            setAIBubble(null);
+                            if (!IS_MOBILE && visibleRef.current) viewRef.current?.focus();
+                        }}
                     />
                 )}
 

@@ -45,10 +45,8 @@ export interface ShortcutHandlers {
     openGotoLine?: () => void;
     openSettings: () => void;
     /** Route delayed editor commands through the shell, including cold loads. */
-    openFind?: () => void;
+    openFind: () => void;
     openAiAssist?: () => void;
-    /** Open the reader-mode find bar. Only invoked when mode === "preview". */
-    openPreviewFind?: () => void;
     /** Open find-and-replace from outside the editor (Reader / chrome). SHC-13. */
     openReplace?: () => void;
     /** Open cross-file search (mod+Shift+F). */
@@ -67,16 +65,13 @@ export interface ShortcutHandlers {
     gotoTab?: (index: number) => void;
     hasFile: boolean;
     content: string;
-    /** Current view mode — the find shortcut routes to the preview find bar in
-     *  reader mode (the CodeMirror keymap owns find when the editor has focus). */
-    mode?: "preview" | "code" | "split";
 }
 
 // SHC-19. Quick Settings, the selection assistant and menu portals
 // trap focus without aria-modal. A disabled control can move focus back
 // to <body>, so checking just the event target misses the active layer.
 // The inline Find bar stays usable alongside normal document commands.
-function overlayOwnsKeys(event: KeyboardEvent): boolean {
+export function overlayOwnsKeys(event: Pick<Event, "target">): boolean {
     if (typeof document === "undefined") return false;
     if (document.querySelector('[aria-modal="true"], [role="menu"]:not([hidden]), [role="dialog"]:not(.find-bar):not([hidden])')) return true;
     // A mobile panel fills the screen. Desktop panels are docked, so keep
@@ -136,7 +131,7 @@ export function useGlobalShortcuts(handlers: ShortcutHandlers) {
             // FULLSCREEN-01.
             if (matchesBinding(e, "fullscreen")) {
                 e.preventDefault();
-                s.toggleFullscreen();
+                if (!IS_MOBILE) s.toggleFullscreen();
                 return;
             }
             // mod+= / mod+- / mod+0 - text zoom. No file needed. ZOOM-01.
@@ -230,25 +225,15 @@ export function useGlobalShortcuts(handlers: ShortcutHandlers) {
             // separates, but keeping it first mirrors the original intent).
             if (matchesBinding(e, "searchInFolder")) {
                 e.preventDefault();
-                if (s.hasFile) s.openSearch?.();
+                s.openSearch?.();
                 return;
             }
             // The editor calls preventDefault on shortcuts it owns. Route
             // remaining Find requests through the shell for lazy editors.
             if (matchesBinding(e, "find")) {
-                if (s.hasFile && s.openFind) {
+                if (s.hasFile) {
                     e.preventDefault();
                     s.openFind();
-                } else if (s.hasFile && s.mode === "preview" && s.openPreviewFind) {
-                    e.preventDefault();
-                    s.openPreviewFind();
-                } else if (s.hasFile) {
-                    // Focus is outside the editor (a tab, the split preview,
-                    // the status bar): the editor keymap never saw the key,
-                    // so Ctrl+F did nothing. Route it to the editor's find.
-                    // FIND-10.
-                    e.preventDefault();
-                    window.dispatchEvent(new CustomEvent("paperling:open-find"));
                 }
                 return;
             }

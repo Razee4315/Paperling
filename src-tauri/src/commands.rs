@@ -291,6 +291,17 @@ pub async fn write_export_file(
     write_export_file_inner(path, data, expected_revision.as_deref()).await
 }
 
+fn validate_export_length(length: u64) -> Result<(), CommandError> {
+    if length > MAX_EXPORT_BYTES {
+        return Err(CommandError::TooLarge(format!(
+            "Export is {} MB; maximum is {} MB",
+            length / (1024 * 1024),
+            MAX_EXPORT_BYTES / (1024 * 1024),
+        )));
+    }
+    Ok(())
+}
+
 /// The write_export_file body, app-handle-free so the unit tests can drive it
 /// without a Tauri harness.
 async fn write_export_file_inner(
@@ -306,13 +317,7 @@ async fn write_export_file_inner(
             "Export path contains NUL bytes".into(),
         ));
     }
-    if data.len() as u64 > MAX_EXPORT_BYTES {
-        return Err(CommandError::TooLarge(format!(
-            "Export is {} MB; maximum is {} MB",
-            data.len() / (1024 * 1024),
-            MAX_EXPORT_BYTES / (1024 * 1024),
-        )));
-    }
+    validate_export_length(data.len() as u64)?;
 
     let path = if expected_revision.is_some() { resolve_save_target(&path).await? } else { path };
 
@@ -2617,10 +2622,14 @@ mod tests {
 
     #[test]
     fn a_superseded_search_stops() {
-        let dir = std::env::temp_dir().join(format!("paperling-stop-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = encoding_test_dir("stop");
         std::fs::write(dir.join("a.md"), "world").unwrap();
-        assert!(search_markdown_tree(dir.clone(), "world", false, false, &|| false).is_empty());
+        let scan = |current: bool| super::search_scan(dir.clone(), "world", false, false, &|| current);
+        let (matches, partial) = scan(true);
+        assert_eq!(matches.len(), 1);
+        assert!(!partial);
+        let (matches, partial) = scan(false);
+        assert!(matches.is_empty() && partial);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2998,15 +3007,16 @@ mod tests {
     fn files_that_cannot_open_safely_fail_with_a_reason() {
         tauri::async_runtime::block_on(async {
             let dir = encoding_test_dir("refused");
-            let damaged = dir.join("damaged.md").to_string_lossy().into_owned();
+            // Even a missing-file error contains the filename. Check the decoder's reason.
+            let damaged = dir.join("first.md").to_string_lossy().into_owned();
             std::fs::write(&damaged, [0xFF, 0xFE, b'H', 0, b'i']).unwrap();
-            let err = read_file_inner(damaged).await.unwrap_err().to_string();
-            assert!(err.contains("damaged"), "{err}");
+            let err = read_file_inner(damaged).await.unwrap_err();
+            assert!(matches!(&err, super::CommandError::ReadError(reason) if reason.contains("damaged")), "{err}");
 
-            let binary = dir.join("binary.md").to_string_lossy().into_owned();
+            let binary = dir.join("second.md").to_string_lossy().into_owned();
             std::fs::write(&binary, b"\x89PNG\0\0").unwrap();
-            let err = read_file_inner(binary).await.unwrap_err().to_string();
-            assert!(err.contains("binary"), "{err}");
+            let err = read_file_inner(binary).await.unwrap_err();
+            assert!(matches!(&err, super::CommandError::ReadError(reason) if reason.contains("binary")), "{err}");
 
             std::fs::remove_dir_all(&dir).ok();
         });
@@ -3017,11 +3027,12 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let dir = encoding_test_dir("size");
             let path = dir.join("big.md").to_string_lossy().into_owned();
-            // 30 MB of ASCII fits as UTF-8 but is 60 MB as UTF-16, which
-            // `read_file` would refuse to load back.
-            let text = "a".repeat(30 * 1024 * 1024);
-            let result = save_file_inner(path.clone(), text, Some(TextEncoding::Utf16Le)).await;
-            assert!(result.unwrap_err().to_string().contains("too large"));
+            // The UTF-16 code units fill the entire limit. The two-byte BOM
+            // must push this save over it, even though the UTF-8 input fits.
+            let text = "a".repeat((super::MAX_TEXT_FILE_BYTES / 2) as usize);
+            let err = save_file_inner(path.clone(), text, Some(TextEncoding::Utf16Le)).await.unwrap_err();
+            assert!(matches!(&err, super::CommandError::TooLarge(_)));
+            assert!(err.to_string().starts_with("File too large"));
             assert!(!std::path::Path::new(&path).exists());
             std::fs::remove_dir_all(&dir).ok();
         });
@@ -3059,10 +3070,15 @@ mod tests {
             std::fs::write(folder.join("local.css"), "body{}").unwrap();
             std::fs::write(folder.join("note.txt"), "text").unwrap();
             std::fs::write(dir.join("outside.css"), "private").unwrap();
-            std::fs::write(folder.join("huge.css"), vec![0x20; 1024 * 1024 + 1]).unwrap();
+            let huge = folder.join("huge.css");
+            std::fs::File::create(&huge).unwrap().set_len(1024 * 1024 + 1).unwrap();
+            assert!(matches!(
+                super::read_stylesheet(root, huge.to_str().unwrap()).await,
+                Err(super::CommandError::TooLarge(_))
+            ));
             let css = super::read_stylesheet(root, folder.join("local.css").to_str().unwrap()).await.unwrap();
             assert_eq!(css.content, "body{}");
-            for bad in ["note.txt", "../outside.css", "huge.css"] {
+            for bad in ["note.txt", "../outside.css"] {
                 assert!(super::read_stylesheet(root, folder.join(bad).to_str().unwrap()).await.is_err());
             }
             #[cfg(unix)]
@@ -3128,7 +3144,7 @@ mod tests {
 
     #[test]
     fn accepts_all_whitelisted_extensions() {
-        for ext in &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"] {
+        for ext in &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico"] {
             let name = format!("img.{}", ext);
             assert!(sanitize_image_name(&name).is_ok(), "rejected {}", name);
         }
@@ -3176,7 +3192,19 @@ mod tests {
     }
 
     #[test]
-    fn write_export_file_rejects_bad_paths_and_oversize() {
+    fn export_length_includes_the_limit_and_rejects_the_next_byte() {
+        // Exercise the writer's real boundary without allocating 512 MiB.
+        let limit = super::MAX_EXPORT_BYTES;
+        assert!(super::validate_export_length(limit - 1).is_ok());
+        assert!(super::validate_export_length(limit).is_ok());
+        assert!(matches!(
+            super::validate_export_length(limit + 1),
+            Err(super::CommandError::TooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn write_export_file_rejects_bad_paths_and_missing_directories() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -3239,6 +3267,12 @@ mod tests {
                 Some("Case.md")
             );
             assert_eq!(std::fs::read_to_string(&upper).unwrap(), "casing");
+            // A case-insensitive lookup also finds an unchanged lowercase name.
+            // Inspect the actual directory entry and check for abandoned staging files.
+            let names: Vec<_> = std::fs::read_dir(&dir).unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(names, [std::ffi::OsString::from("Case.md")]);
 
             // Two files whose names differ only in case are two files on Linux.
             let other = dir.join("CASE.md");

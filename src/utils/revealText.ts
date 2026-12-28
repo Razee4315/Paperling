@@ -1,6 +1,66 @@
+export interface ReaderSelection {
+    line: number;
+    text: string;
+    cue: { run: string; offset: number; endLine: number } | null;
+}
+
+export type ShownReaderSelection = ReaderSelection & { source: string };
+
+// MODE-08. A rendered text node supplies context as well as the exact
+// UTF-16 offset, even for a backward selection or the second identical word.
+export function readerCue(range: Range, text: string, endLine: number): ReaderSelection["cue"] {
+    let node = range.startContainer;
+    if (node !== range.endContainer) return null;
+    let from = range.startOffset;
+    let to = range.endOffset;
+    // selectNode(strong) puts the endpoints on its parent, whereas
+    // selectNodeContents(strong) puts them on the element itself.
+    // Descend only through wrappers enclosing a single text run.
+    if (node.nodeType === Node.ELEMENT_NODE && to === from + 1) {
+        node = node.childNodes[from];
+        while (node.nodeType === Node.ELEMENT_NODE && node.childNodes.length === 1) node = node.firstChild!;
+        from = 0;
+        to = node.textContent?.length ?? 0;
+    }
+    if (node.nodeType !== Node.TEXT_NODE ||
+        node.parentElement?.closest("button, [data-copy-exclude], [data-wikilink], .katex, .mermaid-rendered")) return null;
+    const run = node.textContent ?? "";
+    // Two distinct Markdown strings can render identically. A unique
+    // literal in the source alone would then choose the wrong occurrence.
+    const visible = node.parentElement?.closest("[data-source-line]")?.textContent ?? "";
+    const occurrence = visible.indexOf(run);
+    if (!run || occurrence < 0 || occurrence !== visible.lastIndexOf(run)) return null;
+    const selected = run.slice(from, to);
+    if (!text || selected.trim() !== text) return null;
+    return { run, offset: from + selected.length - selected.trimStart().length, endLine };
+}
+
+/** A source selection can be replaced by the next keystroke or AI action.
+ * Only one literal match for the entire run in its own block is safe.
+ * For transformed or ambiguous text, move a caret and clear any old range. */
+export function readerRange(block: string, text: string, cue: ReaderSelection["cue"]): { from: number; to: number } {
+    const start = { from: 0, to: 0 };
+    // Backslash escapes and entities can render another spelling of
+    // exactly the text that occurs literally elsewhere in the block.
+    if (!text || /\\|%%|<[!?a-z/]|&(?:#\d+|#x[\da-f]+|[a-z]\w*);/i.test(block)) return start;
+    if (!cue) {
+        // A cross-node selection can still guide navigation across emphasis.
+        if (/\[\[|!\[|\]\(|\]\[/.test(block)) return start;
+        const from = locateText(block, 1, text.slice(0, 256))?.from ?? 0;
+        return { from, to: from };
+    }
+    const { run, offset } = cue;
+    if (!run || !Number.isInteger(offset) || offset < 0 || run.slice(offset, offset + text.length) !== text) return start;
+    const at = block.indexOf(run);
+    if (at < 0 || block.lastIndexOf(run) !== at) return start;
+    const before = block.slice(0, at);
+    if (before.lastIndexOf("[[") > before.lastIndexOf("]]") || before.lastIndexOf("](") > before.lastIndexOf(")")) return start;
+    const from = at + offset;
+    return { from, to: from + text.length };
+}
+
 /**
- * Find, in the markdown SOURCE, the text a user selected in the rendered
- * reader, so switching to the editor can put the caret right on it. MODE-03.
+ * Approximate navigation only. Never replace text using this guess. MODE-03.
  *
  * Rendered text and source differ by markdown syntax ("bold word" in the
  * reader is "**bold** word" in the source), so after an exact search the

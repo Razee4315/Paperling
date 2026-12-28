@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
     bindingFromEvent,
     defaultConflict,
@@ -7,6 +7,7 @@ import {
     findConflict,
     formatBinding,
     formatShortcut,
+    isDefaultBinding,
     isDisabled,
     isMac,
     isOverridden,
@@ -64,11 +65,14 @@ function shortcutFilter(filter: string) {
     // The settings search matches the translated label AND the English one, so a
     // command stays findable in either language.
     const q = filter.trim().toLowerCase();
+    const disabledMatches = t("shortcuts.disabled").toLowerCase().includes(q) ||
+        tEn("shortcuts.disabled").toLowerCase().includes(q);
     const matches = (id: BindingId) =>
         !(IS_MOBILE && id === "toggleSplit") && (!q ||
             t(itemKey(id)).toLowerCase().includes(q) ||
             tEn(itemKey(id)).toLowerCase().includes(q) ||
-            formatShortcut(id).toLowerCase().includes(q));
+            formatShortcut(id).toLowerCase().includes(q) ||
+            (disabledMatches && isDisabled(id)));
     const chordKeywords = `${t("shortcuts.directionChordLabel")} ${tEn("shortcuts.directionChordLabel")} ${t("shortcuts.directionChordDesc")} rtl ltr ctrl+shift`.toLowerCase();
     const showChordToggle = !isMac && !IS_MOBILE && (!q || chordKeywords.includes(q));
     return { matches, showChordToggle };
@@ -89,9 +93,8 @@ type RecordingError =
 
 export function ShortcutSettings({ filter, onMatchLost }: { filter: string; onMatchLost?: () => void }) {
     const { t } = useI18n();
-    const prefix = useId();
     const recordButtons = useRef<Partial<Record<BindingId, HTMLButtonElement | null>>>({});
-    const [changed, setChanged] = useState<BindingId | null>(null);
+    const [changed, setChanged] = useState<{ id: BindingId; all: boolean } | null>(null);
     const [recording, setRecording] = useState<BindingId | null>(null);
     const [error, setError] = useState<RecordingError | null>(null);
     const [directionChord, setDirectionChordLocal] = useState(getDirectionChordEnabled);
@@ -112,22 +115,23 @@ export function ShortcutSettings({ filter, onMatchLost }: { filter: string; onMa
     // SHC-16: Disable and Reset can both remove their own button. Move to
     // the permanent control and announce the new value. A search for the
     // old combo must not then remove that row from under the user.
-    const afterChange = useCallback((id: BindingId) => {
+    const afterChange = useCallback((id: BindingId, all = false) => {
         if (filter && !shortcutFilter(filter).matches(id)) onMatchLost?.();
-        setChanged(id);
+        setChanged({ id, all });
         setError(null);
         recordButtons.current[id]?.focus();
     }, [filter, onMatchLost]);
 
-    const restoreDefault = (id: BindingId) => {
+    const restoreDefault = useCallback((id: BindingId) => {
         const conflict = defaultConflict(id);
         if (conflict) {
             setError({ id, kind: "conflict", binding: formatBinding(conflict.binding), conflict: conflict.conflict });
-            return;
+            return false;
         }
         setBindingOverride(id, null);
         afterChange(id);
-    };
+        return true;
+    }, [afterChange]);
 
     // Capture phase + stopPropagation: while recording, the pressed combo must
     // not ALSO run its current command (or close the dialog).
@@ -161,6 +165,12 @@ export function ShortcutSettings({ filter, onMatchLost }: { filter: string; onMa
                 setError({ id: recording, kind: "reserved" });
                 return;
             }
+            // Recording the default is a reset. Report the actual conflicting
+            // alias (F1, Ctrl+PgDn, etc.) and keep listening for another key.
+            if (isDefaultBinding(recording, binding)) {
+                if (restoreDefault(recording)) setRecording(null);
+                return;
+            }
             const conflict = findConflict(recording, binding);
             if (conflict) {
                 setError({ id: recording, kind: "conflict", binding: formatBinding(binding), conflict });
@@ -172,11 +182,12 @@ export function ShortcutSettings({ filter, onMatchLost }: { filter: string; onMa
         };
         window.addEventListener("keydown", onKey, true);
         return () => window.removeEventListener("keydown", onKey, true);
-    }, [recording, afterChange]);
+    }, [recording, afterChange, restoreDefault]);
 
     const { matches, showChordToggle } = shortcutFilter(filter);
 
-    const anyOverride = GROUPS.some((g) => g.ids.some((id) => isOverridden(id)));
+    const overridden = GROUPS.flatMap((group) => group.ids).filter(isOverridden);
+    const anyOverride = overridden.length > 0;
 
     return (
         <div className="space-y-5">
@@ -184,21 +195,28 @@ export function ShortcutSettings({ filter, onMatchLost }: { filter: string; onMa
                 <p className="text-xs text-[var(--text-secondary)]">{t("shortcuts.hint")}</p>
                 <button
                     type="button"
-                    onClick={() => {
+                    onClick={(event) => {
                         if (!anyOverride) return;
-                        const first = GROUPS.flatMap((group) => group.ids).find((id) => matches(id) && isOverridden(id));
+                        const visible = overridden.find(matches);
                         resetAllBindings();
+                        setRecording(null);
                         setError(null);
-                        setChanged(null);
-                        if (first) afterChange(first);
+                        if (visible) afterChange(visible, true);
+                        else {
+                            // The filter hid every changed row. Keep the filter
+                            // and focus, and still announce a restored value.
+                            setChanged({ id: overridden[0], all: true });
+                            event.currentTarget.focus();
+                        }
                     }}
                     aria-disabled={!anyOverride}
-                    className="max-w-full px-2.5 py-1 text-xs rounded-[var(--radius-sm)] border border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] aria-disabled:opacity-40"
+                    className={`max-w-full px-2.5 py-1 text-xs rounded-[var(--radius-sm)] border border-[var(--border)] text-[var(--text-secondary)] ${anyOverride ? "hover:bg-[var(--bg-hover)]" : "cursor-default opacity-40"}`}
                 >
                     {t("shortcuts.resetAll")}
                 </button>
                 <span role="status" className="sr-only">
-                    {changed && `${t(itemKey(changed))} — ${formatShortcut(changed) || t("shortcuts.disabled")}`}
+                    {changed?.all && `${t("shortcuts.resetAll")} — `}
+                    {changed && `${t(itemKey(changed.id))} — ${formatShortcut(changed.id) || t("shortcuts.disabled")}`}
                 </span>
             </div>
             {GROUPS.map((group) => {
@@ -212,6 +230,8 @@ export function ShortcutSettings({ filter, onMatchLost }: { filter: string; onMa
                                 const label = t(itemKey(id));
                                 const isRecording = recording === id;
                                 const disabled = isDisabled(id);
+                                const binding = isRecording ? t("shortcuts.pressKeys")
+                                    : disabled ? t("shortcuts.disabled") : formatShortcut(id);
                                 const rowError = error?.id === id ? error : null;
                                 return (
                                     <li key={id} className="px-3 py-2">
@@ -221,9 +241,9 @@ export function ShortcutSettings({ filter, onMatchLost }: { filter: string; onMa
                                                 <button
                                                     type="button"
                                                     onClick={() => restoreDefault(id)}
-                                                    aria-label={`${t("shortcuts.restoreDefault")} — ${label}`}
+                                                    aria-label={`${t("shortcuts.reset")} — ${label}`}
                                                     title={t("shortcuts.restoreDefault")}
-                                                    className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent-ink)]"
+                                                    className="min-h-6 px-1 text-xs text-[var(--text-secondary)] hover:text-[var(--accent-ink)]"
                                                 >
                                                     {t("shortcuts.reset")}
                                                 </button>
@@ -234,7 +254,7 @@ export function ShortcutSettings({ filter, onMatchLost }: { filter: string; onMa
                                                     onClick={() => { disableBinding(id); afterChange(id); }}
                                                     aria-label={t("shortcuts.disableFor", { name: label })}
                                                     title={t("shortcuts.disableTitle")}
-                                                    className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--danger)]"
+                                                    className="min-h-6 px-1 text-xs text-[var(--text-secondary)] hover:text-[var(--danger)]"
                                                 >
                                                     {t("shortcuts.disable")}
                                                 </button>
@@ -247,8 +267,7 @@ export function ShortcutSettings({ filter, onMatchLost }: { filter: string; onMa
                                                     setChanged(null);
                                                     setRecording(isRecording ? null : id);
                                                 }}
-                                                aria-label={t("shortcuts.changeFor", { name: label })}
-                                                aria-describedby={`${prefix}-binding-${id}`}
+                                                aria-label={`${binding} — ${t("shortcuts.changeFor", { name: label })}`}
                                                 aria-pressed={isRecording}
                                                 onBlur={() => {
                                                     if (isRecording) {
@@ -256,7 +275,7 @@ export function ShortcutSettings({ filter, onMatchLost }: { filter: string; onMa
                                                         setError(null);
                                                     }
                                                 }}
-                                                className={`min-w-[110px] px-2 py-1 rounded-[var(--radius-sm)] border text-xs font-mono text-center transition-colors ${
+                                                className={`min-h-7 min-w-[min(110px,100%)] max-w-full px-2 py-1 rounded-[var(--radius-sm)] border text-xs font-mono text-center transition-colors ${
                                                     isRecording
                                                         ? "border-[var(--accent)] text-[var(--accent-ink)] animate-pulse"
                                                         : disabled
@@ -264,9 +283,7 @@ export function ShortcutSettings({ filter, onMatchLost }: { filter: string; onMa
                                                             : "border-[var(--border)] text-[var(--text-primary)] hover:border-[var(--accent)]"
                                                 }`}
                                             >
-                                                <span id={`${prefix}-binding-${id}`}>
-                                                    {isRecording ? t("shortcuts.pressKeys") : disabled ? t("shortcuts.disabled") : formatShortcut(id)}
-                                                </span>
+                                                {binding}
                                             </button>
                                         </div>
                                         {rowError && (

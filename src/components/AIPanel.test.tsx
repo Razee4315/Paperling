@@ -32,6 +32,31 @@ async function send(text: string) {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull());
 }
 
+it("measures the draft without a stale scrollbar and shrinks back to one line", () => {
+    const { rerender } = render(<AIPanel {...props} />);
+    const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(input.rows).toBe(1);
+    expect(screen.getByRole("button", { name: "Send" })).toHaveClass("ai-composer-action");
+    let measured = 224;
+    const measure = vi.fn(() => {
+        expect(input.style.height).toBe("auto");
+        expect(input.style.overflowY).toBe("hidden");
+        return measured;
+    });
+    Object.defineProperty(input, "scrollHeight", { configurable: true, get: measure });
+    fireEvent.change(input, { target: { value: "a long draft" } });
+    expect(input.style.height).toBe("168px");
+    expect(input.style.overflowY).toBe("auto");
+    measured = 74;
+    rerender(<AIPanel {...props} width={560} />);
+    expect(input.style.height).toBe("74px");
+    expect(input.style.overflowY).toBe("hidden");
+    measured = 32;
+    fireEvent.change(input, { target: { value: "short" } });
+    expect(input.style.height).toBe("32px");
+    expect(measure).toHaveBeenCalledTimes(3);
+});
+
 it("edits in the composer, cancels without changing history, then replaces later turns on send", async () => {
     vi.mocked(streamChat).mockImplementation(async (_messages, _cfg, opts) => { opts?.onToken?.("answer"); return "answer"; });
     render(<AIPanel {...props} />);
@@ -646,6 +671,36 @@ it("loads a remote image in a reply only when asked to, even with 'Load remote i
     expect(screen.queryByRole("img")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Load image" }));
     expect(screen.getByRole("img", { name: "pic" })).toHaveAttribute("src", "https://example.com/pic.png");
+});
+
+it("reports a synchronous clipboard failure beside the reply and ignores a late refusal after retry", async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    let refuse!: () => void;
+    const writeText = vi.fn<(text: string) => Promise<void>>()
+        .mockImplementationOnce(() => new Promise<void>((_, reject) => { refuse = () => reject(new Error("late")); }))
+        .mockImplementationOnce(() => { throw new Error("private details"); })
+        .mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+        vi.mocked(streamChat).mockResolvedValue("private answer");
+        render(<AIPanel {...props} />);
+        await send("question");
+        const copy = screen.getByRole("button", { name: t("aiPanel.copyReply", { number: 2 }) });
+        copy.focus();
+        fireEvent.click(copy);
+        expect(writeText).toHaveBeenCalledExactlyOnceWith("private answer");
+        fireEvent.click(copy);
+        expect(screen.getByRole("alert").textContent).toBe(t("mermaid.copyFailed"));
+        await act(async () => { fireEvent.click(copy); });
+        await act(async () => { refuse(); });
+        expect(writeText).toHaveBeenCalledTimes(3);
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(copy).toHaveTextContent(t("common.copied"));
+        expect(copy).toHaveFocus();
+    } finally {
+        if (original) Object.defineProperty(navigator, "clipboard", original);
+        else Reflect.deleteProperty(navigator, "clipboard");
+    }
 });
 
 it("offers to report an answer, without putting any of it in the address (AI-18)", async () => {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { filterEntries } from "../components/FileExplorer";
 import { addRecentFolder, getRecentFolders, removeRecentFolder } from "./persistence";
 
@@ -20,6 +20,26 @@ describe("recent folders (FILES-11)", () => {
         addRecentFolder("/a");
         removeRecentFolder("/a");
         expect(getRecentFolders()).toEqual([]);
+    });
+    it.each(["add", "remove"])("keeps all saved folders if reading fails during %s", (action) => {
+        addRecentFolder("/first");
+        addRecentFolder("/second");
+        const read = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("denied"); });
+        const write = vi.spyOn(Storage.prototype, "setItem");
+        try {
+            if (action === "add") addRecentFolder("/third");
+            else removeRecentFolder("/second");
+            expect(write).not.toHaveBeenCalled();
+        } finally {
+            read.mockRestore();
+            write.mockRestore();
+        }
+        expect(getRecentFolders()).toEqual(["/second", "/first"]);
+    });
+    it("does not replace an unreadable history with a single new entry", () => {
+        localStorage.setItem("paperling:recentFolders", "[");
+        addRecentFolder("/third");
+        expect(localStorage.getItem("paperling:recentFolders")).toBe("[");
     });
     it("survives junk in storage", () => {
         localStorage.setItem("paperling:recentFolders", JSON.stringify({ not: "a list" }));

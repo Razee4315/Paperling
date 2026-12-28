@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { applyReaderChange, applyReaderEdit, computeLineStarts, preloadReaderConverter, readerChange, readerEditRange, readerHtmlToMarkdown, readerIslands } from "./readerEdits";
+import { applyReaderChange, applyReaderEdit, computeLineStarts, preloadReaderConverter, readerChange, readerEditRange, readerHtmlToMarkdown, readerIslands, rememberReaderHistory, trimReaderUndo, READER_HISTORY_UNITS } from "./readerEdits";
 import { stripNoteComments } from "./remarkNoteSyntax";
 
 const splitPercent = "<p>50% <span>%</span><span>%</span> visible <code>%%</code></p>";
@@ -75,6 +75,51 @@ describe("Reader block edits (READ-02)", () => {
             expect(readerEditRange(source, 1, 1, "P")).toBeNull();
         }
     });
+    it("retains the newest large Reader change for guarded Undo and Redo (READ-15)", () => {
+        // Exercise the real threshold without parsing a megabyte of Markdown.
+        const before = "a".repeat(500_001), after = "b".repeat(500_001);
+        const latest = { change: readerChange(before, after)! };
+        const stack = [{ change: readerChange("a", "b")! }, latest];
+        expect(trimReaderUndo(stack)).toBe(1_000_002);
+        expect(stack).toHaveLength(1);
+        expect(stack[0]).toBe(latest);
+        expect(applyReaderChange(after, stack[0].change, true)).toBe(before);
+        expect(applyReaderChange(before, stack[0].change)).toBe(after);
+        expect(applyReaderChange("stale", stack[0].change, true)).toBeNull();
+    });
+
+    it("still limits ordinary undo to 200 steps and one million units", () => {
+        const small = { change: readerChange("", "x")! };
+        const big = { change: readerChange("", "y".repeat(999_999))! };
+        const stack = [small, small, big];
+        expect(trimReaderUndo(stack)).toBe(1_000_000);
+        expect(stack).toEqual([small, big]);
+        const many = Array.from({ length: 201 }, () => ({ ...small }));
+        const second = many[1];
+        expect(trimReaderUndo(many)).toBe(200);
+        expect(many[0]).toBe(second);
+    });
+
+    it("evicts the least recently edited tab while accounting for borrowed space", () => {
+        const tabs = new Map<number, { units: number }>();
+        for (let i = 0; i < 20; i++) rememberReaderHistory(tabs, i, { units: 1 });
+        const recent = tabs.get(0)!;
+        rememberReaderHistory(tabs, 0, recent);
+        rememberReaderHistory(tabs, 20, { units: 1 });
+        expect(tabs.size).toBe(20);
+        expect(tabs.has(1)).toBe(false);
+        expect(tabs.get(0)).toBe(recent);
+        rememberReaderHistory(tabs, 20, { units: READER_HISTORY_UNITS - 19 });
+        expect(tabs.size).toBe(20);
+        // One unit past the aggregate ceiling requires one more eviction,
+        // even when there are only twenty tabs.
+        rememberReaderHistory(tabs, 20, { units: READER_HISTORY_UNITS - 18 });
+        expect(tabs.size).toBe(19);
+        expect(tabs.has(2)).toBe(false);
+        expect(tabs.get(0)).toBe(recent);
+        expect(READER_HISTORY_UNITS).toBe(20_000_000);
+    });
+
     it("stores a small guarded undo diff and restores CRLF without touching neighboring blocks", () => {
         const before = "---\r\ntitle: Keep\r\n---\r\n\r\n# Heading\r\n\r\nSame text\r\n\r\n```mermaid\r\ngraph TD; A-->B\r\n```";
         const after = before.replace("Same text", "Same changed text");

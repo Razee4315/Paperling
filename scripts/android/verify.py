@@ -1,6 +1,7 @@
-"""CI-only checks for the generated Tauri project and the installable test APK."""
+"""CI checks for the generated Tauri project, test APKs and signed release APK."""
 
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,7 @@ def check(ok, message):
         sys.exit(f"::error::{message}")
 
 
-check(os.environ.get("GITHUB_ACTIONS") == "true", "Run this check in Android Test Build.")
+check(os.environ.get("GITHUB_ACTIONS") == "true", "Run this check in an Android build workflow.")
 PROJECT = Path("src-tauri/gen/android")
 MAIN = PROJECT / "app/src/main"
 OUTPUT = PROJECT / "app/build/outputs/apk"
@@ -49,7 +50,7 @@ BACKUP = {
 
 
 def sdk_tool(group, name):
-    base = Path(os.environ["ANDROID_HOME"]) / group
+    base = Path(os.environ.get("ANDROID_HOME") or "/usr/local/lib/android/sdk") / group
     versions = sorted(
         (p for p in base.glob("*") if re.fullmatch(r"\d+(\.\d+)*", p.name)),
         key=lambda p: tuple(map(int, p.name.split("."))), reverse=True,
@@ -62,9 +63,11 @@ def sdk_tool(group, name):
 
 
 SIGNER = sdk_tool("build-tools", "apksigner")
-AAPT = sdk_tool("build-tools", "aapt2")
-DEXDUMP = sdk_tool("build-tools", "dexdump")
 ANALYZER = sdk_tool("cmdline-tools", "bin/apkanalyzer")
+if sys.argv[1:] != ["release"]:
+    # Only Android Test Build runs the resource table and bridge checks.
+    AAPT = sdk_tool("build-tools", "aapt2")
+    DEXDUMP = sdk_tool("build-tools", "dexdump")
 
 
 def validate_manifest(root, apk=None):
@@ -96,24 +99,32 @@ def validate_manifest(root, apk=None):
     check(launcher, "Missing launcher intent")
     check({"text/markdown", "text/x-markdown", "text/plain", "text/html",
            "application/xhtml+xml"} <= supported, "Incomplete Open with support")
+    resources = None
     for attribute, name in BACKUP.items():
         value = app.get(ANDROID + attribute, "")
         # Some SDK versions print numeric IDs. Resolve them against this APK.
         numeric = re.fullmatch(r"@(?:ref/)?(0x[\da-fA-F]+|\d+)", value)
         if apk and numeric:
             resource_id = f"0x{int(numeric[1], 0):08x}"
-            table = subprocess.check_output([AAPT, "dump", "resources", apk], text=True)
-            check(re.search(rf"(?im)^\s*resource\s+{resource_id}\s+(?:\S+:)?xml/{name}\b", table),
+            if resources is None:
+                resources = subprocess.check_output([AAPT, "dump", "resources", apk], text=True)
+            check(re.search(rf"(?im)^\s*resource\s+{resource_id}\s+(?:\S+:)?xml/{name}\b", resources),
                   f"Unexpected resource for {attribute}")
         else:
             check(re.fullmatch(rf"@(?:[^:]+:)?xml/{name}", value), f"Unexpected {attribute}")
     if apk:
-        check(root.get("package") == PACKAGE and root.get(ANDROID + "versionName") == VERSION,
-              "APK identity/version differs from the Tauri config")
-        sdk = root.find("uses-sdk")
-        check(sdk is not None and sdk.get(ANDROID + "minSdkVersion") == str(MIN_SDK),
-              "APK minimum SDK differs from the Android config")
-        check(app.get(ANDROID + "debuggable", "false") == "false", "Unexpected debuggable APK")
+        validate_identity(root)
+
+
+def validate_identity(root):
+    app = root.find("application")
+    check(app is not None, "Missing application")
+    check(root.get("package") == PACKAGE and root.get(ANDROID + "versionName") == VERSION,
+          "APK identity/version differs from the Tauri config")
+    sdk = root.find("uses-sdk")
+    check(sdk is not None and sdk.get(ANDROID + "minSdkVersion") == str(MIN_SDK),
+          "APK minimum SDK differs from the Android config")
+    check(app.get(ANDROID + "debuggable", "false") == "false", "Unexpected debuggable APK")
 
 
 def validate_rules():
@@ -154,7 +165,8 @@ def validate_project():
           "Missing edge-to-edge or IME insets support")
 
     def snapshot():
-        files = [gradle, rules, PROJECT / ".paperling-icons-padded", manifest, *activities]
+        files = [gradle, rules, PROJECT / ".paperling-icons-padded", manifest]
+        files.extend((MAIN / "java").rglob("MainActivity.kt"))
         files.extend(p for p in (MAIN / "res").rglob("*") if p.is_file())
         return {p: hashlib.sha256(p.read_bytes()).digest() for p in files}
 
@@ -236,35 +248,41 @@ def test_bridge_listing():
         check(not bridge_in_listing(header + notes + edited), f"Invalid bridge method accepted ({label})")
 
 
-def check_signer(signature, expected):
-    # apksigner may use "Signer #1" or a v3 SDK range. Accept exactly one
-    # certificate and bind it to this build's debug key, independent of the
-    # human-readable signer label and distinguished-name formatting.
-    digests = [line.rsplit(":", 1)[-1].strip().lower() for line in signature.splitlines()
-               if line.lstrip().startswith("Signer ") and " certificate SHA-256 digest:" in line]
-    check(digests == [expected], f"Expected one matching Android debug certificate, found {len(digests)}")
+def verify_signer(argument, certificate=b"", *, release=False):
+    # Keep the SDK check independent of the certificate comparison. Both
+    # must succeed. A human-readable signer label is never a gate.
+    if argument != "--self-test":
+        subprocess.run([SIGNER, "verify", "--verbose", argument], check=True)
+    # Use the same SDK installation as the mandatory CLI check. Preflight
+    # Java source-file support and the public apksig API before compilation.
+    tools = SIGNER.resolve().parent
+    jar = tools / "lib/apksigner.jar"
+    check(jar.is_file(), f"Missing apksigner.jar for Build Tools {tools.name}")
+    helper = Path(__file__).with_name("CheckSigner.java")
+    check(helper.is_file(), "Missing Android certificate checker")
+    print(f"Checking APK signer with Android Build Tools {tools.name}", flush=True)
+    command = ["java", "--class-path", jar, helper]
+    if release:
+        command.append("--release")
+    result = subprocess.run([*command, argument], input=certificate)
+    check(result.returncode == 0, "Android signer verification failed. See SDK diagnostics above.")
 
 
-def test_signer_formats():
-    fingerprint = "ab" * 32
-    lines = [f"{label} certificate SHA-256 digest: {fingerprint}\n" for label in
-             ("Signer #1", "Signer (minSdkVersion=28, maxSdkVersion=2147483647)")]
-    for line in lines:
-        check_signer(line, fingerprint)
-    stamp = lines[0].replace("Signer #1", "Source Stamp Signer")
-    check_signer(lines[0].replace(fingerprint, fingerprint.upper()) + stamp, fingerprint)
-    for invalid in ("", stamp, lines[0] + lines[1], lines[1].replace(fingerprint, "ba" * 32)):
-        try:
-            check_signer(invalid, fingerprint)
-        except SystemExit:
-            continue
-        sys.exit("::error::Unexpected signer accepted by APK verifier")
+def validate_arm64(archive):
+    # Tauri can use 'universal' in the filename even for an ARM64 build.
+    libs = [p for p in archive.namelist() if p.startswith("lib/") and p.endswith(".so")]
+    check(libs.count(f"lib/arm64-v8a/lib{LIBRARY}.so") == 1, "Missing or duplicate Rust library")
+    check(len(set(libs)) == len(libs), "Duplicate native library")
+    for lib in libs:
+        check(re.fullmatch(r"lib/arm64-v8a/[^/]+\.so", lib), "Unexpected ABI in ARM64 APK")
+        with archive.open(lib) as stream:
+            header = stream.read(64)
+        # ELF64, little endian, ET_DYN, EM_AARCH64.
+        check(len(header) == 64 and header.startswith(b"\x7fELF\x02\x01")
+              and struct.unpack_from("<HH", header, 16) == (3, 183), "Invalid ARM64 shared library")
 
 
 def validate_apk(apk):
-    # SDK verification must succeed before checking its signing certificate.
-    signature = subprocess.check_output(
-        [SIGNER, "verify", "--verbose", "--print-certs", apk], text=True)
     # Export only the public certificate from AGP's standard CI debug store.
     # Its well-known Android SDK defaults are unrelated to release signing.
     store = Path.home() / ".android/debug.keystore"
@@ -273,23 +291,15 @@ def validate_apk(apk):
         "keytool", "-exportcert", "-keystore", store, "-alias", "androiddebugkey",
         "-storepass", "android",
     ], stdin=subprocess.DEVNULL)
+    check(cert, "Empty public certificate from the runner debug store")
+    verify_signer(apk, cert)
     fingerprint = hashlib.sha256(cert).hexdigest()
-    check_signer(signature, fingerprint)
     print(f"Verified test certificate SHA-256: {fingerprint}")
 
     manifest = subprocess.check_output([ANALYZER, "manifest", "print", apk])
     validate_manifest(XML.fromstring(manifest), apk)
     with ZipFile(apk) as archive:
-        # Tauri can use 'universal' in the filename even for an ARM64 build.
-        libs = [p for p in archive.namelist() if p.startswith("lib/") and p.endswith(".so")]
-        check(libs.count(f"lib/arm64-v8a/lib{LIBRARY}.so") == 1, "Missing or duplicate Rust library")
-        for lib in libs:
-            check(lib.startswith("lib/arm64-v8a/"), "Unexpected ABI in ARM64 test build")
-            with archive.open(lib) as stream:
-                header = stream.read(64)
-            # ELF64, little endian, ET_DYN, EM_AARCH64.
-            check(len(header) == 64 and header.startswith(b"\x7fELF\x02\x01")
-                  and struct.unpack_from("<HH", header, 16) == (3, 183), "Invalid ARM64 shared library")
+        validate_arm64(archive)
 
         # Callback names are JavaScript literals. Native methods, in
         # contrast, must be defined on the same bridge object.
@@ -314,6 +324,69 @@ def validate_apk(apk):
                       f"- APK SHA-256 `{digest}`\n- Debug certificate SHA-256 `{fingerprint}`\n\n")
 
 
+def select_release(apks):
+    # Never pick one of several outputs by filesystem traversal order.
+    if len(apks) != 1 or not re.fullmatch(r"(?:[\w.-]+[-_.])?release(?:[-_.][\w.-]+)?\.apk", apks[0].name):
+        return None
+    return apks[0]
+
+
+def test_release_guards():
+    universal = Path("app-universal-release.apk")
+    check(select_release([universal]) == universal, "Valid release APK rejected")
+    for invalid in ([], [Path("app-debug.apk")], [Path("app-prerelease.apk")],
+                    [universal, Path("app-arm64-release.apk")], [universal, Path("app-debug.apk")]):
+        check(select_release(invalid) is None, "Ambiguous or wrong release output accepted")
+
+    lib = f"lib/arm64-v8a/lib{LIBRARY}.so"
+    header = bytearray(64)
+    header[:6] = b"\x7fELF\x02\x01"
+    struct.pack_into("<HH", header, 16, 3, 183)
+    wrong = bytearray(header)
+    struct.pack_into("<H", wrong, 18, 62)  # EM_X86_64 under the expected ARM64 name.
+    for files, error in (
+        ({lib: header}, None),
+        ({"lib/arm64-v8a/libother.so": header}, "Missing or duplicate Rust library"),
+        ({lib: header, "lib/x86_64/libother.so": wrong}, "Unexpected ABI in ARM64 APK"),
+        ({lib: wrong}, "Invalid ARM64 shared library"),
+    ):
+        data = BytesIO()
+        with ZipFile(data, "w") as archive:
+            for name, content in files.items():
+                archive.writestr(name, content)
+        with ZipFile(data) as archive:
+            try:
+                validate_arm64(archive)
+            except SystemExit as exc:
+                if not error or exc.code != f"::error::{error}":
+                    raise
+            else:
+                check(not error, f"Invalid APK fixture accepted ({error})")
+
+
+def stage_release():
+    check(os.environ["VERSION"] == VERSION and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", VERSION),
+          "Release version differs from the Tauri configuration or is invalid")
+    apks = sorted(OUTPUT.rglob("*.apk"))
+    source = select_release(apks)
+    check(source is not None, f"Expected exactly one release APK under {OUTPUT}, found {apks}")
+    check(source.is_file() and not source.is_symlink() and source.stat().st_size,
+          "Expected a nonempty release APK file")
+
+    # A fresh directory also keeps stale files out of the manual dry-run artifact.
+    # Validate the copy used by both upload paths. Never read a release private key.
+    directory = Path("dist-apk")
+    directory.mkdir()
+    target = directory / f"Paperling_{VERSION}_aarch64.apk"
+    shutil.copyfile(source, target)
+    verify_signer(target, release=True)
+    manifest = subprocess.check_output([ANALYZER, "manifest", "print", target])
+    validate_identity(XML.fromstring(manifest))
+    with ZipFile(target) as archive:
+        validate_arm64(archive)
+    print(f"Verified {target.name} for {PACKAGE} {VERSION}, min SDK {MIN_SDK}, ARM64")
+
+
 def stage_apks():
     apks = sorted(OUTPUT.rglob("*.apk"))
     check(apks, f"No APK produced under {OUTPUT}")
@@ -331,10 +404,13 @@ def stage_apks():
 
 
 if sys.argv[1:] == ["project"]:
-    test_signer_formats()
+    verify_signer("--self-test")
     test_bridge_listing()
+    test_release_guards()
     validate_project()
 elif sys.argv[1:] == ["apk"]:
     stage_apks()
+elif sys.argv[1:] == ["release"]:
+    stage_release()
 else:
-    sys.exit("Usage: verify.py project|apk")
+    sys.exit("Usage: verify.py project|apk|release")

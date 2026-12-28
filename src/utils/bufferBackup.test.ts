@@ -154,16 +154,20 @@ describe("saveBufferBackups quota handling (HOT-05)", () => {
   it("enforces the total backup char budget while preserving smaller drafts first", () => {
     const chunk = "a".repeat(950_000);
     const tiny: BufferBackup = { filePath: null, fileName: "tiny.md", content: "important small draft", originalContent: "" };
-    saveBufferBackups([
+    expect(saveBufferBackups([
       { filePath: "C:/1.md", fileName: "1.md", content: chunk, originalContent: "" },
       { filePath: "C:/2.md", fileName: "2.md", content: chunk, originalContent: "" },
       { filePath: "C:/3.md", fileName: "3.md", content: chunk, originalContent: "" },
       { filePath: "C:/4.md", fileName: "4.md", content: chunk, originalContent: "" },
       tiny,
-    ]);
+    ])).toBe(false);
     const loaded = loadBufferBackups();
-    expect(loaded.some((b) => b.fileName === "tiny.md")).toBe(true);
-    expect(loaded.length).toBeLessThan(5);
+    expect(loaded.find((b) => b.fileName === tiny.fileName)?.content).toBe(tiny.content);
+    // Three full manuscripts and the small draft fit the 3M character budget.
+    const large = loaded.filter((b) => b.fileName !== tiny.fileName);
+    expect(loaded.length).toBe(4);
+    expect(new Set(large.map((b) => b.filePath)).size).toBe(3);
+    for (const draft of large) expect(draft.content === chunk, draft.fileName).toBe(true);
   });
 });
 

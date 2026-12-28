@@ -10,8 +10,9 @@
  *
  * Loaded from main.tsx behind `import.meta.env.DEV`, so production bundles
  * never contain it. Test hooks live on `window.__fakefs`:
- *   __fakefs.write(path, text, enc?) simulate an external edit (bumps mtime);
- *                                    enc is a FileEncoding, kept when omitted
+ *   __fakefs.write(path, text, enc?, options?)
+ *       External edits advance mtime by default and keep the current encoding
+ *       when omitted. Set options.preserveMtime to simulate a coarse clock.
  *   __fakefs.read(path)              what's on "disk"
  *   __fakefs.encodingOf(path)        the encoding it is stored in
  *   __fakefs.nextOpen = [paths]      answer for the next Open dialog
@@ -114,8 +115,16 @@ function byteLength({ content, encoding }: Disk[string]) {
         default: return new TextEncoder().encode(content).byteLength + (encoding === "utf-8-bom" ? 3 : 0);
     }
 }
-// Every fake write increases modified, including rapid same-ms edits.
-const revision = (entry: Disk[string]) => `fake-${entry.modified}-${byteLength(entry)}`;
+// Disk revisions track content even when the timestamp and size stay
+// unchanged. This synchronous fingerprint keeps the fake check and write
+// together. Only the native backend computes a digest of the encoded bytes.
+function revision({ content, encoding = "utf-8" }: Disk[string]): string {
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < content.length; i++) {
+        hash = Math.imul(hash ^ content.charCodeAt(i), 0x01000193);
+    }
+    return `fake-${encoding}-${content.length}-${(hash >>> 0).toString(16)}`;
+}
 const find = (p: string) => {
     const k = Object.keys(disk).find((x) => x.toLowerCase() === norm(p).toLowerCase());
     return k;
@@ -145,11 +154,15 @@ const listeners = new Map<string, Set<number>>();
 interface Hooks {
     nextOpen: string[] | string | null;
     nextSave: string | null | Promise<string | null>;
+    holdStat?: Promise<void>;
+    holdSaveReceipt?: Promise<void>;
+    observeSaveRevision?: (path: string, expected: string | undefined) => void;
+    holdDestroy?: Promise<void>;
     captureExport?: (path: string, bytes: Uint8Array) => void;
     nextAsk: boolean | null;
     latencyMs: number;
     log: { cmd: string; args: unknown }[];
-    write(path: string, text: string, encoding?: string): void;
+    write(path: string, text: string, encoding?: string, options?: { preserveMtime?: boolean }): void;
     read(path: string): string | undefined;
     encodingOf(path: string): string | undefined;
     emit(event: string, payload: unknown): void;
@@ -244,6 +257,7 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
         case "save_file": {
             if (hooks.failSave) err(hooks.failSave);
             const k = find(a.path) ?? norm(a.path);
+            hooks.observeSaveRevision?.(k, a.expectedRevision);
             if (a.createOnly && disk[k]) err(`File already exists: ${k}`);
             if (!a.createOnly && !a.expectedRevision) err(`File changed: ${k}`);
             if (a.expectedRevision && (!disk[k] || revision(disk[k]) !== a.expectedRevision)) err(`File changed: ${k}`);
@@ -254,9 +268,14 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
             const modified = Math.max(Date.now(), (disk[k]?.modified ?? 0) + 1);
             disk[k] = { content: a.content, modified, encoding };
             persist();
-            return { modified, revision: revision(disk[k]), encoding };
+            const receipt = { modified, revision: revision(disk[k]), encoding };
+            const wait = hooks.holdSaveReceipt;
+            hooks.holdSaveReceipt = undefined;
+            if (wait) await wait;
+            return receipt;
         }
         case "get_file_info": {
+            if (hooks.holdStat) await hooks.holdStat;
             const k = find(a.path);
             if (!k) {
                 if (dirs().has(norm(a.path))) return { path: norm(a.path), name: baseName(a.path), size: 0, modified: 0, is_dir: true };
@@ -327,7 +346,7 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
                 if (!p || !isNote(p) || !norm(p).toLowerCase().startsWith(prefix)) return false;
                 const relative = norm(p).slice(prefix.length).split("\\");
                 return !relative.some((segment) => segment.startsWith(".") || segment === "node_modules" || segment === "target")
-                    && new TextEncoder().encode(disk[p].content).length <= (a.forUndo ? 50 : 5) * 1024 * 1024;
+                    && byteLength(disk[p]) <= (a.forUndo ? 50 : 5) * 1024 * 1024;
             });
         }
         case "search_files": {
@@ -353,6 +372,17 @@ async function handle(cmd: string, a: Record<string, any>): Promise<unknown> {
             hooks.captureExport?.(a.path, Uint8Array.from(a.data));
             return null;
         // ---- plugins ----
+        case "plugin:window|close":
+            hooks.emit("tauri://close-requested", null);
+            return null;
+        case "plugin:window|destroy": {
+            // The browser remains open. Simulate a native refusal so the
+            // app resumes recovery and editing instead of claiming success.
+            const wait = hooks.holdDestroy;
+            hooks.holdDestroy = undefined;
+            if (wait) await wait;
+            return err("Browser fixture cannot destroy a native window");
+        }
         case "plugin:event|listen": {
             const set = listeners.get(a.event) ?? new Set<number>();
             set.add(a.handler);
@@ -431,9 +461,13 @@ const hooks: Hooks = {
     nextAsk: null,
     latencyMs: 5,
     log: [],
-    write(path, text, encoding) {
+    write(path, text, encoding, options) {
         const k = find(path) ?? norm(path);
-        disk[k] = { content: text, modified: Math.max(Date.now(), (disk[k]?.modified ?? 0) + 1), encoding: encoding ?? disk[k]?.encoding };
+        const previous = disk[k];
+        const modified = options?.preserveMtime && previous
+            ? previous.modified
+            : Math.max(Date.now(), (previous?.modified ?? 0) + 1);
+        disk[k] = { content: text, modified, encoding: encoding ?? previous?.encoding };
         persist();
     },
     read(path) {
@@ -540,16 +574,10 @@ export function installFakeTauri(): void {
             return handle(cmd, args as Record<string, any>);
         },
     };
-    // Small driver for agent/browser sessions: `__t.open(path)`, `__t.view()`
-    // (the live CodeMirror view), `__t.pos()`, `__t.tabs()`, `__t.mode("code")`.
+    // Development probes only. For an external open, use __fakefs.openFromOs
+    // and wait for the active tab. Never queue a dialog behind a synthetic key.
     w.__t = {
-        sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)),
         view: () => (document.querySelector(".cm-content") as unknown as { cmTile?: { view: unknown } } | null)?.cmTile?.view,
-        async open(path: string) {
-            hooks.nextOpen = path;
-            window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", ctrlKey: true, bubbles: true, cancelable: true }));
-            await new Promise((r) => setTimeout(r, 400));
-        },
         tabs: () =>
             [...document.querySelectorAll("[data-tab-select]")].map(
                 (t) => (t.getAttribute("aria-current") === "page" ? "*" : "") + t.getAttribute("aria-label"),

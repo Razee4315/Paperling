@@ -5,25 +5,32 @@
 // Extracted from previewFind so both use one implementation, and so the
 // text-node walking is testable on its own.
 //
-// Known limit of the review side, inherited and deliberate: a match that spans
-// element boundaries (a review line split at a change boundary) is not found,
-// because each text node is scanned independently. Reader find joins the text
-// of a block first (collectStaticDomMatches, FIND-11).
+// The legacy ordinal fallback scans one text node at a time. The active
+// review painter uses the model hit to cross syntax spans. Reader find
+// joins the text of a block first (collectStaticDomMatches, FIND-11).
 
 export const MAX_DOM_MATCHES = 5000;
 
 /** Text nodes of `root` outside `skip`; null when root itself is skipped. */
-function createTextWalker(root: HTMLElement, skip: readonly string[]): TreeWalker | null {
+function createTextWalker(root: HTMLElement, skip: readonly string[], boundary?: () => void): TreeWalker | null {
     // PERF: precompute the combined skip selector once and prune entire
     // matching element subtrees with FILTER_REJECT instead of walking up to
     // <html> via closest() on every single text node.
     const skipSelector = skip.length ? skip.join(",") : "";
-    if (!skipSelector) return document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    if (root.closest(skipSelector)) return null;
+    if (!skipSelector && !boundary) return document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    if (skipSelector && root.closest(skipSelector)) return null;
     return document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
         acceptNode: (node) => {
             if (node.nodeType === Node.ELEMENT_NODE) {
-                return (node as Element).matches(skipSelector) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+                const element = node as Element;
+                // Neither a control we skipped nor a visible hard break
+                // should turn the words on its two sides into a single hit.
+                if (skipSelector && element.matches(skipSelector)) {
+                    boundary?.();
+                    return NodeFilter.FILTER_REJECT;
+                }
+                if (element.tagName === "BR") boundary?.();
+                return NodeFilter.FILTER_SKIP;
             }
             return NodeFilter.FILTER_ACCEPT;
         },
@@ -53,7 +60,7 @@ export function collectDomMatches(
             return ranges;
         }
     }
-    const q = caseSensitive ? query : query.toLowerCase();
+    const q = caseSensitive ? query : foldCase(query);
 
     const walker = createTextWalker(root, skip);
     if (!walker) return ranges;
@@ -74,7 +81,7 @@ export function collectDomMatches(
             }
             continue;
         }
-        const text = caseSensitive ? data : data.toLowerCase();
+        const text = caseSensitive ? data : foldCase(data);
         let i = text.indexOf(q);
         while (i !== -1) {
             ranges.push(createLiveRange(textNode, i, textNode, i + q.length));
@@ -113,9 +120,9 @@ function foldCase(text: string): string {
     const lower = text.toLowerCase();
     if (lower.length === text.length) return lower;
     let out = "";
-    for (let i = 0; i < text.length; i++) {
-        const c = text[i].toLowerCase();
-        out += c.length === 1 ? c : text[i];
+    for (const letter of text) {
+        const c = letter.toLowerCase();
+        out += c.length === letter.length ? c : letter;
     }
     return out;
 }
@@ -166,7 +173,7 @@ export function collectStaticDomMatches(
         text = "";
     };
 
-    const walker = createTextWalker(root, skip);
+    const walker = createTextWalker(root, skip, () => { if (nodes.length) flush(); });
     if (!walker) return found;
     let node: Node | null;
     while ((node = walker.nextNode()) && found.length < MAX_DOM_MATCHES) {

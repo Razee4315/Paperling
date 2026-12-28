@@ -83,7 +83,18 @@ it("keeps the same-width baseline across a blur and refocus under adjustResize",
     width.mockReturnValue(760);
     resize(375);
     expect(root).not.toHaveClass("kb-open");
-    resize(200);
+    resize(255);
+    expect(root).toHaveClass("kb-open");
+    // Rotate directly to a keyboard-sized frame with no idle resize.
+    width.mockReturnValue(375);
+    resize(460);
+    expect(root).toHaveClass("kb-open");
+    expect(root.style.getPropertyValue("--keyboard-inset")).toBe("0px");
+    resize(760);
+    expect(root).not.toHaveClass("kb-open");
+    resize(641);
+    expect(root).not.toHaveClass("kb-open");
+    resize(640);
     expect(root).toHaveClass("kb-open");
     first.blur();
     unmount();

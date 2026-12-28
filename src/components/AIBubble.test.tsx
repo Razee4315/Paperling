@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AIBubble } from "./AIBubble";
@@ -23,6 +24,47 @@ function mockClipboard() {
 }
 
 describe("AIBubble", () => {
+    it("keeps the bubble within the resized or panned visual viewport", () => {
+        const visual = Object.assign(new EventTarget(), { width: 320, height: 568, offsetLeft: 0, offsetTop: 0 });
+        vi.stubGlobal("visualViewport", visual);
+        try {
+            render(<AIBubble anchor={{ x: 600, y: 490 }} selectedText="hello" config={cfg} onReplace={noop} onInsert={noop} onClose={noop} />);
+            const panel = screen.getByRole("dialog");
+            expect(panel.style.maxWidth).toBe("304px");
+            const rect = new DOMRect(0, 0, 220, 92);
+            vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(rect);
+            visual.height = 130;
+            act(() => { visual.dispatchEvent(new Event("resize")); });
+            expect(panel.style.maxHeight).toBe("114px");
+            visual.offsetLeft = 16;
+            visual.offsetTop = 60;
+            act(() => { visual.dispatchEvent(new Event("scroll")); });
+            expect(parseFloat(panel.style.left) + rect.width).toBe(visual.offsetLeft + visual.width - 8);
+            expect(parseFloat(panel.style.top) + rect.height).toBe(visual.offsetTop + visual.height - 8);
+        } finally { vi.unstubAllGlobals(); }
+    });
+
+    it("cancels a streaming action on Back and leaves the next Back for the app", () => {
+        const apply = vi.fn();
+        vi.mocked(runAIAction).mockImplementationOnce((_action, _text, _cfg, signal) =>
+            new Promise<string>((_resolve, reject) => signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))));
+        function SelectionAssist() {
+            const [open, setOpen] = useState(true);
+            return open ? <AIBubble anchor={{ x: 0, y: 0 }} selectedText="hello" config={cfg}
+                onReplace={apply} onInsert={apply} onClose={() => setOpen(false)} /> : null;
+        }
+        render(<SelectionAssist />);
+        fireEvent.click(screen.getByText("Rewrite"));
+        const signal = vi.mocked(runAIAction).mock.calls[0][3]!;
+        expect(signal.aborted).toBe(false);
+        const back = () => fireEvent(window, new Event("paperling:overlay-back", { cancelable: true }));
+        expect(back()).toBe(false);
+        expect(signal.aborted).toBe(true);
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(back()).toBe(true);
+        expect(apply).not.toHaveBeenCalled();
+    });
+
     it("refuses partial image and stale selections before contacting a service", async () => {
         const note = 'same <img src="data:image/png;base64,AAAA\nsameBBBB">';
         const context = vi.fn<() => { note: string; start: number } | null>()

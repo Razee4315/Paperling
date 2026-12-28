@@ -752,12 +752,17 @@ body {
   /* The mobile app bar is 48dp tall plus whatever the status bar claims
      (viewport-fit=cover means we draw under it). Fixed panels offset from this
      same variable, so bar and panels always agree. */
-  --mobile-topbar-h: calc(48px + env(safe-area-inset-top, 0px));
+  --mobile-topbar-h: calc(48px + var(--safe-area-top));
+}
+
+/* The compact search bar can use its desktop inset when no navigation
+   row is present. The phone hides that row while the keyboard is open. */
+html.mobile:not(.kb-open) {
   /* The bottom nav is one 56dp row, its 1px border and safe-area padding. Left-side
      sheets stop above this same variable so Files / Outline / Read stay
      reachable while a sheet is open. Keep in sync with MobileBottomNav's
      min-h-[56px] + paddingBottom. */
-  --mobile-bottomnav-h: calc(57px + max(env(safe-area-inset-bottom, 0px), 4px));
+  --mobile-bottomnav-h: calc(57px + max(var(--safe-area-bottom), 4px));
 }
 
 /* While the on-screen keyboard is up (html.kb-open, set by useKeyboardInset)
@@ -765,6 +770,34 @@ body {
    pattern when composing. */
 html.mobile.kb-open .mobile-bottomnav {
   display: none;
+}
+
+/* TOAST-02. Fixed notifications sit outside the shell's keyboard padding.
+   Keep a dismissible row above the IME and the rest in a short scroller. */
+html.mobile [data-toast-stack] {
+  --toast-edge: max(var(--keyboard-inset), var(--safe-area-bottom), var(--mobile-bottomnav-h, 0px));
+  --toast-room: calc(100dvh - var(--toast-edge) - var(--safe-area-top) - 8px);
+  bottom: calc(var(--toast-edge) + 4px);
+  left: calc((100vw + var(--safe-area-left) - var(--safe-area-right)) / 2);
+  max-width: min(38rem, 100vw - var(--safe-area-left) - var(--safe-area-right) - 16px);
+  max-height: min(var(--toast-room), clamp(56px, var(--toast-room) * 0.36, 14rem));
+  overscroll-behavior: contain;
+}
+
+html.mobile [data-toast-stack] > div {
+  flex-shrink: 0;
+  padding-block: 4px;
+}
+
+[data-toast-stack] .panel-close {
+    position: sticky;
+    top: 4px;
+    align-self: flex-start;
+}
+
+html.mobile [data-toast-stack] .panel-close {
+    width: 44px;
+    height: 44px;
 }
 
 html.touch,
@@ -843,10 +876,33 @@ html.mobile [data-panel="left"] {
   box-shadow: none;
 }
 
+/* Welcome has no bottom navigation to reserve space for. */
+html.mobile [data-mobile-welcome] [data-panel="left"] {
+  bottom: var(--safe-area-bottom) !important;
+}
+
 /* The nav is hidden while typing. Reserve exactly the covered region
    for the fixed file/search sheet, including zero on resize-mode IMEs. */
 html.mobile.kb-open [data-panel="left"] {
   bottom: var(--keyboard-inset) !important;
+}
+
+/* FILES-30 / TOC-09. A landscape keyboard can leave less room than
+   the heading and filter together. Keep a row in the scrollable list
+   and let the sheet scroll its other controls into reach. */
+html.mobile [data-note-sidebar="files"],
+html.mobile [data-note-sidebar="outline"] {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+html.mobile [data-note-sidebar="files"] > .overflow-y-auto,
+html.mobile [data-note-sidebar="outline"] > .overflow-y-auto {
+  min-height: clamp(56px, 65%, 112px);
+}
+
+html.mobile [data-note-sidebar="files"] input[type="text"] {
+  min-height: 44px;
 }
 
 html.mobile [data-panel="right"] {
@@ -890,6 +946,78 @@ html.mobile .find-bar input[type="text"] {
   min-height: 44px;
 }
 
+/* DLG-06. Modal already pads its fixed layer for the keyboard and cutouts.
+   Keep the actions in the same scroller as the warning, even when the
+   keyboard leaves less room than the buttons themselves need. */
+html.mobile .app-modal {
+  overflow-wrap: anywhere;
+  scroll-padding-block: 4px;
+}
+
+html.mobile .app-modal .modal-actions {
+  min-inline-size: 0; /* fieldset defaults to min-content */
+  padding: 0.75rem;
+  align-items: stretch;
+}
+
+html.mobile .app-modal .modal-actions > button {
+  flex: 1 1 auto;
+  max-inline-size: 100%;
+  padding-inline: 0.75rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 26rem) {
+  html.mobile .app-modal .modal-actions > :is(button, [role="status"]) {
+    flex-basis: 100%;
+  }
+}
+
+html.mobile .app-modal button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+
+html.mobile .app-modal #saveas-name {
+  scroll-margin-block-start: 1.5rem;
+}
+
+/* HIST-11. Leave room for both panes. A long path or translated footer
+   should make the dialog scroll instead of squeezing either pane to zero. */
+html.mobile .app-modal.history-modal {
+  height: min(620px, 100%);
+}
+
+html.mobile .app-modal .history-comparison {
+  min-height: 16rem;
+}
+
+html.mobile .app-modal .history-comparison > ul {
+  max-height: min(9rem, 44%);
+}
+
+html.mobile .app-modal .history-comparison button[aria-pressed="true"] {
+  box-shadow: inset 3px 0 var(--accent-ink);
+}
+
+@media (min-width: 40rem) {
+  html.mobile .app-modal .history-comparison { min-height: 10rem; }
+  html.mobile .app-modal .history-comparison > ul { max-height: none; }
+}
+
+html.mobile .app-modal .stats-counts {
+  grid-template-columns: minmax(0, 1fr) fit-content(44%);
+}
+
+html.mobile.kb-open .app-modal .stats-heading {
+  position: static;
+}
+
+@media (max-height: 24rem) {
+  html.mobile .app-modal .stats-heading { position: static; }
+}
+
 html.mobile .context-menu [role="menuitem"],
 html.touch .context-menu [role="menuitem"],
 html.mobile [data-panel] [role="option"],
@@ -914,18 +1042,126 @@ html.mobile .tab-strip [data-tab-close] {
   height: 44px;
 }
 
-/* The find bar is absolutely positioned top-right on desktop with a 360px
-   min-width — it would overflow a phone. Stretch it edge to edge instead. */
+/* Measure the available pane, not the whole window. In Split and with
+   docked panels the input and Close always share the first row. */
+.find-bar {
+  container-type: inline-size;
+}
+
+.find-tools {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.find-tools > button, .find-entry > button {
+  flex-shrink: 0;
+}
+
+@container (max-width: 399px) {
+  .find-entry > input {
+    min-width: 0;
+  }
+  .find-entry > .find-tools {
+    order: 1;
+    flex: 1 0 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+  .find-entry > .find-tools [role="status"] {
+    width: auto;
+    min-width: 0;
+    flex: 1;
+    text-align: start;
+  }
+}
+
+/* Match the top inset on both sides. Desktop's width cap would
+   otherwise leave an extra gap to the right at phone widths. */
 html.mobile .find-bar {
   left: 0.5rem;
   right: 0.5rem;
-  top: 0.5rem;
-  min-width: 0 !important;
+  flex-flow: row wrap;
+  align-items: center;
+  overscroll-behavior-y: contain;
+}
+
+/* FIND-23. Share a line in landscape if both groups fit. At phone
+   widths the tools wrap as one unit and Close stays by the query. */
+html.mobile .find-bar > div {
+  min-width: 0;
+  flex: 1 0 100%;
+}
+
+html.mobile .find-bar > .find-entry {
+  flex-basis: min(100%, 224px);
+}
+
+html.mobile .find-bar > .find-tools {
+  flex-basis: min(100%, 288px);
+}
+
+html.mobile .find-tools [role="status"] {
+  min-width: min(64px, 100%);
+}
+
+/* The editor pane can be shorter than a single touch target once
+   the keyboard opens. Use the space below the app bar, including
+   the room normally occupied by tabs and the formatting strip. */
+html.mobile.kb-open .find-bar {
+  position: fixed;
+  top: calc(var(--mobile-topbar-h) + 4px);
+  left: calc(var(--safe-area-left) + 0.5rem);
+  right: calc(var(--safe-area-right) + 0.5rem);
+  max-height: calc(100dvh - var(--mobile-topbar-h) - var(--keyboard-inset) - 8px);
+  padding-block: 4px;
+  row-gap: 4px;
 }
 
 html.mobile .find-bar button {
   min-width: 44px;
   min-height: 44px;
+}
+
+/* Gaps identify groups at compact widths. Only draw dividers when even
+   the full set fits on one line. A divider can never wrap by itself. */
+.format-toolbar {
+  column-gap: 8px;
+}
+
+.format-group {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  max-width: 100%;
+}
+
+.format-assist {
+  margin-inline-start: 8px;
+}
+
+@container (min-width: 600px) {
+  .format-group + .format-group,
+  .format-assist {
+    position: relative;
+  }
+  .format-group + .format-group::before,
+  .format-assist::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: -4px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 1px;
+    height: 20px;
+    background: var(--border);
+  }
+}
+
+/* Keep keyboard focus visible in the shallow scrolling strip. */
+.format-toolbar button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
 }
 
 /* Formatting toolbar: one horizontally scrollable strip of 44px buttons —
@@ -934,11 +1170,18 @@ html.mobile .format-toolbar {
   flex-wrap: nowrap;
   overflow-x: auto;
   overflow-y: hidden;
+  overscroll-behavior-inline: contain;
+  scroll-padding-inline: 8px;
   height: auto;
   min-height: 44px;
   padding-top: 2px;
   padding-bottom: 2px;
   scrollbar-width: none;
+}
+
+html.mobile .format-group {
+  flex-wrap: nowrap;
+  max-width: none;
 }
 
 html.mobile .format-toolbar::-webkit-scrollbar {
@@ -951,6 +1194,20 @@ html.mobile .format-toolbar button {
   flex: 0 0 auto;
 }
 
+/* IME-05. On a shallow phone the 48px title, 45px tabs and 49px
+   formatting strip together can leave no room for the caret. Give
+   the document the tab row while typing. Keep a focused tab and all
+   editing tools available, with the same 44px touch targets. */
+@media (max-height: 480px) {
+  html.mobile.kb-open .app-shell nav:has(.tab-strip):not(:focus-within) {
+    display: none;
+  }
+
+  html.mobile.kb-open .format-toolbar {
+    padding-block: 0;
+  }
+}
+
 /* Preview column: full-bleed-ish reading on a phone instead of the desktop
    800px centered column's 32px/48px gutters. */
 html.mobile .preview-column {
@@ -961,6 +1218,27 @@ html.mobile .reader-edit-toolbar :is(button, select, input),
 html.mobile .preview-column button {
   min-width: 44px;
   min-height: 44px;
+}
+
+/* The editor shortcuts point at headings within one section. Keep the
+   current section distinct from a hover, including without color. */
+.settings-nav .settings-destination[aria-current="true"] {
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-secondary));
+  box-shadow: inset 3px 0 var(--accent-ink);
+}
+
+.settings-nav .settings-jumps {
+  display: flex;
+  flex-direction: column;
+  margin: 2px 0 6px 20px;
+  /* Align jump text with the label after the 18px section icon. */
+  padding-left: 9px;
+  border-left: 1px solid var(--border);
+}
+
+.settings-nav .settings-jumps button {
+  min-height: 32px;
+  overflow-wrap: anywhere;
 }
 
 /* Settings: the fixed 820×600 two-pane modal becomes a full-screen sheet —
@@ -986,6 +1264,11 @@ html.mobile :is(.settings-shell, .cheatsheet-shell) {
 /* With the IME open in landscape the section tabs can take nearly the
    whole screen. Keep the body reachable by scrolling the sheet as well. */
 html.mobile.kb-open .settings-shell {
+  /* Use one scrollport above an overlay keyboard. Padding inside a
+     full-height scroller leaves focused rows behind the keyboard. */
+  align-self: flex-start;
+  height: calc(100dvh - max(var(--keyboard-inset), var(--safe-area-bottom))) !important;
+  padding-bottom: 0;
   overflow-y: auto;
 }
 
@@ -1011,21 +1294,36 @@ html.mobile .settings-nav nav::-webkit-scrollbar {
   display: none;
 }
 
-/* Compact section tabs so every section (Appearance / Editor / AI / About) is
-   visible or one swipe away — the desktop full-width rows stacked three of
-   them off-screen. Gently rounded rectangles (full pills read as ambiguous
-   round chips in on-device feedback). */
+html.mobile .settings-nav input[type="search"] {
+  min-height: 44px;
+}
+
+/* The three section buttons scroll horizontally with longer translations.
+   Group jumps live inside Editor so the keyboard cannot pin them onscreen. */
 html.mobile .settings-nav nav button {
   width: auto;
   flex: 0 0 auto;
   white-space: nowrap;
-  padding: 8px 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
 }
 
 html.mobile .settings-nav nav button[data-active="true"] {
   border-color: var(--accent-ink);
+  box-shadow: none;
+}
+
+html.mobile .settings-shell .settings-jumps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+html.mobile .settings-shell .settings-jumps button {
+  flex: 1 1 auto;
+  border: 1px solid var(--border);
+  text-align: center;
 }
 
 /* Wide fixed-width dialogs clamp to the viewport. */
@@ -1167,30 +1465,161 @@ html.touch ::-webkit-scrollbar-thumb {
   }
 }
 
-/* Shimmering AI sparkle — a soft accent highlight sweeps across the glyph.
-   background-clip:text can't use currentColor (the fill must be transparent),
-   so the gradient mixes the muted text tone with the accent explicitly. */
-@keyframes aiShimmer {
-  0% {
-    background-position: 150% 0;
-  }
-
-  100% {
-    background-position: -50% 0;
-  }
+/* CHROME-14. The 48px rail lines up with tabs and both docks.
+   Trade labels and spacing for room before reducing hit targets. */
+.app-titlebar {
+  --title-target: 32px;
+  --title-gap: 2px;
+  display: flex;
+  align-items: center;
+  gap: var(--title-gap);
+  flex: none;
+  height: 48px;
+  padding: 0 4px;
+  background: var(--bg-titlebar);
+  box-shadow: inset 0 -1px var(--border);
 }
 
-.ai-shimmer {
-  background-image: linear-gradient(105deg,
-      var(--text-secondary) 35%,
-      var(--accent) 50%,
-      var(--text-secondary) 65%);
-  background-size: 220% 100%;
-  background-clip: text;
-  -webkit-background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  animation: aiShimmer 2.6s linear infinite;
+.title-main, .title-system, .title-document {
+  display: flex;
+  align-items: center;
+  gap: var(--title-gap);
+  min-width: 0;
+}
+
+.title-main, .title-document { flex: 1; }
+.title-system, .app-titlebar .no-drag > .relative { flex-shrink: 0; }
+.title-document {
+  container: note-title / inline-size;
+  gap: 7px;
+  padding-inline: 4px;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.title-name, .title-folder bdi, .title-hint, .title-action-name,
+.title-edited {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.title-name {
+  min-width: min(100%, 4rem);
+  max-width: 36vw;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+.title-folder { display: none; min-width: 0; overflow: hidden; max-width: 14vw; flex-shrink: 4; gap: 7px; }
+.title-brand { display: none; width: 20px; height: 20px; margin-inline: 4px; }
+.title-edited, .title-hint { display: none; font-size: 12px; color: var(--text-muted); }
+.title-edited { font-style: italic; max-width: 112px; }
+.title-edited[aria-hidden="true"] { visibility: hidden; }
+.title-rule { display: none; width: 1px; height: 18px; flex: none; margin-inline: 4px; background: var(--border); }
+
+.app-titlebar .chrome-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: max(32px, var(--title-target));
+  width: var(--title-target);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  outline-offset: -3px;
+}
+
+.app-titlebar .chrome-btn .material-symbols-outlined { font-size: 18px; }
+.app-titlebar .chrome-btn .title-chevron { font-size: 15px; margin-inline: -3px; }
+.app-titlebar .title-ai { font-weight: 700; font-size: 13px; }
+.app-titlebar .title-ai[aria-pressed="true"] { color: var(--accent-ink); }
+.app-titlebar .title-save[aria-disabled="false"] {
+  color: var(--text-primary);
+  background-color: color-mix(in srgb, var(--accent-ink) 10%, transparent);
+}
+.app-titlebar .title-save[aria-disabled="false"]:hover {
+  background-color: color-mix(in srgb, var(--accent-ink) 19%, transparent);
+}
+
+.app-titlebar .chrome-btn[aria-disabled="true"] {
+  cursor: default;
+  transform: none;
+  color: var(--text-muted);
+  background: transparent;
+}
+.app-titlebar .title-history[aria-disabled="true"] { color: color-mix(in srgb, var(--text-secondary) 56%, transparent); }
+.app-titlebar .title-history, .title-action-name, .title-chevron { display: none; }
+
+@media (max-width: 439px) { .app-titlebar { --title-target: 28px; --title-gap: 1px; } }
+@media (max-width: 369px) {
+  .app-titlebar { --title-target: 25px; }
+  .app-titlebar .title-find { display: none; }
+}
+@media (min-width: 640px) {
+  .app-titlebar { padding-inline: 8px; }
+  .title-brand, .title-rule { display: block; }
+  .app-titlebar .title-history { display: inline-flex; }
+  .app-titlebar .title-window { width: max(36px, var(--title-target)); }
+}
+@media (min-width: 768px) {
+  .app-titlebar { --title-gap: 4px; padding-inline: 12px 8px; }
+  .title-folder { display: flex; }
+  .title-hint { display: block; }
+}
+@media (min-width: 960px) and (pointer: fine), (min-width: 1024px) {
+  .app-titlebar .title-action { width: auto; min-width: var(--title-target); padding-inline: 8px; }
+  .title-action-name, .title-chevron { display: block; max-width: 90px; }
+}
+@media (min-width: 1120px) {
+  .title-edited { display: block; }
+}
+@media (pointer: coarse) and (min-width: 800px) {
+  .app-titlebar { --title-target: 44px; --title-gap: 2px; }
+}
+
+/* Font metrics and translated action labels vary even at one width. */
+@container note-title (max-width: 180px) {
+  .title-folder, .title-edited, .title-hint { display: none; }
+}
+
+.quick-heading kbd[data-shortcut]::before { content: attr(data-shortcut); }
+
+.mobile-titlebar, [data-zen-toolbar] { box-shadow: inset 0 -1px var(--border); }
+[data-zen-toolbar] .chrome-btn { min-height: 32px; outline-offset: -3px; }
+[data-zen-toolbar] .chrome-btn:not(.zen-exit) { flex: none; }
+@media (pointer: coarse) {
+  [data-zen-toolbar] .chrome-btn { min-width: 44px; min-height: 44px; }
+}
+@media (max-width: 439px) {
+  [data-zen-toolbar] { padding-inline: 4px; }
+  [data-zen-toolbar] > div { gap: 1px; }
+  [data-zen-toolbar] .zen-exit { padding-inline: 4px; }
+}
+.mobile-titlebar button { outline-offset: -3px; }
+@media (hover: hover) {
+  .mobile-titlebar button:not([aria-disabled="true"]):hover {
+    color: var(--text-primary);
+    background-color: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  }
+}
+.mobile-titlebar button[aria-expanded="true"],
+.mobile-titlebar button:not([aria-disabled="true"]):active {
+  color: var(--text-primary);
+  background-color: color-mix(in srgb, var(--text-primary) 18%, transparent);
+}
+
+.mobile-document { background: color-mix(in srgb, var(--text-primary) 5%, transparent); }
+
+@keyframes aiEmphasis {
+  from { transform: translateY(2px); }
+  to { transform: translateY(0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .title-ai[aria-pressed="true"] .ai-emphasis { animation: aiEmphasis 180ms ease-out; }
 }
 
 /* Animation utility classes */
@@ -1221,12 +1650,12 @@ html.touch ::-webkit-scrollbar-thumb {
   transition: background-color 0.12s ease-out, color 0.12s ease-out, transform 0.08s ease-out, opacity 0.12s ease-out;
 }
 
-.chrome-btn:hover:not(:disabled) {
+.chrome-btn:hover:not(:disabled):where(:not([aria-disabled="true"])) {
   background-color: color-mix(in srgb, var(--text-primary) 11%, transparent);
   color: var(--text-primary);
 }
 
-.chrome-btn:active:not(:disabled) {
+.chrome-btn:active:not(:disabled):where(:not([aria-disabled="true"])) {
   background-color: color-mix(in srgb, var(--text-primary) 19%, transparent);
   transform: scale(0.93);
 }
@@ -1238,10 +1667,98 @@ html.touch ::-webkit-scrollbar-thumb {
   box-shadow: inset 0 -2px currentColor;
 }
 
-.chrome-btn-danger:hover:not(:disabled),
+/* A close action must visibly respond even inside an already hovered
+   row. A held press is transient, so do not expose it as a toggle. */
+.panel-close, [data-tab-close], .chrome-btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: color 90ms ease-out, background-color 90ms ease-out;
+}
+.panel-close:focus-visible, [data-tab-close]:focus-visible, .chrome-btn-danger:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+@media (hover: hover) {
+  .panel-close:hover:not(:disabled), [data-tab-close]:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--danger) 18%, transparent);
+    color: color-mix(in srgb, var(--danger) 75%, var(--text-primary));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent);
+  }
+  .chrome-btn-danger:hover:not(:disabled) {
+    background-color: var(--danger);
+    color: var(--bg-primary);
+  }
+}
+.panel-close:active:not(:disabled), [data-tab-close]:active:not(:disabled) {
+  color: var(--text-primary);
+  background-color: color-mix(in srgb, var(--danger) 34%, transparent);
+  box-shadow: inset 0 0 0 1px currentColor;
+  transition: none;
+}
 .chrome-btn-danger:active:not(:disabled) {
+  transform: none;
   background-color: var(--danger);
   color: var(--bg-primary);
+  box-shadow: inset 0 0 0 2px currentColor;
+  transition: none;
+}
+
+@media (forced-colors: active) {
+  :is(.panel-close, [data-tab-close], .chrome-btn-danger):is(:hover, :active) {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+  :is(.panel-close, [data-tab-close], .chrome-btn-danger):active { outline-style: double; outline-width: 4px; }
+}
+
+/* A narrow, frameless window keeps room for the three native actions.
+   The opener is flush with the right edge on macOS. */
+.title-frameless .quick-appearance {
+  max-width: min(20rem, calc(100vw - 3 * var(--title-target) - 2rem));
+}
+.quick-heading, .quick-heading button, .zoom-buttons {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+}
+.quick-heading {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+  background: var(--bg-secondary);
+}
+.quick-heading button {
+  min-height: 32px;
+  padding-inline: 8px 4px;
+  color: var(--accent-ink);
+  background: var(--bg-primary);
+  overflow-wrap: anywhere;
+}
+.quick-heading kbd { font-size: 11px; color: var(--text-secondary); font-weight: 400; }
+.quick-heading .material-symbols-outlined { font-size: 16px; }
+.quick-heading button, .zoom-buttons button { border-radius: var(--radius-md); cursor: pointer; }
+.zoom-buttons button { min-width: 32px; height: 32px; }
+.zoom-buttons button:nth-child(2) { min-width: 3.5rem; }
+.zoom-buttons button:disabled { cursor: default; }
+.quick-heading button:hover, .zoom-buttons button:hover:enabled {
+  background-color: color-mix(in srgb, var(--text-primary) 11%, transparent);
+}
+.quick-heading button:active, .zoom-buttons button:active:enabled {
+  background-color: color-mix(in srgb, var(--text-primary) 21%, transparent);
+}
+@media (max-height: 360px), (max-width: 469px) {
+  .quick-heading kbd, .quick-heading > span { display: none; }
+  .quick-heading button { width: 100%; justify-content: space-between; }
+}
+@media (pointer: coarse) {
+  .zoom-buttons button { min-width: 44px; height: 44px; }
+  .quick-heading button { min-height: 44px; }
 }
 
 .chrome-btn-remove:hover:not(:disabled) {
@@ -1753,43 +2270,161 @@ html.touch .markdown-body summary.callout-title {
   }
 }
 
-/* File panel header: the folder name gives way, never the buttons. With a long
-   folder name Refresh and Close were pushed off the panel at the default window
-   size; in a narrow window all four were. RLL-11. */
-html:not(.mobile) [data-panel="left"] > .h-10 {
-  gap: 0.25rem;
+/* FILES-23 / TOC-08. Fit controls to the dock itself: two sidebars can
+   share a narrow desktop, while a phone shows one full-width sheet. */
+[data-note-sidebar] {
+  container-type: inline-size;
+  --side-action: 30px;
+  --side-row: 36px;
 }
-
-html:not(.mobile) [data-panel="left"] > .h-10 > :first-child {
-  min-width: 0;
+html:is(.mobile, .touch) [data-note-sidebar] {
+  --side-action: 44px;
+  --side-row: 44px;
 }
-
-html:not(.mobile) [data-panel="left"] > .h-10 > :first-child > * {
+[data-note-sidebar] .panel-close,
+.note-sidebar-heading .note-sidebar-tool,
+.file-undo button {
+  min-width: max(32px, var(--side-action));
+  min-height: max(32px, var(--side-action));
+}
+[data-note-sidebar] button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+.note-sidebar-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   flex-shrink: 0;
+  gap: 4px;
+  padding: 5px 7px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--bg-titlebar);
+  border-bottom: 1px solid var(--border);
 }
-
-html:not(.mobile) [data-panel="left"] > .h-10 > :first-child > .truncate {
-  flex-shrink: 1;
+.note-sidebar-open, .note-sidebar-tool {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--side-action);
+  border-radius: var(--radius-md);
 }
-
-html:not(.mobile) [data-panel="left"] > .h-10 > :last-child {
-  flex-shrink: 0;
+.note-sidebar-open { min-width: 0; gap: 8px; padding-inline: 6px; }
+.note-sidebar-open > .material-symbols-outlined:first-child { color: var(--accent-ink); }
+.file-location { padding: 5px 6px; }
+.note-sidebar-tool {
+  flex: none;
+  width: var(--side-action);
+  color: var(--text-secondary);
 }
-
-@media (max-width: 800px) {
-  html:not(.mobile) [data-panel="left"] > .h-10 {
-    height: auto;
-    flex-wrap: wrap;
-    padding: 0.375rem 0.5rem;
-  }
-
-  html:not(.mobile) [data-panel="left"] > .h-10 > :first-child {
-    flex: 1 0 100%;
-  }
-
-  html:not(.mobile) [data-panel="left"] > .h-10 > :last-child {
-    gap: 0;
-  }
+.note-sidebar-tool:disabled { opacity: 0.45; }
+.file-reveal {
+  padding-inline: 12px;
+  border-radius: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+}
+.note-sidebar-filter { flex-shrink: 0; position: relative; margin: 8px 8px 2px; }
+.note-sidebar-filter > span {
+  position: absolute;
+  top: 50%;
+  inset-inline-start: 9px;
+  transform: translateY(-50%);
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+.note-sidebar-filter input {
+  padding: 4px 8px;
+  padding-inline-start: 32px;
+  min-height: var(--side-action);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  background: var(--bg-input);
+}
+.note-sidebar-filter input:focus { border-color: var(--accent-ink); }
+.note-sidebar-list { padding: 6px; }
+.note-sidebar-list .stagger-item:focus-within { animation: none; opacity: 1; }
+.file-branch {
+  margin-inline-start: min(6%, 15px);
+  padding-inline-start: 3px;
+  border-inline-start: 1px solid color-mix(in srgb, var(--text-secondary) 28%, var(--border));
+}
+.file-branch:focus-within { border-color: var(--accent-ink); }
+.file-row, .outline-entry {
+  display: flex;
+  align-items: center;
+  min-height: var(--side-row);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+}
+.file-entry, .outline-entry { min-height: var(--side-row); gap: 7px; padding: 5px 8px; border-radius: var(--radius-md); }
+.file-entry { padding-inline-start: var(--side-action); }
+.file-expand + .file-entry { padding-inline-start: 0; }
+.file-row[data-on-route] .file-entry { font-weight: 600; color: var(--text-primary); }
+.file-row[data-on-route] .file-entry > :first-child, .file-entry[aria-current] > :first-child { color: var(--accent-ink); }
+.note-sidebar-open:is(:hover, :active), .file-row:is(:hover, :active, :focus-within), .outline-entry:is(:hover, :active) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.file-row[data-current], .outline-entry[aria-current] {
+  color: var(--text-primary);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent-ink) 13%, var(--bg-secondary));
+}
+[data-note-sidebar] :is(.file-entry, .outline-entry)[aria-current] {
+  box-shadow: inset 3px 0 var(--accent-ink);
+}
+.file-row[data-current] .file-more { color: inherit; }
+.note-sidebar-tool:is(:hover, :focus-visible, :active):enabled,
+.file-more[aria-expanded="true"] {
+  color: var(--text-primary);
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.outline-level, .outline-count, .outline-line {
+  flex: none;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.outline-level, .outline-count {
+  padding: 2px 5px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.outline-level { color: var(--text-primary); }
+.outline-entry[aria-current] .outline-level { background: var(--accent); color: var(--accent-text); }
+.outline-line { margin-inline-start: auto; color: var(--text-secondary); }
+.file-undo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+}
+/* Keep space for the name between two 44px controls four levels down. */
+@container (max-width: 320px) {
+  :where(html.mobile, html.touch) .file-branch { margin-inline-start: clamp(4px, 3%, 9px); padding-inline-start: 2px; }
+}
+@container (max-width: 210px) {
+  .file-location, .note-sidebar-list { padding-inline: 3px; }
+  .file-branch { margin-inline-start: 4px; padding-inline-start: 1px; }
+  /* Share the leading column between a file's icon and a folder's
+     expander. Labels start at the same offset, including on touch. */
+  .file-entry { gap: 0; padding-inline: 0 4px; }
+  .file-entry > .material-symbols-outlined { width: var(--side-action); text-align: center; }
+  .file-expand + .file-entry .material-symbols-outlined, .outline-line, .outline-count { display: none; }
+  .note-sidebar-heading { padding-inline: 3px; }
+  .backlinks-label > .material-symbols-outlined { display: none; }
+  .file-undo { grid-template-columns: minmax(0, 1fr) auto; padding-inline: 3px; }
+  .file-undo [role="status"] { grid-column: 1 / -1; padding-inline: 4px; }
+  .outline-entry { gap: 4px; padding-inline-end: 3px; }
+}
+@container (max-width: 165px) {
+  .backlinks-count { display: none; }
 }
 
 .markdown-body strong {
@@ -1937,7 +2572,29 @@ html:not(.mobile) [data-panel="left"] > .h-10 > :last-child {
 }
 
 /* ===== AI composer (panel input) =====
-   A modern focus state: when the textarea inside is focused, the whole composer
+   Center one line within the action's height. Padding follows the actual
+   font size, including the phone's 16px override. */
+.ai-composer {
+  --composer-action-size: 2rem;
+}
+
+html.mobile .ai-composer {
+  --composer-action-size: 44px;
+}
+
+.ai-composer-action {
+  width: var(--composer-action-size);
+  height: var(--composer-action-size);
+}
+
+.ai-composer textarea {
+  box-sizing: border-box;
+  min-height: var(--composer-action-size);
+  line-height: 1.5;
+  padding-block: max(0px, calc((var(--composer-action-size) - 1.5em) / 2));
+}
+
+/* A modern focus state: when the textarea inside is focused, the whole composer
    lifts with an accent border + soft accent glow. We suppress the textarea's own
    focus-visible outline (the stray "blue box") since the wrapper owns the ring.
    color-mix gives a theme-tinted glow from the single --accent variable; on the
@@ -2128,11 +2785,7 @@ html.mobile [role="menuitem"] {
     outline-offset: -1px;
   }
 
-  .ai-shimmer {
-    background: none !important;
-    color: ButtonText !important;
-    -webkit-text-fill-color: ButtonText !important;
-  }
+
 
   /* drawSelection sits under unrecoloured text. Keep Canvas contrast
      and outline the range even when the system suppresses backgrounds. */

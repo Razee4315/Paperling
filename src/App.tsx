@@ -1,4 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, lazy, Suspense } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { useI18n, useSystemLocaleSync, type TKey } from "./i18n";
 import { saveTextFile } from "./utils/fileIO";
 import { invoke } from "@tauri-apps/api/core";
@@ -7,12 +8,14 @@ import { listen, TauriEvent } from "@tauri-apps/api/event";
 
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import type { EditorLink } from "./utils/editorLinks";
+import type { ShownReaderSelection } from "./utils/revealText";
 
 import { ThemeProvider, useTheme, type Theme } from "./context/ThemeContext";
 import { TitleBar } from "./components/TitleBar";
 import { MobileTopBar, MobileMenu, WorkspaceContent } from "./components/MobileTopBar";
 import { MobileBottomNav } from "./components/MobileBottomNav";
 import { SaveAsNameModal } from "./components/SaveAsNameModal";
+import { Modal } from "./components/Modal";
 import { ZenTopBar } from "./components/ZenTopBar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { StatusBar } from "./components/StatusBar";
@@ -21,14 +24,14 @@ import { ToastStack } from "./components/Toast";
 import { SplitDivider } from "./components/SplitDivider";
 import { type PaletteCommand } from "./components/CommandPalette";
 import { useToast } from "./hooks/useToast";
-import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
+import { overlayOwnsKeys, useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { formatShortcut } from "./config/keybindings";
 import { useDebouncedValue } from "./hooks/useDebouncedValue";
 import { usePersistedState } from "./hooks/usePersistedState";
 import { useFullscreen } from "./hooks/useFullscreen";
 import { useScrollSync } from "./hooks/useScrollSync";
 import { usePaneCommands } from "./hooks/usePaneCommands";
-import { useUpdateGuard } from "./hooks/useUpdateGuard";
+import { requiresManualUpdate, useUpdateGuard } from "./hooks/useUpdateGuard";
 import { useFileSession } from "./hooks/useFileSession";
 import { useEncodingLabel } from "./hooks/useEncodingLabel";
 import { useKeyboardInset } from "./hooks/useKeyboardInset";
@@ -43,7 +46,7 @@ import { getWorkspaceDirectory, setWorkspaceDirectory } from "./utils/persistenc
 import { isTextDirection, type TextDirection } from "./utils/textDirection";
 import { useMobileNotes } from "./hooks/useMobileNotes";
 import { useDeviceFiles } from "./hooks/useDeviceFiles";
-import { finishApp, downloadsSaveAvailable, openSystemFilePicker, saveToDownloads, parseDownloadsSentinel } from "./utils/nativePicker";
+import { canFinishApp, finishApp, downloadsSaveAvailable, openSystemFilePicker, saveToDownloads, parseDownloadsSentinel } from "./utils/nativePicker";
 import { normalizeMarkdownFileName } from "./utils/mobileFiles";
 
 // === Lazy-loaded screens / dialogs ===
@@ -156,7 +159,7 @@ import {
   setDirectionChordEnabled,
 } from "./utils/persistence";
 import type { Update } from "@tauri-apps/plugin-updater";
-import { getAutoSave, getOpenInReader } from "./utils/persistence";
+import { getAutoSave, getOpenInReader, syncRemoteImageStorage } from "./utils/persistence";
 import { formatZoom } from "./utils/zoom";
 import {
   findAnchorLine, matchOpenTabForWikilink, splitWikilinkTarget, matchWorkspaceNote, wikilinkCandidates, type WorkspaceListing,
@@ -173,7 +176,7 @@ import {
   computeTabLabels,
   samePath,
 } from "./utils/tabsModel";
-import { emptyNavHistory, navigateBack, navigateForward, recordNavigation, type NavEntry } from "./utils/navHistory";
+import { createNavController, emptyNavHistory, navTargetLabel, type NavHistory } from "./utils/navHistory";
 import { countSourceWords, countWords } from "./utils/documentStats";
 import { FindBar, findSeedFromSelection } from "./components/FindBar";
 import { createPreviewFindController } from "./utils/previewFind";
@@ -218,8 +221,9 @@ const THEME_CHOICES: { id: Theme; label: string }[] = [
 function AppContent() {
   // Subscribes this component (and everything under it) to the UI language, and
   // re-resolves a "follow system" preference once the browser locale is readable.
-  const { t } = useI18n();
+  const { t, locale: uiLocale, revision: dictRevision } = useI18n();
   useSystemLocaleSync();
+  useEffect(syncRemoteImageStorage, []);
   const { theme, setTheme, followSystem, setFollowSystem, zoom, zoomBy, resetZoom, font, fontSize, customFont } = useTheme();
   useCustomCss();
 
@@ -304,7 +308,7 @@ function AppContent() {
           // Scoop copies have none. Their "update" was the normal installer,
           // which left the old copy as it was and added a second one. UPD-04.
           const { getBundleType } = await import("@tauri-apps/api/app");
-          const portable = (await getBundleType().catch(() => undefined)) === null;
+          const portable = await requiresManualUpdate(getBundleType);
           if (!cancelled) setPendingUpdate({ update: upd, portable });
         } catch {
           /* offline / dev build without updater config — stay silent */
@@ -329,9 +333,6 @@ function AppContent() {
   // when start < end we surface a "N words selected" chip in the status bar.
   const [selectionRange, setSelectionRange] = useState<{ start: number; end: number }>(EMPTY_SELECTION);
 
-  // Unsaved-changes dialog for window close (Alt+F4, taskbar close, the title
-  // bar X). The Tauri close-requested handler below intercepts ALL of them.
-  const [showUnsavedBeforeClose, setShowUnsavedBeforeClose] = useState(false);
   // Find bar over the reader-mode preview (Ctrl+F when mode === "preview").
   const [previewFindOpen, setPreviewFindOpen] = useState(false);
   // Reader-mode find open requests carry the selected text as the query,
@@ -348,6 +349,7 @@ function AppContent() {
   // Sidebar panel state
   const [showFileExplorer, setShowFileExplorer] = useState(false);
   const [workspaceDirectory, setWorkspaceDirectoryLocal] = useState(getWorkspaceDirectory);
+  const [workspaceVisit, setWorkspaceVisit] = useState(0);
   const [rightPanel, setRightPanel] = useState<"toc" | "backlinks" | "ai" | null>(null);
   const showTOC = rightPanel === "toc";
   const showBacklinks = rightPanel === "backlinks";
@@ -381,7 +383,7 @@ function AppContent() {
   // The app-private notes root (Android scoped storage: OS-picked files are
   // SAF URIs the Rust file commands can't read, so the phone works inside this
   // one folder). Share lookups between Files and the name dialog.
-  const { notesDir, resolveNotes, saveAsRequest, mobilePromptSavePath, handleSaveAsConfirm, invalidateName, cancelMobileSave } =
+  const { notesDir, notesUnavailable, resolveNotes, saveAsRequest, mobilePromptSavePath, handleSaveAsConfirm, invalidateName, cancelMobileSave } =
     useMobileNotes(IS_MOBILE && isTauri(), showToast);
   const [menuOpen, setMenuOpen] = useState(false);
   const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
@@ -391,6 +393,22 @@ function AppContent() {
   const closeAllPanels = useCallback(() => {
     setShowFileExplorer(false);
     setRightPanel(null);
+  }, []);
+  // PAL-09. A cancelled palette returns to its phone sheet. Committing
+  // a command must reveal the editor before a jump or edit can run.
+  // Sheet toggles need their original state to close an already open panel.
+  const preparePaletteCommand = useCallback((id: string) => {
+    if (id !== "view.explorer" && id !== "view.toc" && id !== "view.backlinks") closeAllPanels();
+  }, [closeAllPanels]);
+  const handleShowSearch = useCallback(() => {
+    if (IS_MOBILE) flushSync(closeAllPanels);
+    // Return to an existing set of results without unmounting its Undo.
+    window.dispatchEvent(new Event("paperling:show-search-results"));
+    setShowSearch(true);
+  }, [closeAllPanels]);
+  const closeSearch = useCallback(() => {
+    setShowSearch(false);
+    setSearchSeed(undefined);
   }, []);
 
   // Settings close shared by the modal's own onClose and the back handler —
@@ -459,9 +477,11 @@ function AppContent() {
   const {
     retargetPaths,
     getLiveNote,
+    getNavPosition,
     beginLink,
     revealNoteLine,
     getOpenBuffer,
+    getOpenBufferOwner,
     setOpenBuffer,
     filePath,
     fileName,
@@ -476,6 +496,10 @@ function AppContent() {
     isDirty,
     hasFile,
     closeTabPrompt,
+    windowClose,
+    setWindowClose,
+    hasPendingClose,
+    isHandingOff,
     isSaving,
     cancelCloseTab,
     conflictPrompt,
@@ -495,6 +519,7 @@ function AppContent() {
     activateTab,
     cycleTab,
     loadFile,
+    beginDocumentDrop,
     reopenClosedTab,
     gotoTabByIndex,
     closeTab,
@@ -531,12 +556,13 @@ function AppContent() {
   // A provider mirror never becomes an editable workspace.
   const handleOpenFileAction = useCallback(() => {
     if (IS_MOBILE) {
+      void resolveNotes();
       setShowFileExplorer(true);
       setRightPanel(null);
       return;
     }
     handleOpenFile();
-  }, [handleOpenFile]);
+  }, [handleOpenFile, resolveNotes]);
 
   // An HTML page is shown rendered in a sandbox, not through the Markdown
   // pipeline, so Reader editing, export and preview find don't apply. #295.
@@ -558,6 +584,7 @@ function AppContent() {
   // at call time) so the bar's effects don't churn.
   const previewFindController = useMemo(() => createPreviewFindController(previewRef), []);
   const splitContainerRef = useRef<HTMLElement>(null);
+  const [reviewHost, setReviewHost] = useState<HTMLDivElement | null>(null);
 
   // Bidirectional scroll sync between editor and preview (split mode only).
   const { registerCodeScroller, registerPreviewScroller, onCodeScrollFraction, onPreviewScrollFraction } =
@@ -568,8 +595,8 @@ function AppContent() {
   // Reader -> Edit/Split selects it in the source, right after the scroll
   // handoff above (layout effects run in declaration order), so a typo
   // spotted while reading is one double-click + Ctrl+E away from fixing.
-  const readerSelectionRef = useRef<{ line: number; text: string; swap: number } | null>(null);
-  const handleReaderSelection = useCallback((sel: { line: number; text: string } | null) => {
+  const readerSelectionRef = useRef<(ShownReaderSelection & { swap: number }) | null>(null);
+  const handleReaderSelection = useCallback((sel: ShownReaderSelection | null) => {
     readerSelectionRef.current = sel && { ...sel, swap: liveDocRef.current.docSwapId };
   }, []);
   const modeForRevealRef = useRef(mode);
@@ -579,14 +606,18 @@ function AppContent() {
     const sel = readerSelectionRef.current;
     if (prev !== "preview" || mode === "preview" || !sel) return;
     readerSelectionRef.current = null;
-    if (sel.swap === docSwapId && !isHtmlDoc && proposedDoc == null) askEditor("paperling:reveal-text", sel);
-  }, [mode, askEditor, docSwapId, isHtmlDoc, proposedDoc]);
+    if (sel.swap === docSwapId && !isHtmlDoc && proposedDoc == null) {
+      // Check the rendered snapshot before queuing the selection. Keep
+      // the source document itself out of the editor's window event.
+      const cue = sel.source === getLiveNote() ? sel.cue : null;
+      askEditor("paperling:reveal-text", { line: sel.line, text: sel.text, cue, docKey: activeTabId, docSwapId });
+    }
+  }, [mode, askEditor, activeTabId, docSwapId, getLiveNote, isHtmlDoc, proposedDoc]);
 
-  // Reader-mode find only makes sense over the preview; close it (and drop
-  // its highlights) when the user switches to code or split.
+  // A hidden Find bar must not consume Back from the welcome screen.
   useEffect(() => {
-    if (mode !== "preview" || isHtmlDoc) setPreviewFindOpen(false);
-  }, [mode, isHtmlDoc]);
+    if (!hasFile || mode !== "preview" || isHtmlDoc) setPreviewFindOpen(false);
+  }, [hasFile, mode, isHtmlDoc]);
 
   // A document swap that leaves focus nowhere (Ctrl+W closed the focused
   // tab's editor, a native Open dialog returned, a file was dropped) puts it
@@ -780,7 +811,8 @@ function AppContent() {
       // A #tag clicked in the preview searches the folder for it. SYNTAX-02.
       ["paperling:search", (e) => {
         const query = (e as CustomEvent).detail?.query;
-        setSearchSeed(typeof query === "string" ? query : undefined);
+        setSearchSeed(typeof query === "string" && query ? query : undefined);
+        window.dispatchEvent(new CustomEvent("paperling:show-search-results", { detail: { query } }));
         setShowSearch(true);
       }],
       // Opened from the title-bar settings dropdown's "More settings…" entry.
@@ -870,6 +902,11 @@ function AppContent() {
     return true;
   }, [isSaving, showToast]);
 
+  const showUnsavedBeforeClose = windowClose?.phase === "prompt";
+  const cancelWindowClose = useCallback(() => {
+    if (windowClose?.phase === "prompt" && windowClose.current()) setWindowClose(null);
+  }, [setWindowClose, windowClose]);
+
   // Intercept EVERY window-close path (Alt+F4, taskbar close, the title bar X,
   // OS shutdown) and route dirty buffers through the unsaved-changes dialog.
   // Previously only the custom X button checked isDirty, so Alt+F4 silently
@@ -882,7 +919,8 @@ function AppContent() {
     if (win) {
       win
         .onCloseRequested((event) => {
-          if (updateInProgress.current || closingSave.current || saveStillPending()) {
+          if (!mounted) return;
+          if (updateInProgress.current || closingSave.current || hasPendingClose() || saveStillPending()) {
             event.preventDefault();
             return;
           }
@@ -890,13 +928,13 @@ function AppContent() {
           // to be discarded silently on Alt+F4 / taskbar close. TABS-04.
           if (collectDirtyTabs().length > 0) {
             event.preventDefault();
-            setShowUnsavedBeforeClose(true);
+            setWindowClose("prompt");
             return;
           }
-          // Everything is on disk, but the crash backup is only cleared 800 ms
-          // after the last change. Closing sooner brought the older draft back
-          // at the next start, as a conflict with the saved text. HOT-10.
-          forgetBackups();
+          // Also guard a clean close while native teardown is pending.
+          // Take over destruction so a refusal can resume backups. HOT-10.
+          event.preventDefault();
+          void forceCloseWindow();
         })
         .then((fn) => {
           if (mounted) unlisten = fn;
@@ -908,27 +946,42 @@ function AppContent() {
       mounted = false;
       unlisten?.();
     };
-    // Registered once; collectDirtyTabs is stable (reads refs).
+    // Registered once. The session's close checks read synchronous refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Avoid recursive close events. If the native handoff fails the editor
   // is still running and must continue protecting dirty buffers.
-  const forceCloseWindow = useCallback(() => {
+  const forceCloseWindow = useCallback(async () => {
     if (saveStillPending()) return;
-    // Every caller has just resolved ALL unsaved work explicitly (saved it or
-    // chose Discard). The hot-exit store is only rewritten on an 800ms
-    // debounce that never runs once the window is destroyed, so without this
-    // the next launch "recovered" edits the user threw away — and untitled
-    // buffers "Save all" had just written to disk. HOT-03.
-    forgetBackups();
-    if (IS_MOBILE) {
-      const generation = getEditGeneration();
-      void finishApp(() => generation === getEditGeneration() && !saveStillPending()).then((accepted) => { if (!accepted) backUpUnsaved(); }, () => backUpUnsaved());
-      return;
-    }
-    desktopWindow()?.destroy().catch(() => backUpUnsaved());
-  }, [backUpUnsaved, forgetBackups, getEditGeneration, saveStillPending]);
+    // CLOSE-07. Keep autosave paused until native teardown, even if
+    // destroy() takes longer than the debounce. A failed discard returns
+    // to the question before anything can write the declined contents.
+    // Flush the inert editor and focused overlay before releasing recovery
+    // records. Blur can itself commit an edit, so check the snapshot again.
+    const handoff = flushSync(() => setWindowClose("handoff")!);
+    const stillApproved = () => handoff.current() && handoff.generation === getEditGeneration() && !saveStillPending();
+    try {
+      if (stillApproved()) {
+        if (IS_MOBILE) {
+          // ANDR-12. Dispatch only queues the native request. Keep even a
+          // just-typed edit recoverable until the exact handoff is approved.
+          if (collectDirtyTabs().length) backUpUnsaved();
+          if (await finishApp(stillApproved, forgetBackups)) return;
+        } else {
+          forgetBackups();
+          const win = desktopWindow();
+          if (win) {
+            await win.destroy();
+            return;
+          }
+        }
+      }
+    } catch { /* The window is still open. Restore its recovery records below. */ }
+    if (!handoff.current()) return;
+    backUpUnsaved();
+    setWindowClose(collectDirtyTabs().length ? "prompt" : null);
+  }, [backUpUnsaved, collectDirtyTabs, forgetBackups, getEditGeneration, saveStillPending, setWindowClose]);
 
   // Save EVERY dirty tab; resolves false when some text is still unsaved, so the
   // caller must not close. An untitled tab prompts for a location; cancelling
@@ -936,7 +989,10 @@ function AppContent() {
   // A tab parked by the external-change guard is refused outright: its file
   // changed on disk under unsaved edits, so auto-saving it would overwrite the
   // external version and closing would silently discard the buffer. EXT-03.
-  const saveAllDirtyTabs = useCallback(async (): Promise<boolean> => {
+  const saveAllDirtyTabs = useCallback(async (
+    request?: { current: () => boolean; startWrites: () => void },
+  ): Promise<boolean> => {
+    const stillWanted = request?.current;
     const dirtyTabs = collectDirtyTabs();
     // The active tab's own conflict dialog counts too: saving it would
     // overwrite the external version the dialog is asking about. CLOSE-02.
@@ -951,14 +1007,17 @@ function AppContent() {
       return false;
     }
     for (const dirty of dirtyTabs) {
-      if (dirty.filePath && (await checkTabDiskChanged(dirty.id)) !== null) {
-        showToast(t("toast.conflictBeforeClose", { name: dirty.fileName }), "error");
+      if (stillWanted && !stillWanted()) return false;
+      if (dirty.filePath && (await checkTabDiskChanged(dirty.id, stillWanted)) !== null) {
+        if (!stillWanted || stillWanted()) showToast(t("toast.conflictBeforeClose", { name: dirty.fileName }), "error");
         return false;
       }
     }
-    setShowUnsavedBeforeClose(false);
+    if (stillWanted && !stillWanted()) return false;
+    request?.startWrites();
     for (const dirty of dirtyTabs) {
-      if (!await saveSelection(dirty.id, dirty.filePath, dirty.filePath, dirty.content, dirty.fileName)) return false;
+      if (stillWanted && !stillWanted()) return false;
+      if (!await saveSelection(dirty.id, dirty.filePath, dirty.filePath, dirty.content, dirty.fileName, { stillWanted })) return false;
     }
     // An edit can land while writing the last tab, including one already
     // visited in this loop. Update and shutdown callers both need to know.
@@ -970,19 +1029,36 @@ function AppContent() {
   }, [checkTabDiskChanged, collectDirtyTabs, conflictPrompt, filePath, isAutosaveParked, saveSelection, showToast]);
 
   const handleSaveAndCloseWindow = useCallback(async () => {
-    if (!(await saveAllDirtyTabs())) return;
-    // The dialog is gone while the files are written, so a slow disk or a
-    // Save As prompt leaves time to type. Closing now would drop that text and
-    // its crash backup with it; ask again instead. CLOSE-03.
-    if (collectDirtyTabs().length > 0) {
-      setShowUnsavedBeforeClose(true);
-      return;
+    if (windowClose?.phase !== "prompt" || !windowClose.current()) return;
+    const requested = new Map(collectDirtyTabs().map((tab) => [tab.id, tab] as const));
+    let owner = windowClose;
+    try {
+      const saved = await saveAllDirtyTabs({
+        current: () => owner.current(),
+        startWrites: () => { owner = setWindowClose("saving")!; },
+      });
+      if (!owner.current()) return;
+      // Save All also returns false for edits that arrived mid-write.
+      // Re-ask about those. Cancelling a picker with unchanged text should
+      // simply return to editing, even if an earlier tab was saved. CLOSE-03.
+      const remaining = collectDirtyTabs();
+      if (remaining.length && (saved || remaining.some((tab) => {
+        const before = requested.get(tab.id);
+        return !before || before.filePath !== tab.filePath || before.content !== tab.content;
+      }))) {
+        setWindowClose("prompt");
+        return;
+      }
+      if (saved) await forceCloseWindow();
+    } finally {
+      // Preflight failures keep the question open. A cancelled picker or
+      // failed write returns to editing. Handoff owns a separate phase.
+      if (owner.phase === "saving" && owner.current()) setWindowClose(null);
     }
-    forceCloseWindow();
-  }, [collectDirtyTabs, forceCloseWindow, saveAllDirtyTabs]);
+  }, [collectDirtyTabs, forceCloseWindow, saveAllDirtyTabs, setWindowClose, windowClose]);
 
   // Never cover a user's save or conflict decision with a second modal.
-  const updateBlocked = booting || isLoading || !!closeTabPrompt || showUnsavedBeforeClose
+  const updateBlocked = booting || isLoading || !!closeTabPrompt || !!windowClose
     || !!conflictPrompt || !!saveAsRequest || showSettings || proposedDoc !== null;
   const {
     prompt: updatePrompt, ready: readyForUpdate, abort: abortUpdate, active: updateInProgress,
@@ -1040,13 +1116,20 @@ function AppContent() {
   }, [fileName, filePath, getLiveNote, getOpenBuffer, promptForSavePath, showToast]);
 
   const handleDiscardAndCloseWindow = useCallback(() => {
-    setShowUnsavedBeforeClose(false);
-    forceCloseWindow();
-  }, [forceCloseWindow]);
+    if (windowClose?.phase !== "prompt" || !windowClose.current()) return;
+    // A slow startup read may just have published another recovered draft.
+    if (windowClose.generation !== getEditGeneration() && collectDirtyTabs().length) {
+      setWindowClose("prompt");
+      showToast(t("toast.changedAgain"), "info");
+      return;
+    }
+    void forceCloseWindow();
+  }, [collectDirtyTabs, forceCloseWindow, getEditGeneration, setWindowClose, showToast, t, windowClose]);
 
   // Listen for Tauri drag-drop events
   const openWorkspace = useCallback((directory: string) => {
     setWorkspaceDirectoryLocal(directory);
+    setWorkspaceVisit((n) => n + 1);
     setWorkspaceDirectory(directory);
     addRecentFolder(directory);
     setShowFileExplorer(true);
@@ -1073,19 +1156,18 @@ function AppContent() {
     } catch (error) { showToast(errMessage(error) || t("toast.couldNotOpenFolder"), "error"); }
   }, [openWorkspace, showToast]);
   const IMAGE_DROP_RE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
-  const handleDroppedPath = useCallback(async (path: string) => {
-    const origin = liveDocRef.current;
-    const canInsert = () => {
-      const current = liveDocRef.current;
-      return !origin.reviewing && !current.reviewing && current.activeTabId === origin.activeTabId &&
-        current.docSwapId === origin.docSwapId && current.filePath === origin.filePath;
-    };
+  const handleDroppedPath = useCallback(async (path: string, batch: ReturnType<typeof beginDocumentDrop>) => {
+    // OS drops bypass the browser's inert subtree.
+    if (isHandingOff()) return;
     try {
       const info = await invoke<{ is_dir: boolean }>("get_file_info", { path });
+      if (isHandingOff()) return;
       if (info.is_dir) openWorkspace(path);
-      else if (isDocumentPath(path)) await loadFile(path);
+      else if (isDocumentPath(path)) await batch.open(path);
       else if (IMAGE_DROP_RE.test(path)) {
-        if (!canInsert()) {
+        const origin = batch.imageOrigin;
+        const { filePath } = origin;
+        if (!batch.canInsertImage()) {
           showToast(t(origin.reviewing ? "toast.reviewAiFirst" : "toast.imageDropChanged"), "info");
           return;
         }
@@ -1094,7 +1176,7 @@ function AppContent() {
           return;
         }
         const relPath = await invoke<string>("import_dropped_image", { mdFilePath: filePath, sourcePath: path });
-        if (!canInsert()) {
+        if (!batch.canInsertImage()) {
           showToast(t("toast.imageDropChanged"), "info");
           return;
         }
@@ -1113,22 +1195,26 @@ function AppContent() {
       // An image has its own limits and messages.
       showToast(IMAGE_DROP_RE.test(path) ? errMessage(error) || t("toast.dropFailed") : describeFileError(error, path, "open"), "error");
     }
-  }, [filePath, loadFile, openWorkspace, setContent, showToast]);
+  }, [isHandingOff, openWorkspace, setContent, showToast]);
 
   const handleDroppedPathRef = useRef(handleDroppedPath);
   handleDroppedPathRef.current = handleDroppedPath;
+  const handleDroppedPaths = useCallback(async (paths: readonly string[]) => {
+    if (isHandingOff()) return;
+    const batch = beginDocumentDrop(paths.filter(isDocumentPath));
+    try {
+      for (const path of paths) await handleDroppedPathRef.current(path, batch);
+    } finally {
+      batch.release();
+    }
+  }, [beginDocumentDrop, isHandingOff]);
 
   useEffect(() => {
     let mounted = true;
     let unlisten: (() => void) | undefined;
 
     listen<{ paths: string[] }>(TauriEvent.DRAG_DROP, async (event) => {
-      // Open EVERY dropped markdown / text file in its own tab (the last one
-      // wins focus), rather than only the first. TABS-11 / TXT-01.
-      const paths = event.payload.paths ?? [];
-      for (const p of paths) {
-        await handleDroppedPathRef.current(p);
-      }
+      if (mounted) await handleDroppedPaths(event.payload.paths ?? []);
     }).then((fn) => {
       if (mounted) {
         unlisten = fn;
@@ -1141,7 +1227,7 @@ function AppContent() {
       mounted = false;
       unlisten?.();
     };
-  }, []);
+  }, [handleDroppedPaths]);
 
   // The text the preview DOM currently shows (reported after each commit).
   const renderedPreviewContentRef = useRef<{ key: string | null; text: string } | null>(null);
@@ -1151,16 +1237,13 @@ function AppContent() {
 
   // Back / forward through followed links (NAV-13): wikilinks, relative
   // links, #heading links and search results record where you were.
-  const navHistoryRef = useRef<ReturnType<typeof emptyNavHistory> | null>(null);
-  if (!navHistoryRef.current) navHistoryRef.current = emptyNavHistory();
+  const [navHistory, setNavHistory] = useState(emptyNavHistory);
+  const navHistoryRef = useRef<ReturnType<typeof createNavController> | null>(null);
+  if (!navHistoryRef.current) navHistoryRef.current = createNavController(setNavHistory);
+  const nav = navHistoryRef.current;
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
-  const navPositionRef = useRef<NavEntry | null>(null);
-  navPositionRef.current = filePath ? { path: filePath, line: mode === "preview" ? previewLine : cursorPosition.line } : null;
-  const recordNav = useCallback(() => {
-    const here = navPositionRef.current;
-    if (here) navHistoryRef.current = recordNavigation(navHistoryRef.current!, here);
-  }, []);
+  const recordNav = useCallback(() => nav.record(getNavPosition()), [getNavPosition, nav]);
   useEffect(() => {
     // In-page #anchor clicks in the reader scroll the preview themselves.
     const onAnchor = () => { beginLink(); recordNav(); };
@@ -1168,14 +1251,26 @@ function AppContent() {
     return () => window.removeEventListener("paperling:record-nav", onAnchor);
   }, [beginLink, recordNav]);
 
-  const revealAnchor = useCallback((path: string | null, anchor: string | null) => {
-    if (!anchor) return;
+  // Record a new file only after it opens. An in-page link with no matching
+  // heading has not moved anywhere and must leave Forward available.
+  const followNote = useCallback(async (path: string | null, anchor: string | null) => {
+    const from = getNavPosition();
+    const local = !path || samePath(path, from?.path);
+    if (path && !local) {
+      const opened = await nav.follow(from, path, loadFile);
+      if (!opened) return;
+      path = opened;
+    }
+    if (!anchor || isHtmlPath(path)) return;
     const text = path ? getOpenBuffer(path) : getLiveNote();
     if (text == null) return;
     const line = findAnchorLine(text, anchor);
     if (line == null) showToast(t("toast.noAnchor", { anchor }), "info");
-    else revealNoteLine(path, line);
-  }, [getLiveNote, getOpenBuffer, revealNoteLine, showToast]);
+    else {
+      if (local) nav.record(from);
+      revealNoteLine(path, line);
+    }
+  }, [getLiveNote, getNavPosition, getOpenBuffer, loadFile, nav, revealNoteLine, showToast]);
 
   // Only the newest click may create or activate a note. The user may have
   // navigated away while a prompt, a network drive or a write was pending.
@@ -1210,17 +1305,15 @@ function AppContent() {
       }
     }
     if (!current()) return;
-    recordNav();
-    if (await loadFile(path) && !isHtmlPath(path)) revealAnchor(path, anchor);
-  }, [getOpenBuffer, loadFile, recordNav, revealAnchor, showToast]);
+    await followNote(path, anchor);
+  }, [followNote, getOpenBuffer, showToast]);
 
   // Wikilinks resolve relative to the note, then across the workspace.
   const handleWikilinkClick = useCallback(async (target: string) => {
     const { file, anchor } = splitWikilinkTarget(target);
     const current = beginLink();
     if (!file) {
-      recordNav();
-      revealAnchor(filePath, anchor);
+      await followNote(filePath, anchor);
       return;
     }
     const dir = parentDirectory(filePath);
@@ -1237,11 +1330,7 @@ function AppContent() {
       showToast(t("toast.invalidWikilink", { target }), "error");
       return;
     }
-    const follow = async (path: string) => {
-      if (!current()) return;
-      recordNav();
-      if (await loadFile(path)) revealAnchor(path, anchor);
-    };
+    const follow = (path: string) => current() ? followNote(path, anchor) : undefined;
     for (const candidate of candidates) {
       const path = joinPath(dir, candidate);
       if (getOpenBuffer(path) == null) {
@@ -1289,8 +1378,7 @@ function AppContent() {
       return;
     }
     await offerCreateNote(joinPath(dir, candidates[0]), candidates[0], current, anchor);
-  }, [filePath, getOpenBuffer, loadFile, showToast, offerCreateNote, recordNav, workspaceDirectory,
-    notesDir, beginLink, revealAnchor]);
+  }, [filePath, getOpenBuffer, showToast, offerCreateNote, workspaceDirectory, notesDir, beginLink, followNote]);
 
   // NAV-15. Reader and editor share extension checks, URL decoding and
   // fragments. Offer creation only for an actual missing file.
@@ -1316,10 +1404,8 @@ function AppContent() {
       }
     }
     if (!current()) return;
-    recordNav();
-    if (!(await loadFile(resolved)) || isHtmlPath(resolved)) return;
-    revealAnchor(resolved, anchor);
-  }, [filePath, loadFile, offerCreateNote, recordNav, getOpenBuffer, notesDir, beginLink, revealAnchor, showToast]);
+    await followNote(resolved, anchor);
+  }, [filePath, followNote, offerCreateNote, getOpenBuffer, notesDir, beginLink, showToast]);
 
   // Ctrl/Cmd+click on a link in the editor (NAV-11): the same destinations a
   // click in the reader reaches.
@@ -1349,38 +1435,38 @@ function AppContent() {
     // Wait for the file to actually load before jumping, instead of racing a
     // fixed timeout that a large document could lose (landing at the top). SEARCH-01.
     beginLink();
-    recordNav();
-    // A file that is gone or locked leaves the current note on screen; going to
-    // the line then moved the caret in that note. SEARCH-02.
-    if (!samePath(path, filePath) && !(await loadFile(path))) return;
-    revealNoteLine(path, line);
-  }, [beginLink, filePath, loadFile, recordNav, revealNoteLine]);
-
-  // Go to a history entry: an open tab restores its exact place itself; a
-  // closed one is reopened at the recorded line. NAV-13.
-  const goToNavEntry = useCallback(async (entry: NavEntry) => {
-    beginLink();
-    const here = navPositionRef.current;
-    const gotoLine = () => revealNoteLine(entry.path, entry.line);
-    if (here && samePath(here.path, entry.path)) {
-      gotoLine();
-      return;
+    // A file that is gone or locked leaves the current note on screen. Keep
+    // both its cursor and its history where they were. SEARCH-02.
+    const here = getNavPosition();
+    if (samePath(path, here?.path)) nav.record(here);
+    else {
+      const opened = await nav.follow(here, path, loadFile);
+      if (!opened) return;
+      path = opened;
     }
-    const wasOpen = getOpenBuffer(entry.path) != null;
-    if ((await loadFile(entry.path)) && !wasOpen) gotoLine();
-  }, [beginLink, getOpenBuffer, loadFile, revealNoteLine]);
-  const handleNavBack = useCallback(() => {
-    const step = navigateBack(navHistoryRef.current!, navPositionRef.current);
-    if (!step) return;
-    navHistoryRef.current = step.history;
-    void goToNavEntry(step.target);
-  }, [goToNavEntry]);
-  const handleNavForward = useCallback(() => {
-    const step = navigateForward(navHistoryRef.current!, navPositionRef.current);
-    if (!step) return;
-    navHistoryRef.current = step.history;
-    void goToNavEntry(step.target);
-  }, [goToNavEntry]);
+    revealNoteLine(path, line);
+  }, [beginLink, getNavPosition, loadFile, nav, revealNoteLine]);
+
+  // Explicit history jumps restore the advertised line even in an open tab.
+  // That tab's last caret can be different from the link's original location.
+  const moveNav = useCallback((direction: keyof NavHistory) => {
+    if (!liveDocRef.current.activeTabId) return;
+    const here = getNavPosition();
+    void nav.move(direction, here, ({ path }) => {
+      if (IS_MOBILE) flushSync(closeAllPanels);
+      beginLink();
+      return samePath(here?.path, path) || loadFile(path);
+    }, (target) => {
+      // An HTML preview has no line mapping. Keep Split if the destination
+      // already provides source, even if the previous tab was a Reader.
+      const tab = tabsRef.current.find((item) => samePath(item.filePath, target.path));
+      const destination = getOpenInReader() && !samePath(here?.path, target.path)
+        ? (tab && tabModesRef.current.get(tab.id)) : mode;
+      revealNoteLine(target.path, target.line, !IS_MOBILE, destination === "split");
+    });
+  }, [beginLink, closeAllPanels, getNavPosition, loadFile, mode, nav, revealNoteLine]);
+  const handleNavBack = useCallback(() => moveNav("back"), [moveNav]);
+  const handleNavForward = useCallback(() => moveNav("forward"), [moveNav]);
 
   // Stable close/action callbacks so React.memo on sidebars & chrome actually holds (PERF-APP).
   const openMobileMenu = useCallback(() => setMenuOpen((v) => !v), []);
@@ -1406,12 +1492,14 @@ function AppContent() {
     setMode(next);
   }, [closeAllPanels, setMode]);
   const handleExplorerPathChanged = useCallback((oldPath: string, newPath: string | null) => {
+    if (newPath) nav.rename(oldPath, newPath);
+    else nav.remove(oldPath);
     // Only when there is such text: a clean tab just closes, and the message
     // about unsaved text sent people looking for something that wasn't there.
     if (retargetPaths(oldPath, newPath) > 0) {
       showToast(t("toast.openTabDeleted"), "info");
     }
-  }, [retargetPaths, showToast, t]);
+  }, [nav, retargetPaths, showToast, t]);
   const paletteLineCount = useMemo(
     () => (showPalette && hasFile ? countLinesFast(content) : undefined),
     [showPalette, hasFile, content],
@@ -1422,8 +1510,12 @@ function AppContent() {
   useEffect(() => {
     const onDown = (e: MouseEvent) => { if (e.button === 3 || e.button === 4) e.preventDefault(); };
     const onUp = (e: MouseEvent) => {
-      if (e.button === 3) { e.preventDefault(); handleNavBack(); }
-      else if (e.button === 4) { e.preventDefault(); handleNavForward(); }
+      if (e.button !== 3 && e.button !== 4) return;
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      if (overlayOwnsKeys(e)) return;
+      if (e.button === 3) handleNavBack();
+      else handleNavForward();
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("mouseup", onUp);
@@ -1449,18 +1541,19 @@ function AppContent() {
     }
   }, [openTutorial, showToast]);
 
-  // "Replay the welcome tour" from Settings → About. The tour spotlights
-  // editor chrome, so make sure a buffer exists before showing it. Never on
-  // mobile: every spotlight target is desktop-only chrome.
-  useEffect(() => {
-    const h = () => {
-      if (IS_MOBILE) return;
-      if (!hasFile) handleNewFile();
-      setShowTour(true);
-    };
-    window.addEventListener("paperling:replay-tour", h);
-    return () => window.removeEventListener("paperling:replay-tour", h);
+  // A replay needs the desktop chrome, even if Zen was enabled on
+  // Welcome before opening the first note. Exit via the normal mode restore.
+  const replayTour = useCallback(() => {
+    if (IS_MOBILE) return;
+    if (zenModeRef.current) zenToggleRef.current();
+    if (!hasFile) handleNewFile();
+    setShowTour(true);
   }, [hasFile, handleNewFile]);
+
+  useEffect(() => {
+    window.addEventListener("paperling:replay-tour", replayTour);
+    return () => window.removeEventListener("paperling:replay-tour", replayTour);
+  }, [replayTour]);
 
   // Files the OS opens after the first one: a double-click while Paperling runs,
   // or the rest of several files opened together. The backend queues the paths
@@ -1579,13 +1672,10 @@ function AppContent() {
   }, []);
 
   // ===== Android system back (gesture / button) =====
-  // The native side (patched MainActivity) asks __paperlingBack() to close the
-  // topmost in-app surface; `true` = consumed, `false` = "nothing left, exit
-  // like a normal app". Order mirrors z-order: transient menus and dialogs
-  // first, then full modals, then docked panels, then the find bars, and —
-  // only when nothing is open — an unsaved-changes guard before exiting.
-  const backRef = useRef<() => boolean>(() => false);
-  backRef.current = (): boolean => {
+  // Dismiss the topmost visible surface first. A modern host only exits
+  // after the guarded finishApp handshake. Legacy hosts use false to exit.
+  const backRef = useRef<(guarded?: boolean) => boolean>(() => false);
+  backRef.current = (guarded = false): boolean => {
     if (tabMenu) { setTabMenu(null); return true; }
     if (saveAsRequest) {
       void handleSaveAsConfirm(null);
@@ -1597,41 +1687,73 @@ function AppContent() {
     if (conflictPrompt) return true;
     if (historyTarget) { setHistoryTarget(null); return true; }
     if (closeTabPrompt) { cancelCloseTab(); return true; }
-    if (showUnsavedBeforeClose) { setShowUnsavedBeforeClose(false); return true; }
-    if (showTour) { handleCloseTour(); return true; }
+    if (showUnsavedBeforeClose) { cancelWindowClose(); return true; }
+    if (hasPendingClose()) return true;
+    if (showTour && hasFile && !booting && !zenActiveRef.current) { handleCloseTour(); return true; }
     if (menuOpen) { setMenuOpen(false); return true; }
     if (showPalette) { setShowPalette(false); setPaletteSeed(undefined); return true; }
-    if (showSearch) {
-      window.dispatchEvent(new CustomEvent("paperling:search-back", { cancelable: true }));
+    if (showSettings) {
+      if (window.dispatchEvent(new Event("paperling:settings-back", { cancelable: true }))) closeSettings();
       return true;
     }
-    if (showSettings) { closeSettings(); return true; }
     if (showStats) { setShowStats(false); return true; }
     if (showCheatsheet) { setShowCheatsheet(false); return true; }
+    const searchBack = () => {
+      // The lazy dialog may still be loading. A mounted search prevents
+      // default and can stop a replacement without throwing away Undo.
+      if (window.dispatchEvent(new CustomEvent("paperling:search-back", { cancelable: true }))) closeSearch();
+      return true;
+    };
+    if (showSearch && !document.querySelector("[data-compact-search]")) return searchBack();
     if (!window.dispatchEvent(new CustomEvent("paperling:overlay-back", { cancelable: true }))) return true;
-    if (showFileExplorer || rightPanel) { closeAllPanels(); return true; }
-    if (previewFindOpen) { setPreviewFindOpen(false); return true; }
-    if ((window as { __paperlingEditorFindOpen?: boolean }).__paperlingEditorFindOpen) {
+    if (showFileExplorer || rightPanel) {
+      if (window.dispatchEvent(new Event("paperling:panel-back", { cancelable: true }))) closeAllPanels();
+      return true;
+    }
+    if (hasFile && previewFindOpen && mode === "preview" && !isHtmlDoc) { closePreviewFind(); return true; }
+    if (hasFile && mode !== "preview" && (window as { __paperlingEditorFindOpen?: boolean }).__paperlingEditorFindOpen) {
       window.dispatchEvent(new CustomEvent("paperling:close-find"));
       return true;
     }
-    // Nothing open: surface unsaved work before the activity goes away.
-    if (preparingRef.current) return true;
+    if (showSearch) return searchBack();
+    // Boot can still be restoring drafts. Do not flush an empty session
+    // or finish the Activity while it is being populated.
+    if (booting || isLoading || preparingRef.current || nav.isPending()) return true;
     if (proposedDoc !== null) { clearReview(); return true; }
     if (zenActiveRef.current) { zenToggleRef.current(); return true; }
     if (saveStillPending()) return true;
-    if (collectDirtyTabs().length > 0) {
-      setShowUnsavedBeforeClose(true);
+    // A followed link stays inside the workspace. Never reopen a closed
+    // tab, read a missing file in a loop or discard the current draft.
+    const target = nav.returnTarget(getNavPosition());
+    if (target && getOpenBuffer(target.path) !== null) {
+      handleNavBack();
       return true;
     }
-    forgetBackups(); // the app ends now, see HOT-10
+    // The updated host can background the task without destroying the
+    // activity. A detached bridge cannot commit a discard or clear drafts.
+    if (guarded && !canFinishApp()) {
+      // Backgrounding can precede pagehide and the next debounce.
+      backUpUnsaved();
+      return false;
+    }
+    if (collectDirtyTabs().length > 0) {
+      setWindowClose("prompt");
+      return true;
+    }
+    if (canFinishApp()) {
+      void forceCloseWindow();
+      return true;
+    }
+    // The legacy Back handler exits directly. Flush the empty draft list
+    // without disabling recovery if that host keeps the page alive.
+    backUpUnsaved();
     return false;
   };
 
   useEffect(() => {
     if (!IS_MOBILE) return;
-    const bridge = window as unknown as { __paperlingBack?: () => boolean };
-    bridge.__paperlingBack = () => backRef.current();
+    const bridge = window as unknown as { __paperlingBack?: (guarded?: boolean) => boolean };
+    bridge.__paperlingBack = (guarded) => backRef.current(guarded);
     return () => { delete bridge.__paperlingBack; };
   }, []);
 
@@ -1669,9 +1791,9 @@ function AppContent() {
   // Handle file drop
   const handleFileDrop = useCallback(
     (path: string) => {
-      void handleDroppedPath(path);
+      void handleDroppedPaths([path]);
     },
-    [handleDroppedPath]
+    [handleDroppedPaths]
   );
 
 // Handle content change
@@ -1769,15 +1891,17 @@ function AppContent() {
   // route Find to its source. A command waits for the right lazy pane.
   const openFind = useCallback(() => {
     if (!hasFile) return;
+    if (IS_MOBILE) flushSync(closeAllPanels);
     if (mode === "preview" && !isHtmlDoc) return openPreviewFindBar();
     if (mode === "preview") setMode("code");
     askEditor("paperling:open-find");
-  }, [hasFile, askEditor, isHtmlDoc, mode, openPreviewFindBar, setMode]);
+  }, [closeAllPanels, hasFile, askEditor, isHtmlDoc, mode, openPreviewFindBar, setMode]);
   const openReplace = useCallback(() => {
     if (!hasFile) return;
+    if (IS_MOBILE) flushSync(closeAllPanels);
     if (mode === "preview") setMode("code");
     askEditor("paperling:open-replace");
-  }, [hasFile, askEditor, mode, setMode]);
+  }, [closeAllPanels, hasFile, askEditor, mode, setMode]);
 
   // App-wide keyboard shortcuts (window-level, mounted once). See the hook.
   useGlobalShortcuts({
@@ -1792,7 +1916,7 @@ function AppContent() {
     openGotoLine: () => { setPaletteSeed(":"); setShowPalette(true); },
     openSettings: () => setShowSettings(true),
     openFind, openReplace, openAiAssist,
-    openSearch: () => setShowSearch(true),
+    openSearch: hasFile || currentDirectory ? handleShowSearch : undefined,
     closeActiveTab: () => { if (activeTabId) closeTab(activeTabId); },
     prevTab: () => cycleTab(-1),
     nextTab: () => cycleTab(1),
@@ -1800,7 +1924,7 @@ function AppContent() {
     navBack: handleNavBack,
     navForward: handleNavForward,
     gotoTab: gotoTabByIndex,
-    hasFile, content, mode,
+    hasFile, content,
   });
 
   // Get export HTML from the visible preview on demand (avoids duplicate
@@ -1822,7 +1946,7 @@ function AppContent() {
         liveDocRef.current.filePath === path && getLiveNote() === text,
     );
     if ("error" in result) {
-      const message = result.error === "timeout" ? "toast.exportIncomplete"
+      const message = result.error !== "changed" ? "toast.exportIncomplete"
         : liveDocRef.current.activeTabId === key ? "toast.exportChanged" : "toast.exportTabChanged";
       showToast(t(message), "error");
       return null;
@@ -1926,7 +2050,6 @@ function AppContent() {
   // Stable identities for the memoised TitleBar: inline arrows here made it
   // re-render on every keystroke.
   const handlePrintAction = useCallback(() => { void handlePrint(); }, [handlePrint]);
-  const handleShowSearch = useCallback(() => setShowSearch(true), []);
 
   // File history (HIST-01). A restore is an ordinary edit: it lands in the
   // buffer, undoable and unsaved. The text it replaces is kept first, so even
@@ -1980,6 +2103,18 @@ function AppContent() {
     if (mode === "preview") setMode("code");
     askEditor(EDITOR_COMMAND_EVENT, { id });
   }, [askEditor, mode, setMode]);
+
+  // Keep the write inside the command's user gesture. A WebView can
+  // also throw while accessing the clipboard, before returning a promise.
+  const copyPath = useCallback(async (path: string) => {
+    try {
+      await navigator.clipboard.writeText(path);
+    } catch {
+      showToast(t("toast.couldNotCopyPath"), "error");
+      return;
+    }
+    showToast(t("toast.pathCopied"), "success");
+  }, [showToast, t]);
 
   // Build the command palette item list. Rebuilds on relevant state changes —
   // recent files, current file, current view mode, toggles.
@@ -2047,12 +2182,7 @@ function AppContent() {
         section: "File",
         icon: "content_copy",
         keywords: "clipboard absolute",
-        run: () => {
-          navigator.clipboard.writeText(filePath).then(
-            () => showToast(t("toast.pathCopied"), "success"),
-            () => showToast(t("toast.couldNotCopyPath"), "error"),
-          );
-        },
+        run: () => void copyPath(filePath),
       });
     }
     if (hasFile) {
@@ -2192,15 +2322,6 @@ function AppContent() {
         keywords: "replace substitute find and swap text",
         run: openReplace,
       });
-      items.push({
-        id: "search.files",
-        label: "Search in files…",
-        hint: formatShortcut("searchInFolder") || undefined,
-        section: "View",
-        icon: "search",
-        keywords: "find across folder grep global content",
-        run: () => setShowSearch(true),
-      });
       if (!isHtmlDoc) items.push({
         id: "view.toc",
         label: "Toggle outline",
@@ -2218,6 +2339,16 @@ function AppContent() {
         run: handleToggleBacklinks,
       });
     }
+    // Notes and an open workspace remain searchable on Welcome.
+    if (hasFile || currentDirectory) items.push({
+      id: "search.files",
+      label: "Search in files…",
+      hint: formatShortcut("searchInFolder") || undefined,
+      section: "View",
+      icon: "search",
+      keywords: "find across folder grep global content",
+      run: handleShowSearch,
+    });
 
     // Fullscreen works anywhere (including the welcome screen), so unlike the
     // other View entries it isn't gated on a file being open. Mobile has no
@@ -2243,7 +2374,7 @@ function AppContent() {
         label: "AI assist on selection",
         hint: AI_SHORTCUT,
         section: "AI",
-        icon: "auto_awesome",
+        icon: "add_comment",
         keywords: "ai rewrite shorten expand translate assistant gpt llm",
         run: openAiAssist,
       });
@@ -2320,11 +2451,7 @@ function AppContent() {
         section: "Help",
         icon: "tour",
         keywords: "onboarding intro guide help walkthrough",
-        run: () => {
-          // The tour spotlights editor chrome, so make sure a buffer exists first.
-          if (!hasFile) handleNewFile();
-          setShowTour(true);
-        },
+        run: replayTour,
       });
     }
     items.push({
@@ -2369,11 +2496,11 @@ function AppContent() {
     return items;
   }, [
     showPalette, proposedDoc, codeFoldingEnabled, currentDirectory, activeTabId, openAiAssist, startReaderEditing,
-    handleNewFile, handleOpenFileAction, handleOpenFolder, handleSaveFile, handleSaveAs, handleOpenTutorial,
+    handleNewFile, handleOpenFileAction, handleOpenFolder, handleSaveFile, handleSaveAs, handleOpenTutorial, replayTour,
     handleToggleSplit, handleToggleFileExplorer, handleToggleTOC, handleToggleBacklinks, toggleFullscreen,
-    loadFile, filePath, hasFile, isHtmlDoc, showToast, closeTab, handlePrint, runEditorCommand, handleCopyDocument, openFileHistory, openRecentFolder,
+    loadFile, filePath, hasFile, isHtmlDoc, showToast, closeTab, handlePrint, runEditorCommand, handleCopyDocument, copyPath, openFileHistory, openRecentFolder,
     typewriterModeEnabled, toolbarVisible, aiEnabled, followSystem, setFollowSystem, zoomBy, resetZoom,
-    theme, setTheme, openFind, openReplace, zenMode, handleToggleZen, textDirection, cycleTextDirection, keybindingsVersion,
+    theme, setTheme, openFind, openReplace, handleShowSearch, zenMode, handleToggleZen, textDirection, cycleTextDirection, keybindingsVersion,
   ]);
 
   // Heading items are recomputed only while the palette is actually open.
@@ -2455,7 +2582,7 @@ function AppContent() {
         run: () => activateTab(tab.id),
       };
     });
-  }, [showPalette, tabs, activeTabId, fileName, filePath, activateTab]);
+  }, [showPalette, tabs, activeTabId, fileName, filePath, activateTab, t, uiLocale, dictRevision]);
 
   // Concatenated list passed to the palette. Same `paletteItems` shape as
   // before so the CommandPalette component sees no API change. Reference
@@ -2493,8 +2620,9 @@ function AppContent() {
     setTabMenu({ id, x, y });
   }, []);
 
+  const handingOff = windowClose?.phase === "handoff";
   return (
-    <div className="app-shell h-screen flex flex-col bg-[var(--bg-primary)] overflow-hidden transition-colors">
+    <div inert={handingOff} data-mobile-welcome={IS_MOBILE && !hasFile ? "" : undefined} className="app-shell h-screen flex flex-col bg-[var(--bg-primary)] overflow-hidden transition-colors">
       {/* Zen mode hides the top chrome on BOTH shells: the desktop title bar
           and the phone's top bar. Above the canvas only the zen top bar
           remains (desktop hover bar / touch "Normal" chip). ZEN-01. */}
@@ -2511,11 +2639,16 @@ function AppContent() {
             isDirty={isDirty}
             onOpenMenu={openMobileMenu}
             onOpenPalette={openPaletteQuick}
+            onFind={hasFile ? openFind : undefined}
           />
         )
       ) : (
         !zenActive && (
           <TitleBar
+            backTarget={hasFile ? navTargetLabel(navHistory.back) : undefined}
+            forwardTarget={hasFile ? navTargetLabel(navHistory.forward) : undefined}
+            onNavigateBack={handleNavBack}
+            onNavigateForward={handleNavForward}
             fileName={fileName ?? undefined}
             isDirty={isDirty}
             filePath={filePath ?? undefined}
@@ -2537,7 +2670,7 @@ function AppContent() {
             onFindInFiles={handleShowSearch}
             onSave={handleSaveFile}
             onSaveAs={handleSaveAs}
-            onPrint={handlePrintAction}
+            onPrint={isHtmlDoc ? undefined : handlePrintAction}
             onFileHistory={openFileHistory}
             onAllCommands={openPaletteQuick}
           />
@@ -2549,7 +2682,7 @@ function AppContent() {
           open={menuOpen}
           onClose={closeMobileMenu}
           items={[
-            { id: "new", label: t("explorer.newNoteTitle"), icon: "note_add", onSelect: handleNewFile },
+            { id: "new", label: t("explorer.newNoteTitle"), icon: "note_add", onSelect: () => { flushSync(closeAllPanels); handleNewFile(); } },
             { id: "browse", label: t("explorer.openNotes"), icon: "folder_open", onSelect: handleOpenFileAction },
             { id: "open-device", label: t("explorer.openFromDevice"), icon: "drive_file_move", onSelect: () => {
                 // SAF picker for any .md on the phone (Downloads, Drive…),
@@ -2565,20 +2698,24 @@ function AppContent() {
                   ...(!isHtmlDoc && downloadsSaveAvailable()
                     ? [{ id: "export-html", label: t("exportMenu.exportHtml"), icon: "ios_share", onSelect: () => void handleExportHtml() }]
                     : []),
+                  ...(navHistory.back.length ? [{
+                    id: "back", icon: "arrow_back", label: t("shortcuts.item.navBack"),
+                    target: navTargetLabel(navHistory.back), onSelect: handleNavBack,
+                  }] : []),
+                  ...(navHistory.forward.length ? [{
+                    id: "forward", icon: "arrow_forward", label: t("shortcuts.item.navForward"),
+                    target: navTargetLabel(navHistory.forward), onSelect: handleNavForward,
+                  }] : []),
                   { id: "find", label: t("editMenu.find"), icon: "search", dividerBefore: true, onSelect: openFind },
                   { id: "replace", label: t("editMenu.replace"), icon: "find_replace", onSelect: openReplace },
                   { id: "stats", label: t("stats.title"), icon: "analytics", onSelect: () => setShowStats(true) },
                   { id: "history", label: t("history.menuLabel"), icon: "history", onSelect: openFileHistory },
-                  // The AI panel's touch entry point (there is no nav button
-                  // for it; the master switch lives in Settings → AI).
-                  ...(aiEnabled
-                    ? [{ id: "ai", label: showAIPanel ? t("aiBubble.hideAssistant") : t("titleBar.aiAssistant"), icon: "auto_awesome", onSelect: handleToggleAI }]
-                    : []),
                 ]
               : []),
-            ...(filePath
-              ? [{ id: "search-files", label: t("editMenu.findInFiles"), icon: "manage_search", onSelect: () => setShowSearch(true) }]
+            ...(currentDirectory
+              ? [{ id: "search-files", label: t("editMenu.findInFiles"), icon: "manage_search", onSelect: handleShowSearch }]
               : []),
+            { id: "commands", label: t("moreMenu.allCommands"), icon: "list", onSelect: openPaletteQuick },
             {
               id: "settings",
               label: t("settings.title"),
@@ -2691,6 +2828,23 @@ function AppContent() {
               onOpenFile={handleOpenFileAction}
             />
           )}
+          {/* Use the full document area for review commands. A split pane
+              can be narrower than either translated action on its own. */}
+          {proposedDoc != null && mode !== "preview" && (
+            <div
+              ref={setReviewHost}
+              role="region"
+              aria-label={t("editor.reviewTitle")}
+              data-review-host=""
+              data-ai-docked={(!zenActive && showAIPanel) || undefined}
+              className="min-w-0 shrink-0"
+              style={{
+                paddingLeft: !IS_MOBILE && !zenActive && showFileExplorer ? SIDEBAR_WIDTH : 0,
+                paddingRight: !IS_MOBILE && !zenActive ? rightPanelWidth : 0,
+                transition: "padding 0.15s ease",
+              }}
+            />
+          )}
           <main
             ref={splitContainerRef}
             data-ai-docked={(!zenActive && showAIPanel) || undefined}
@@ -2757,6 +2911,7 @@ function AppContent() {
                     directionChordEnabled={directionChordEnabled}
                     aiConfig={aiConfig}
                     reviewDoc={proposedDoc}
+                    reviewHost={proposedDoc != null && mode !== "preview" ? reviewHost : null}
                     onReviewResolve={handleReviewResolve}
                   />
                 </Suspense>
@@ -2945,7 +3100,10 @@ function AppContent() {
             isOpen={showFileExplorer}
             currentFilePath={IS_MOBILE && !notesDir ? null : filePath}
             fallbackDirectory={notesDir}
+            notesUnavailable={notesUnavailable}
+            onRetryNotes={IS_MOBILE && isTauri() ? resolveNotes : undefined}
             rootDirectory={IS_MOBILE ? notesDir : workspaceDirectory}
+            rootVisit={workspaceVisit}
             getOpenBuffer={getOpenBuffer}
             isPathInUse={isPathInUse}
             onOpenFolder={IS_MOBILE ? undefined : handleOpenFolder}
@@ -2966,7 +3124,7 @@ function AppContent() {
         <Suspense fallback={null}>
           <UnsavedChangesDialog
             isOpen={showUnsavedBeforeClose}
-            onClose={() => setShowUnsavedBeforeClose(false)}
+            onClose={cancelWindowClose}
             onDiscard={handleDiscardAndCloseWindow}
             onSave={() => runCloseSave(handleSaveAndCloseWindow)}
             dirtyNames={tabBarItems.filter((tab) => tab.dirty).map((tab) => tab.label ?? tab.name)}
@@ -3065,6 +3223,11 @@ function AppContent() {
             items={fullPaletteItems}
             initialQuery={paletteSeed}
             lineCount={paletteLineCount}
+            onBeforeRun={IS_MOBILE ? preparePaletteCommand : undefined}
+            onGoToLine={hasFile ? (line) => {
+              beginLink();
+              revealNoteLine(filePath, line, !IS_MOBILE, mode === "split");
+            } : undefined}
             onClose={() => { setShowPalette(false); setPaletteSeed(undefined); }}
           />
         </Suspense>
@@ -3073,12 +3236,14 @@ function AppContent() {
         <Suspense fallback={null}>
           <GlobalSearch
             isOpen={showSearch}
-            directory={currentDirectory ?? (IS_MOBILE ? notesDir : null)}
-            onClose={() => { setShowSearch(false); setSearchSeed(undefined); }}
+            compactCovered={IS_MOBILE && (menuOpen || showFileExplorer || !!rightPanel)}
+            directory={currentDirectory}
+            onClose={closeSearch}
             initialQuery={searchSeed}
             onOpenResult={handleOpenSearchResult}
             onNotify={showToast}
             getOpenBuffer={getOpenBuffer}
+            getOpenBufferOwner={getOpenBufferOwner}
             getDirtyPaths={getDirtyPaths}
             getOpenPaths={getOpenPaths}
             setOpenBuffer={setOpenBufferUnlessReviewing}
@@ -3089,6 +3254,7 @@ function AppContent() {
         <Suspense fallback={null}>
           <SettingsModal
             isOpen={showSettings}
+            coveredByConflict={!!conflictPrompt}
             onClose={closeSettings}
             initialSection={settingsSection}
           />
@@ -3128,7 +3294,7 @@ function AppContent() {
               { label: t("tabBar.closeRight"), icon: "keyboard_tab", disabled: !hasRight, onClick: () => handleTabMenuAction("closeRight", tabMenu.id) },
               {
                 label: t("explorer.copyPath"), icon: "content_copy", dividerBefore: true, disabled: !menuPath,
-                onClick: () => { if (menuPath) navigator.clipboard.writeText(menuPath).then(() => showToast(t("toast.pathCopied"), "success"), () => showToast(t("toast.couldNotCopyPath"), "error")); },
+                onClick: () => { if (menuPath) void copyPath(menuPath); },
               },
               // "Reveal in folder" opens the OS file manager — desktop only.
               ...(!IS_MOBILE
@@ -3155,6 +3321,15 @@ function AppContent() {
           notesPath={notesDir}
           onConfirm={handleSaveAsConfirm}
         />
+      )}
+
+      {/* Keep this outside the inert workspace until native close succeeds
+          or returns control. Modal also suppresses global edit shortcuts. */}
+      {handingOff && createPortal(
+        <Modal isOpen ariaLabel={t("common.loading")} initialFocusRef="panel" closeOnBackdrop={false} onClose={() => {}}>
+          <p role="status" className="p-5 text-sm text-[var(--text-primary)]">{t("common.loading")}</p>
+        </Modal>,
+        document.body,
       )}
 
       {/* Toast notifications */}

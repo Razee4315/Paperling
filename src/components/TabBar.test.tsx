@@ -46,17 +46,16 @@ describe("TabBar unsaved indicator", () => {
             { name: "other.md", dirty: false },
         ]);
 
-        // Bullet before the label, mirroring the window title. It lives in a
-        // fixed slot that clean tabs keep too (invisible), so a tab never
-        // changes width when it becomes dirty or is saved. TABS-23.
+        // A fixed, geometric marker reserves the same space on clean tabs.
         const bullet = (name: string) =>
-            screen.getByRole("button", { name: new RegExp(`^${name.replace(".", "\\.")}`) }).querySelector("span[aria-hidden='true'].w-1\\.5")!;
-        expect(bullet("notes.md").textContent).toBe("•");
+            screen.getByRole("button", { name: new RegExp(`^${name.replace(".", "\\.")}`) }).querySelector("[data-tab-dirty]")!;
+        expect(bullet("notes.md")).toHaveAttribute("aria-hidden", "true");
         expect(bullet("notes.md").className).not.toContain("invisible");
         expect(bullet("other.md").className).toContain("invisible");
         const close = screen.getByRole("button", { name: "Close notes.md" });
         expect(close.querySelector("[data-dot]")).toBeNull();
-        expect(close).toHaveTextContent("close");
+        expect(close.querySelector('svg[aria-hidden="true"]')).toHaveAttribute("viewBox", "0 0 16 16");
+        expect(close).toHaveAccessibleName("Close notes.md");
         expect(screen.getByText("notes.md")).toBeInTheDocument();
 
         // Accessible name exposes unsaved state for screen readers.
@@ -250,6 +249,43 @@ describe("tab strip accessibility", () => {
         expect(second).toHaveFocus();
     });
 
+    it("dismisses mobile tab actions without selecting a tab or acting on the release of a hold", () => {
+        platform.IS_MOBILE = true;
+        const onSelect = vi.fn();
+        const onClose = vi.fn();
+        function Shell() {
+            const [menuId, setMenuId] = useState<string>();
+            return <>
+                <TabBar activeId="A" menuId={menuId} tabs={tabs} onSelect={onSelect}
+                    onClose={onClose} onNewTab={vi.fn()} onContextMenu={(id) => setMenuId(id)} />
+                {menuId && <TabContextMenu x={220} y={48} onClose={() => setMenuId(undefined)}
+                    actions={[{ label: "Close", icon: "close", onClick: () => onClose(menuId) }]} />}
+            </>;
+        }
+        render(<Shell />);
+        const other = documentButtons()[1];
+        fireEvent.contextMenu(other);
+        const action = screen.getByRole("menuitem", { name: "Close" });
+        expect(action).toHaveFocus();
+        fireEvent.click(action, { detail: 1 });
+        expect(onClose).not.toHaveBeenCalled();
+        const outside = document.querySelector("[data-context-backdrop]")!;
+        fireEvent.pointerDown(outside, { pointerType: "touch" });
+        fireEvent.mouseDown(outside);
+        expect(action).toBeInTheDocument();
+        fireEvent.click(outside, { detail: 1 });
+        expect(action).not.toBeInTheDocument();
+        expect(other).toHaveFocus();
+        expect(onSelect).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+
+        fireEvent.contextMenu(other);
+        const close = screen.getByRole("menuitem", { name: "Close" });
+        fireEvent.pointerDown(close, { pointerType: "touch" });
+        fireEvent.click(close, { detail: 1 });
+        expect(onClose).toHaveBeenCalledExactlyOnceWith("B");
+    });
+
     it.each([false, true])("restores a menu trigger or its successor on Close (dirty=%s, TABS-27)", (dirty) => {
         function Shell() {
             const [menuId, setMenuId] = useState<string>();
@@ -345,23 +381,97 @@ describe("tab strip accessibility", () => {
         expect(screen.getByRole("button", { name: "Close notes.md · B" })).toHaveClass("w-11", "h-11");
         expect(screen.getByRole("button", { name: "New tab" })).toHaveClass("w-11");
     });
-    it("cancels abandoned holds and suppresses only the original touch release", () => {
+    it.each(["timer", "native"])("opens one touch menu and ignores a late release when %s fires first", (source) => {
+        platform.IS_MOBILE = true;
         vi.useFakeTimers();
         try {
-            const { first, props, unmount } = setup();
+            const { first, props } = setup();
             const pointer = { pointerId: 1, pointerType: "touch", clientX: 5, clientY: 1 };
             fireEvent.pointerDown(first, pointer);
-            vi.advanceTimersByTime(550);
+            if (source === "native") fireEvent.contextMenu(first, pointer);
+            vi.advanceTimersByTime(1400);
+            expect(props.onContextMenu).toHaveBeenCalledExactlyOnceWith("A", 5, 1);
             fireEvent.pointerUp(first, pointer);
-            expect(props.onContextMenu).toHaveBeenCalledTimes(1);
+            vi.advanceTimersByTime(750);
+            // Some WebViews dispatch contextmenu on release even though the
+            // hold timer already opened the menu. Either event can come last.
+            if (source === "timer") fireEvent.contextMenu(first, pointer);
+            fireEvent.click(first, { detail: 1 });
+            if (source === "native") fireEvent.contextMenu(first, pointer);
+            expect(props.onContextMenu).toHaveBeenCalledOnce();
+            expect(props.onSelect).not.toHaveBeenCalled();
+            expect(props.onPointerFocus).not.toHaveBeenCalled();
+
             fireEvent.click(first, { detail: 0 });
             expect(props.onSelect).toHaveBeenCalledExactlyOnceWith("A");
             fireEvent.click(documentButtons()[1], { detail: 1 });
-            expect(props.onSelect).toHaveBeenCalledWith("B");
+            expect(props.onSelect).toHaveBeenLastCalledWith("B");
             fireEvent.pointerDown(first, pointer);
+            fireEvent.pointerUp(first, pointer);
+            fireEvent.click(first, { detail: 1 });
+            expect(props.onSelect).toHaveBeenLastCalledWith("A");
+            expect(props.onSelect).toHaveBeenCalledTimes(3);
+            expect(props.onPointerFocus).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each([true, false])("keeps a native tab menu opened after touch release without activating the tab (mobile=%s)", (mobile) => {
+        platform.IS_MOBILE = mobile;
+        platform.IS_TOUCH = true;
+        const opened = vi.fn(), selected = vi.fn(), action = vi.fn();
+        function Shell() {
+            const [menuId, setMenuId] = useState<string>();
+            return <>
+                <TabBar activeId="A" menuId={menuId} tabs={tabs} onSelect={selected}
+                    onClose={vi.fn()} onNewTab={vi.fn()} onContextMenu={(id) => { opened(id); setMenuId(id); }} />
+                {menuId && <TabContextMenu x={70} y={24} onClose={() => setMenuId(undefined)}
+                    actions={[{ label: "Close", icon: "close", onClick: () => action(menuId) }]} />}
+            </>;
+        }
+        vi.useFakeTimers();
+        try {
+            render(<Shell />);
+            const other = documentButtons()[1];
+            const touch = { pointerType: "touch", pointerId: 1, clientX: 70, clientY: 24 };
+            fireEvent.pointerDown(other, touch);
+            vi.advanceTimersByTime(450);
+            fireEvent.pointerUp(other, touch);
+            fireEvent(other, new Event("lostpointercapture", { bubbles: true }));
+            expect(opened).not.toHaveBeenCalled();
+            fireEvent.contextMenu(other, touch);
+            vi.advanceTimersByTime(750);
+            fireEvent.mouseDown(other, { button: 0 });
+            fireEvent.click(other, { detail: 1 });
+            expect(opened).toHaveBeenCalledExactlyOnceWith("B");
+            expect(selected).not.toHaveBeenCalled();
+            const close = screen.getByRole("menuitem", { name: "Close" });
+            expect(close).toHaveFocus();
+            fireEvent.click(close, { detail: 1 });
+            expect(action).not.toHaveBeenCalled();
+            fireEvent.pointerDown(close, touch);
+            fireEvent.pointerUp(close, touch);
+            fireEvent.click(close, { detail: 1 });
+            expect(action).toHaveBeenCalledExactlyOnceWith("B");
+            expect(other).toHaveFocus();
+            fireEvent.pointerDown(other, touch);
+            fireEvent.pointerUp(other, touch);
+            fireEvent.click(other, { detail: 1 });
+            expect(selected).toHaveBeenCalledExactlyOnceWith("B");
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("cancels an abandoned hold on unmount", () => {
+        vi.useFakeTimers();
+        try {
+            const { first, props, unmount } = setup();
+            fireEvent.pointerDown(first, { pointerId: 1, pointerType: "touch" });
             unmount();
             vi.advanceTimersByTime(550);
-            expect(props.onContextMenu).toHaveBeenCalledTimes(1);
+            expect(props.onContextMenu).not.toHaveBeenCalled();
         } finally {
             vi.useRealTimers();
         }

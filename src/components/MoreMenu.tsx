@@ -19,25 +19,29 @@ interface MoreMenuProps {
     onFileHistory?: () => void;
     /** The command palette, for mouse users. */
     onAllCommands?: () => void;
+    history?: {
+        icon: string;
+        label: string;
+        shortcut: string;
+        target?: string;
+        run?: () => void;
+    }[];
 }
 
 interface MoreMenuItem {
     label: string;
     icon: string;
     shortcut?: string;
+    target?: string;
     action: () => void;
     /** Thin rule above this item: groups files / find / output. */
     dividerBefore?: boolean;
 }
 
 /**
- * The "More" / Options (⋯) dropdown in the title bar. CHROME-04: the bar had grown to a
- * folder icon, New, Open, Save, Find, Export, AI and an Edit button, which is
- * more than anyone scans. The everyday actions (New, Open, Save, Export) stay
- * as buttons; everything a mouse user needs less often lives here, so nothing
- * depends on knowing a shortcut. Mirrors the ExportMenu/SettingsMenu dropdown
- * pattern (useDropdownKeyboard + outside-click/Escape close); shortcut labels
- * come from the central keybinding config.
+ * The Options menu keeps actions discoverable at every width, even
+ * when the title bar has room only for the most common shortcuts.
+ * Recent expands in place if a second column would cover the commands.
  */
 export function MoreMenu({
     onOpenFolder,
@@ -49,13 +53,15 @@ export function MoreMenu({
     onPrint,
     onFileHistory,
     onAllCommands,
+    history = [],
 }: MoreMenuProps) {
     const { t } = useI18n();
     const [isOpen, setIsOpen] = useState(false);
     const [isRecentOpen, setIsRecentOpen] = useState(false);
     const [recentFocusNonce, setRecentFocusNonce] = useState(0);
     const [recentFiles, setRecentFiles] = useState<RecentFile[]>([]);
-    const [submenuSide, setSubmenuSide] = useState<'right' | 'left'>('right');
+    const [submenuSide, setSubmenuSide] = useState<'right' | 'left' | 'inline'>('right');
+    const inline = submenuSide === 'inline';
     const [submenuStyle, setSubmenuStyle] = useState<React.CSSProperties>({});
 
     const menuRef = useRef<HTMLDivElement>(null);
@@ -105,50 +111,41 @@ export function MoreMenu({
         };
     }, [isOpen]);
 
-    // CHROME-06: at the supported 600px window width neither side may fit a
-    // 288px fly-out. Clamp to the viewport instead of losing recent filenames
-    // offscreen, and shrink its scroll area in short windows.
+    // CHROME-06. A clamped second column concealed commands like Find.
+    // Use one scrolling surface when neither side has room. Measuring
+    // the row's top still works while its inline contents are expanded.
     const updateSubmenuPosition = useCallback(() => {
-        if (!recentItemRef.current) return;
-        const rect = recentItemRef.current.getBoundingClientRect();
-        const margin = 8;
+        const row = recentItemRef.current;
+        if (!row) return false;
+        const rect = row.getBoundingClientRect();
         const visual = window.visualViewport;
-        const x = visual?.offsetLeft ?? 0;
+        const left = (visual?.offsetLeft ?? 0) + 8;
+        const right = left + (visual?.width ?? window.innerWidth) - 16;
+        const width = 288;
+        const fitsRight = rect.right + 4 + width <= right;
+        if (!fitsRight && rect.left - width - 4 < left) {
+            clearCloseTimer();
+            setSubmenuSide('inline');
+            return true;
+        }
         const y = visual?.offsetTop ?? 0;
-        const viewportWidth = visual?.width ?? window.innerWidth;
-        const width = Math.min(288, Math.max(0, viewportWidth - margin * 2));
-        const fitsRight = rect.right + 4 + width <= x + viewportWidth - margin;
-        const side = fitsRight ? 'right' : 'left';
-        const desiredLeft = fitsRight ? rect.right + 4 : rect.left - width - 4;
-        const left = Math.max(x + margin, Math.min(desiredLeft, x + viewportWidth - width - margin));
-        // Fixed coordinates keep the fly-out outside the parent's scrolling
-        // clip but inside its focus trap and outside-click boundary.
-        const height = y + (visual?.height ?? window.innerHeight);
-        const overlaps = left < rect.right && left + width > rect.left;
-        // Where both columns won't fit, attach directly above/below the row.
-        // A gap here exposes the neighbouring Find or Open Folder command.
-        const below = rect.top + rect.height;
-        const above = overlaps && height - below < 100 && rect.top - y > height - below;
-        // Anchor the nearer edge. A short list above the row must grow
-        // upward from the trigger rather than end a guessed 320px away.
-        const top = Math.max(y + margin, overlaps ? below : Math.min(rect.top, height - 136));
-        const availableHeight = above ? rect.top - y - margin : height - margin - top;
-        setSubmenuSide(side);
+        const bottom = y + (visual?.height ?? window.innerHeight) - 8;
+        const top = Math.max(y + 8, Math.min(rect.top, bottom - 128));
+        setSubmenuSide(fitsRight ? 'right' : 'left');
         setSubmenuStyle({
-            left,
-            top: above ? undefined : top,
-            bottom: above ? window.innerHeight - rect.top : undefined,
-            width,
-            maxHeight: Math.max(0, Math.min(320, availableHeight)),
+            left: fitsRight ? rect.right + 4 : rect.left - 4 - width,
+            top, width, maxHeight: Math.max(0, Math.min(320, bottom - top)),
         });
-    }, []);
+        return false;
+    }, [clearCloseTimer]);
 
     const openRecentSubmenu = useCallback((focus = false) => {
         clearCloseTimer();
+        // Never change the layout while a pointer is passing over Recent.
+        if (updateSubmenuPosition() && !focus) return;
         focusRecentRef.current = focus;
         if (focus) setRecentFocusNonce((n) => n + 1);
         setRecentFiles(getRecentFiles());
-        updateSubmenuPosition();
         setIsRecentOpen(true);
     }, [clearCloseTimer, updateSubmenuPosition]);
 
@@ -159,8 +156,17 @@ export function MoreMenu({
         (submenu?.querySelector<HTMLButtonElement>('button:not([disabled])') ?? submenu)?.focus();
     }, [isRecentOpen, recentFocusNonce]);
 
-    useEffect(() => {
-        if (!isRecentOpen) return;
+    useLayoutEffect(() => {
+        // A resize can move the same focused file into a new scrollport.
+        const active = document.activeElement;
+        if (isRecentOpen && active instanceof HTMLElement && submenuRef.current?.contains(active)) {
+            active.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        }
+    }, [isRecentOpen, inline]);
+
+    useLayoutEffect(() => {
+        if (!isOpen) return;
+        updateSubmenuPosition();
         let frame: number | null = null;
         const handleResize = () => {
             updateSubmenuPosition();
@@ -182,7 +188,7 @@ export function MoreMenu({
             window.visualViewport?.removeEventListener('scroll', handleResize);
             if (frame !== null) cancelAnimationFrame(frame);
         };
-    }, [isRecentOpen, updateSubmenuPosition]);
+    }, [isOpen, isRecentOpen, updateSubmenuPosition]);
 
     const closeRecentSubmenu = useCallback(() => {
         clearCloseTimer();
@@ -197,10 +203,10 @@ export function MoreMenu({
     }, [openRecentSubmenu]);
 
     const handleRecentMouseLeave = useCallback(() => {
+        if (inline) return;
         clearCloseTimer();
-        // 150ms bridge timeout so moving between parent item and submenu is seamless
         closeTimerRef.current = window.setTimeout(closeRecentSubmenu, 150);
-    }, [clearCloseTimer, closeRecentSubmenu]);
+    }, [clearCloseTimer, closeRecentSubmenu, inline]);
 
     // Diagonal travel can cross a neighbouring item before reaching a
     // clamped fly-out. Give it the same grace period as leaving Recent.
@@ -217,7 +223,8 @@ export function MoreMenu({
             }
         };
         const handleKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) {
+            if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229) {
+                e.preventDefault();
                 clearCloseTimer();
                 setIsRecentOpen(false);
                 setIsOpen(false);
@@ -256,7 +263,8 @@ export function MoreMenu({
         if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             e.stopPropagation();
-            openRecentSubmenu(true);
+            if (inline && isRecentOpen && e.key !== 'ArrowRight') closeRecentSubmenu();
+            else openRecentSubmenu(true);
         }
     };
 
@@ -302,7 +310,10 @@ export function MoreMenu({
 
     const findAndOutputItems: MoreMenuItem[] = isOpen
         ? [
-              { label: t('moreMenu.find'), icon: 'search', shortcut: formatShortcut('find'), action: onFind },
+              ...history.flatMap(({ label, icon, shortcut, target, run }) => target && run
+                  ? [{ label, icon, shortcut, target, action: run }] : []),
+              { label: t('moreMenu.find'), icon: 'search', shortcut: formatShortcut('find'), action: onFind,
+                dividerBefore: history.some((item) => item.target && item.run) },
               { label: t('moreMenu.findReplace'), icon: 'find_replace', shortcut: formatShortcut('replace'), action: onReplace },
               { label: t('moreMenu.findInFiles'), icon: 'manage_search', shortcut: formatShortcut('searchInFolder'), action: onFindInFiles },
               ...(onSaveAs ? [{ label: t('moreMenu.saveAs'), icon: 'save_as', shortcut: formatShortcut('saveAs'), action: onSaveAs, dividerBefore: true }] : []),
@@ -310,15 +321,16 @@ export function MoreMenu({
               // CHROME-09: both could only be reached by knowing Ctrl+P, and
               // File history is what someone looks for in a panic.
               ...(onFileHistory ? [{ label: t('history.menuLabel'), icon: 'history', action: onFileHistory }] : []),
-              ...(onAllCommands ? [{ label: t('moreMenu.allCommands'), icon: 'bolt', shortcut: formatShortcut('palette'), action: onAllCommands, dividerBefore: true }] : []),
+              ...(onAllCommands ? [{ label: t('moreMenu.allCommands'), icon: 'list', shortcut: formatShortcut('palette'), action: onAllCommands, dividerBefore: true }] : []),
           ]
         : [];
 
     return (
         <div ref={menuRef} className="relative no-drag">
             <button
-                onClick={() => {
+                onClick={(event) => {
                     const next = !isOpen;
+                    if (next) event.currentTarget.focus({ preventScroll: true });
                     if (!next) {
                         clearCloseTimer();
                         setIsRecentOpen(false);
@@ -334,8 +346,8 @@ export function MoreMenu({
                     e.preventDefault();
                     setIsOpen(true);
                 }}
-                className="chrome-btn flex items-center justify-center w-8 h-8"
-                title={t('moreMenu.optionsTitle')}
+                className={`chrome-btn flex items-center justify-center w-8 h-8${isOpen ? " chrome-btn-on" : ""}`}
+                title={t(onPrint ? 'moreMenu.optionsTitle' : 'moreMenu.options')}
             >
                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">more_horiz</span>
             </button>
@@ -345,7 +357,7 @@ export function MoreMenu({
                     ref={panelRef}
                     id="more-options"
                     onScroll={(e) => {
-                        if (!isRecentOpen || e.target !== e.currentTarget) return;
+                        if (inline || !isRecentOpen || e.target !== e.currentTarget) return;
                         const row = recentItemRef.current?.getBoundingClientRect();
                         const panel = e.currentTarget.getBoundingClientRect();
                         if (row && (row.bottom <= panel.top || row.top >= panel.bottom)) closeRecentSubmenu();
@@ -383,9 +395,9 @@ export function MoreMenu({
                             aria-haspopup="menu"
                             aria-controls={isRecentOpen ? "more-recent-files" : undefined}
                             aria-expanded={isRecentOpen}
-                            // Hover has already opened this on desktop: clicking must
-                            // keep it open and enter it, not toggle it closed. CHROME-06.
-                            onClick={() => openRecentSubmenu(true)}
+                            // Click toggles inline. In two columns a pointer
+                            // may already have opened the list by hovering.
+                            onClick={() => inline && isRecentOpen ? closeRecentSubmenu() : openRecentSubmenu(true)}
                             onKeyDown={handleRecentKeyDown}
                             className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 text-sm text-left rounded-lg transition-colors ${
                                 isRecentOpen ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]' : 'hover:bg-[var(--bg-hover)]'
@@ -396,7 +408,7 @@ export function MoreMenu({
                             </span>
                             <span className="flex-1">{t('moreMenu.recent')}</span>
                             <span className="material-symbols-outlined text-[16px] text-[var(--text-muted)]" aria-hidden="true">
-                                {submenuSide === 'left' ? 'chevron_left' : 'chevron_right'}
+                                {inline ? (isRecentOpen ? 'expand_less' : 'expand_more') : submenuSide === 'left' ? 'chevron_left' : 'chevron_right'}
                             </span>
                         </button>
 
@@ -411,8 +423,10 @@ export function MoreMenu({
                                 onKeyDown={handleSubmenuKeyDown}
                                 onMouseEnter={clearCloseTimer}
                                 onMouseLeave={handleRecentMouseLeave}
-                                style={submenuStyle}
-                                className="fixed overflow-y-auto overscroll-contain p-1 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl shadow-2xl z-[80]"
+                                style={inline ? { contain: "inline-size" } : submenuStyle}
+                                className={inline
+                                    ? "recent-inline ml-3 border-l-2 border-[var(--border)]"
+                                    : "fixed overflow-y-auto overscroll-contain p-1 bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl shadow-2xl z-[80]"}
                             >
                                 {recentFiles.length === 0 ? (
                                     <div role="menuitem" aria-disabled="true" className="px-3 py-3 text-xs text-[var(--text-muted)] italic text-center">
@@ -436,7 +450,7 @@ export function MoreMenu({
                                                 {file.pinned ? 'push_pin' : 'description'}
                                             </span>
                                             <div className="flex-1 min-w-0">
-                                                <div className="truncate text-sm font-medium text-[var(--text-primary)] leading-snug">
+                                                <div dir="auto" className="truncate text-sm font-medium text-[var(--text-primary)] leading-snug">
                                                     {file.name}
                                                 </div>
                                                 <div className="truncate text-[11px] text-[var(--text-muted)] font-mono leading-tight">
@@ -457,6 +471,8 @@ export function MoreMenu({
                             {it.dividerBefore && <div className="h-px my-1 bg-[var(--border)]" role="separator" />}
                             <button
                                 role="menuitem"
+                                aria-description={it.target}
+                                title={it.target}
                                 onMouseEnter={handleOtherItemMouseEnter}
                                 onClick={() => run(it.action)}
                                 className="w-full flex items-center gap-2.5 px-2.5 py-1.5 text-sm text-left rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
@@ -464,7 +480,10 @@ export function MoreMenu({
                                 <span className="material-symbols-outlined text-[18px] w-5 text-center text-[var(--text-secondary)]" aria-hidden="true">
                                     {it.icon}
                                 </span>
-                                <span className="flex-1 min-w-0">{it.label}</span>
+                                <span className="flex-1 min-w-0">
+                                    {it.label}
+                                    {it.target && <bdi aria-hidden="true" dir="auto" className="block max-w-44 truncate text-xs text-[var(--text-secondary)]">{it.target}</bdi>}
+                                </span>
                                 {it.shortcut && (
                                     <kbd className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
                                         {it.shortcut}

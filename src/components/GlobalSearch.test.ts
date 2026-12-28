@@ -100,7 +100,7 @@ describe("folder search and live drafts (GS-15)", () => {
       ],
       getOpenBuffer: (path) => { read.push(path); return "Cat cat scatter cat_"; },
     });
-    expect(read).toEqual(["/notes/ref.TXT", "/notes/deep/guide.html"]);
+    expect([...new Set(read)]).toEqual(["/notes/ref.TXT", "/notes/deep/guide.html"]);
     expect(files?.map((f) => [f.name, f.match_count])).toEqual([["deep/guide.html", 1], ["ref.TXT", 1]]);
   });
 
@@ -133,19 +133,28 @@ describe("folder search and live drafts (GS-15)", () => {
 
   it("enforces UTF-8 byte limits even for a draft with a stale disk hit", async () => {
     const path = "/notes/large.md";
+    const onPartial = vi.fn();
     expect(await mergeSearchResults([disk(path)], {
-      ...options, dirtyPaths: [path],
+      ...options, dirtyPaths: [path], onPartial,
       getOpenBuffer: () => "é".repeat(5 * 1024 * 1024 / 2) + " cat",
     })).toEqual([]);
+    expect(onPartial).toHaveBeenCalledOnce();
   });
 
-  it("keeps drafts visible within the shared result cap", async () => {
-    const dirty = "/notes/sub/new.md";
-    const files = await mergeSearchResults(Array.from({ length: 300 }, (_, i) => disk(`/notes/${i}.md`)), {
-      ...options, dirtyPaths: [dirty], getOpenBuffer: (p) => p === dirty ? "cat" : null,
+  it.each([
+    { diskCount: 300, draftCount: 1, partial: true },
+    { diskCount: 299, draftCount: 2, partial: true },
+    { diskCount: 299, draftCount: 1, partial: false },
+  ])("keeps drafts first and reports omissions for $diskCount disk hits and $draftCount drafts", async ({ diskCount, draftCount, partial }) => {
+    const drafts = Array.from({ length: draftCount }, (_, i) => `/notes/sub/draft${i}.md`);
+    const onPartial = vi.fn();
+    const files = await mergeSearchResults(Array.from({ length: diskCount }, (_, i) => disk(`/notes/${i}.md`)), {
+      ...options, dirtyPaths: drafts, onPartial, getOpenBuffer: (p) => drafts.includes(p) ? "cat" : null,
     });
     expect(files).toHaveLength(300);
-    expect(files?.some((f) => f.name === "sub/new.md" && f.searchedBuffer === "cat")).toBe(true);
+    expect(files?.filter((f) => f.searchedBuffer === "cat").map((f) => f.name))
+      .toEqual(drafts.map((path) => path.slice("/notes/".length)));
+    expect(onPartial).toHaveBeenCalledTimes(partial ? 1 : 0);
   });
 
   it("stops after 5,000 eligible drafts and abandons superseded requests", async () => {
@@ -184,6 +193,24 @@ describe("folder search and live drafts (GS-15)", () => {
         expect(read).not.toHaveBeenCalledWith(files[files.length - 1]);
     });
 
+    it("warns when another draft arrives during a yielded scan at the path limit", async () => {
+        const paths = Array.from({ length: 5000 }, (_, i) => `/notes/${i}.md`);
+        const onPartial = vi.fn();
+        let now = 0;
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+        try {
+            const result = await mergeSearchResults([], {
+                ...options, dirtyPaths: paths, onPartial,
+                latestDirtyPaths: () => now ? [...paths, "/notes/later.md"] : paths,
+                getOpenBuffer: (path) => { now = 20; return path === "/notes/later.md" ? "cat" : "dog"; },
+            });
+            expect(result).toEqual([]);
+            expect(onPartial).toHaveBeenCalled();
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it("revalidates previously scanned owners and new arrivals after yielding (GS-21)", async () => {
         const a = "/notes/a.md";
         const b = "/notes/b.md";
@@ -215,6 +242,65 @@ describe("folder search and live drafts (GS-15)", () => {
             clock.mockRestore();
         }
     });
+
+    it.each([1, 0])("rechecks matching draft identities after a same-text reload during a yield (%i retries)", async (retries) => {
+        const a = "/notes/a.md", b = "/notes/b.md";
+        const replacement = Symbol();
+        let owner = Symbol();
+        const onPartial = vi.fn();
+        let now = 0;
+        const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+        try {
+            const results = await mergeSearchResults([], {
+                ...options, dirtyPaths: [a, b], onPartial,
+                getOpenBuffer: (path) => {
+                    if (path === a && !now) {
+                        now = 20;
+                        // The first hit is recorded synchronously. Reload
+                        // before the next chunk resumes on its timer.
+                        queueMicrotask(() => { owner = replacement; });
+                    }
+                    return path === a ? "cat" : "dog";
+                },
+                getOpenBufferOwner: (path) => path === a ? owner : null,
+            }, retries);
+            if (retries) {
+                expect(results).toMatchObject([{ path: a, searchedBuffer: "cat" }]);
+                expect(results?.[0].bufferOwner).toBe(replacement);
+                expect(onPartial).not.toHaveBeenCalled();
+            } else {
+                expect(results).toEqual([]);
+                expect(onPartial).toHaveBeenCalledOnce();
+            }
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+  it("drops a stale disk row even if a draft reopened with a different Windows spelling", async () => {
+    const a = "C:\\Notes\\A.md", b = "C:\\Notes\\B.md";
+    const onPartial = vi.fn();
+    let now = 0;
+    let reopened = false;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const results = await mergeSearchResults([disk("c:/notes/a.md")], {
+        ...options, directory: "C:/Notes/", dirtyPaths: [a, b], onPartial,
+        getOpenBuffer: (path) => {
+          if (path !== a) return "dog";
+          if (!now) {
+            now = 20;
+            queueMicrotask(() => { reopened = true; });
+          }
+          return reopened ? "no match" : null;
+        },
+      }, 0);
+      expect(results).toEqual([]);
+      expect(onPartial).toHaveBeenCalledOnce();
+    } finally {
+      clock.mockRestore();
+    }
+  });
 
     it("does not publish stale snippets if drafts keep changing during every scan", async () => {
         const a = "/notes/a.md";

@@ -176,20 +176,21 @@ export function ExportMenu({ fileName, getExportHtml, onSuccess, onError, onCopy
                 aria-haspopup="menu"
                 // Muted color at full opacity when disabled rather than a
                 // faded button — keeps the label readable (a11y).
-                className={`chrome-btn shrink-0 flex items-center justify-center gap-1 w-7 min-[420px]:w-8 min-[960px]:w-auto min-[960px]:px-2 h-8 text-xs ${disabled ? 'cursor-not-allowed !text-[var(--text-muted)] !bg-transparent !transform-none' : ''}`}
+                className={`chrome-btn title-action ${disabled ? 'cursor-not-allowed !text-[var(--text-muted)] !bg-transparent !transform-none' : ''}`}
                 title={t("exportMenu.ariaLabel")}
             >
                 {isExporting ? (
                     <>
                         <span className="material-symbols-outlined text-[18px] animate-spin" aria-hidden="true">progress_activity</span>
-                        <span className="hidden min-[960px]:inline truncate max-w-20">{t("exportMenu.exporting")}</span>
+                        <span className="title-action-name">{t("exportMenu.exporting")}</span>
                     </>
                 ) : (
                     <>
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">ios_share</span>
-                        <span className="hidden min-[960px]:inline truncate max-w-20">{t("exportMenu.label")}</span>
+                        <span className="title-action-name">{t("exportMenu.label")}</span>
                     </>
                 )}
+                <span className="material-symbols-outlined title-chevron" aria-hidden="true">expand_more</span>
             </button>
 
             {/* Simple Dropdown Menu */}

@@ -62,7 +62,16 @@ export function HtmlPreview({ content, fileName, filePath, docKey, docSwapId, vi
             allowRemoteImages: request.remoteImages,
             assets,
         }).then(
-            (doc) => { if (!cancelled) setResult({ request, srcDoc: doc }); },
+            (doc) => {
+                if (cancelled) return;
+                // A slow stylesheet read can finish before the storage event
+                // reaches this window. Never mount the more permissive frame.
+                if (request.remoteImages && !getRemoteImages()) {
+                    setRemoteImages(false);
+                    return;
+                }
+                setResult({ request, srcDoc: doc });
+            },
             () => { if (!cancelled) setResult({ request, srcDoc: null }); },
         );
         return () => { cancelled = true; };

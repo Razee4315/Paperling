@@ -1,4 +1,4 @@
-// Zen-mode top bar (ZEN-02): hover-reveal panel with the Normal exit button
+// Zen-mode top bar (ZEN-02): hover-reveal panel with an explicit exit action.
 // Hidden visually after peeking, revealed on hover or keyboard focus.
 // On touch it renders in flow, always visible (MOBILE-ZEN).
 import { describe, it, expect, vi, afterEach } from "vitest";
@@ -31,6 +31,7 @@ import { ZenTopBar, ZEN_PEEK_MS } from "./ZenTopBar";
 
 afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     platform.IS_MOBILE = false;
     platform.IS_TOUCH = false;
     platform.MAC_WINDOW = false;
@@ -71,15 +72,15 @@ describe("ZenTopBar", () => {
         expect(bar).toHaveClass("group-hover/zenbar:opacity-100");
     });
 
-    it("offers Normal plus minimize, maximize, and close", () => {
+    it("offers Exit Zen mode, minimize, maximize, and close", () => {
         renderBar();
-        expect(screen.getByRole("button", { name: "Exit Zen mode" })).toHaveTextContent("Normal");
+        expect(screen.getByRole("button", { name: "Exit Zen mode" })).toHaveTextContent("Exit Zen mode");
         expect(screen.getByRole("button", { name: "Minimize" })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "Maximize" })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
     });
 
-    it("exits zen when Normal is clicked", () => {
+    it("calls the exit action when clicked", () => {
         const onExitZen = vi.fn();
         renderBar({ onExitZen });
         fireEvent.click(screen.getByRole("button", { name: "Exit Zen mode" }));
@@ -113,7 +114,7 @@ describe("ZenTopBar on touch (MOBILE-ZEN)", () => {
         expect(bar).toHaveClass("relative");
     });
 
-    it("offers only the Normal exit on a phone — no window controls", () => {
+    it("offers the exit action on a phone without window controls", () => {
         platform.IS_MOBILE = true;
         renderBar();
         expect(screen.getByRole("button", { name: "Exit Zen mode" })).toBeInTheDocument();
@@ -122,7 +123,7 @@ describe("ZenTopBar on touch (MOBILE-ZEN)", () => {
         expect(screen.queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
     });
 
-    it("still exits zen when Normal is tapped", () => {
+    it("exits Zen on tap", () => {
         platform.IS_TOUCH = true;
         const onExitZen = vi.fn();
         renderBar({ onExitZen });

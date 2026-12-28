@@ -373,6 +373,40 @@ export function applyReaderEdit(document: string, range: ReaderEditRange, replac
 
 export interface ReaderChange { from: number; before: string; after: string }
 
+// READ-15. Keep the original aggregate limit even when a single edit
+// needs more than one tab's usual share. Count both sides of the diff.
+const HISTORY_TABS = 20;
+const TAB_UNITS = 1_000_000;
+export const READER_HISTORY_UNITS = HISTORY_TABS * TAB_UNITS;
+
+export function trimReaderUndo(stack: { change: ReaderChange }[]): number {
+    let first = stack.length, units = 0;
+    while (first > 0 && stack.length - first < 200) {
+        const change = stack[first - 1].change;
+        const next = units + change.before.length + change.after.length;
+        // Only the newest step may borrow space. A change larger than
+        // the entire budget remains unrecorded, as before.
+        if (next > (first === stack.length ? READER_HISTORY_UNITS : TAB_UNITS)) break;
+        units = next;
+        first--;
+    }
+    if (first) stack.splice(0, first);
+    return units;
+}
+
+/** Moving a step between Undo and Redo does not change its retained size. */
+export function rememberReaderHistory<K, H extends { units: number }>(tabs: Map<K, H>, key: K, history: H): void {
+    tabs.delete(key);
+    tabs.set(key, history);
+    let units = 0;
+    for (const tab of tabs.values()) units += tab.units;
+    for (const [id, tab] of tabs) {
+        if (tabs.size <= HISTORY_TABS && units <= READER_HISTORY_UNITS) break;
+        units -= tab.units;
+        tabs.delete(id);
+    }
+}
+
 /** Store only a changed span in undo history, not a full large note per key. */
 export function readerChange(before: string, after: string): ReaderChange | null {
     if (before === after) return null;

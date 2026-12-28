@@ -7,16 +7,18 @@ const table = (rows: number, line = (i: number) => `| ${i} | b | c | d |`) =>
 
 describe("splitLargeTable (PERF-D2)", () => {
     it("batches a long table and loses no row", () => {
-        const split = splitLargeTable(table(1050))!;
+        const source = table(1050);
+        const split = splitLargeTable(source)!;
         expect(split.lineCount).toBe(1052);
         expect(split.parts.length).toBeGreaterThan(5);
         const rows = split.parts.flatMap((part) => part.split("\n").slice(2));
-        expect(rows).toEqual(table(1050).split("\n").slice(2));
+        expect(rows).toEqual(source.split("\n").slice(2));
         for (const part of split.parts) expect(part.startsWith("| A | B | C | D |\n| --- | :-: | --- | --- |\n")).toBe(true);
     });
 
     it("finds the table wherever it sits in a note, also at the very end of a saved file", () => {
-        for (const note of [`# T\n\n${table(1000)}\n`, `# T\n\n${table(1000)}\n\n\n`, `# T\n\n${table(1000)}\n\nafter\n`]) {
+        const body = table(1000);
+        for (const note of [`# T\n\n${body}\n`, `# T\n\n${body}\n\n\n`, `# T\n\n${body}\n\nafter\n`]) {
             const block = splitMarkdownBlocks(note)!.find((b) => b.text.includes("|"))!;
             expect(splitLargeTable(block.text)?.parts.length).toBeGreaterThan(1);
         }
@@ -24,6 +26,7 @@ describe("splitLargeTable (PERF-D2)", () => {
 
     it("gives every batch the reference definitions that follow the table", () => {
         const split = splitLargeTable(`${table(500)}\n\n[id]: https://example.com`)!;
+        expect(split.parts.length).toBeGreaterThan(1);
         for (const part of split.parts) expect(part.endsWith("\n\n[id]: https://example.com")).toBe(true);
     });
 

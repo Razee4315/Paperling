@@ -5,6 +5,7 @@ import { unifiedMergeView } from "@codemirror/merge";
 import { Modal } from "./Modal";
 import { useI18n } from "../i18n";
 import { fileHistory, type Snapshot, type SnapshotReason } from "../utils/fileHistory";
+import { IS_MOBILE } from "../utils/platform";
 
 interface FileHistoryDialogProps {
     isOpen: boolean;
@@ -112,11 +113,17 @@ function OpenHistory({ isOpen, path, fileName, current, onRestore, onClose }: Fi
             isOpen={isOpen}
             onClose={onClose}
             labelledBy="file-history-title"
-            describedBy="file-history-hint"
-            panelClassName="w-[min(920px,95vw)] h-[min(620px,90dvh)] flex flex-col"
+            describedBy={IS_MOBILE ? "file-history-path file-history-hint" : "file-history-hint"}
+            initialFocusRef={IS_MOBILE ? "panel" : undefined}
+            panelClassName="history-modal w-[min(920px,95vw)] h-[min(620px,90dvh)] flex flex-col"
         >
             <div className="px-4 py-3 border-b border-[var(--border)] shrink-0">
-                <h2 id="file-history-title" title={path} className="truncate text-sm font-semibold text-[var(--text-primary)]">{t("history.title", { name: fileName })}</h2>
+                <h2 id="file-history-title" title={path} className={`text-sm font-semibold text-[var(--text-primary)] ${IS_MOBILE ? "" : "truncate"}`}>
+                    {t("history.title", { name: fileName })}
+                </h2>
+                {IS_MOBILE && (
+                    <code id="file-history-path" dir="auto" className="block mt-1 text-xs text-[var(--text-secondary)] break-all select-text">{path}</code>
+                )}
                 <p id="file-history-hint" className="text-[11px] text-[var(--text-muted)] mt-0.5">{t("history.hint")}</p>
             </div>
 
@@ -125,7 +132,7 @@ function OpenHistory({ isOpen, path, fileName, current, onRestore, onClose }: Fi
                     {snapshots === null ? t("common.loading") : failed ? t("history.failed") : t("history.empty")}
                 </div>
             ) : (
-                <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
+                <div className="history-comparison flex-1 min-h-0 flex flex-col sm:flex-row">
                     <ul aria-label={t("history.versions")} className="sm:w-56 max-h-[min(9rem,32%)] sm:max-h-none shrink-0 overflow-y-auto border-b sm:border-b-0 sm:border-r border-[var(--border)]">
                         {snapshots.map((snapshot) => (
                             <li key={snapshot.id}>
@@ -150,7 +157,7 @@ function OpenHistory({ isOpen, path, fileName, current, onRestore, onClose }: Fi
                 </div>
             )}
 
-            <div className="px-4 py-3 border-t border-[var(--border)] shrink-0 flex flex-wrap items-center justify-end gap-2">
+            <div className="modal-actions px-4 py-3 border-t border-[var(--border)] shrink-0 flex flex-wrap items-center justify-end gap-2">
                 {selected?.content === current && <span role="status" className="mr-auto text-xs text-[var(--text-muted)]">{t("history.sameAsCurrent")}</span>}
                 <button type="button" onClick={onClose} className="px-3 py-1.5 text-sm rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">{t("history.close")}</button>
                 <button

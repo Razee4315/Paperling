@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { attachFocusTrap } from "../utils/focusTrap";
+import { attachFocusTrap, dismissOnEscape } from "../utils/focusTrap";
 import { IS_MOBILE } from "../utils/platform";
 
 /**
@@ -26,18 +26,39 @@ export function useSidePanel(panelRef: RefObject<HTMLElement | null>, isOpen: bo
         if (!isOpen) return;
         const panel = panelRef.current;
         const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key !== "Escape" || e.defaultPrevented) return;
-            const inside = !!panel && panel.contains(document.activeElement);
-            if (!inside && !IS_MOBILE) return;
-            e.preventDefault();
+            // PANEL-05. A phone sheet can outlive an overlaid palette or
+            // Settings. Only the top focus trap may consume hardware Escape.
+            if (IS_MOBILE) {
+                if (panel?.closest("[inert]") || !dismissOnEscape(e, panel)) return;
+            } else {
+                if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229 ||
+                    !panel?.contains(document.activeElement)) return;
+                e.preventDefault();
+            }
             closeRef.current();
         };
-        document.addEventListener("keydown", handleKeyDown);
-        const detach = attachFocusTrap(panel, { cycleTab: IS_MOBILE });
-        panel?.focus();
+        // A lazy phone sheet can mount underneath an already open Menu.
+        // Wait to take focus and register its trap until that layer is gone.
+        let detach: (() => void) | undefined;
+        let waiting: MutationObserver | undefined;
+        const activate = () => {
+            if (!panel || detach) return;
+            if (IS_MOBILE && (panel.closest("[inert]") ||
+                document.querySelector('[aria-modal="true"]:not([hidden]), [role="menu"]:not([hidden])'))) return;
+            waiting?.disconnect();
+            document.addEventListener("keydown", handleKeyDown);
+            detach = attachFocusTrap(panel, { cycleTab: IS_MOBILE });
+            panel.focus();
+        };
+        activate();
+        if (panel && !detach) {
+            waiting = new MutationObserver(activate);
+            waiting.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["inert", "hidden", "aria-modal"] });
+        }
         return () => {
+            waiting?.disconnect();
             document.removeEventListener("keydown", handleKeyDown);
-            detach();
+            detach?.();
         };
     }, [panelRef, isOpen]);
 }

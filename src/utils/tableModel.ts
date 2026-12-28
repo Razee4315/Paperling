@@ -13,6 +13,9 @@
  */
 
 import type { EditorState, EditorResult } from "./editorActions";
+import { isEscaped } from "./editorLinks";
+import { parseFrontmatter } from "./frontmatter";
+import { INLINE_PROTECTED_RE, stripNoteComments, WIKILINK_RE } from "./remarkNoteSyntax";
 
 export type Align = "none" | "left" | "center" | "right";
 
@@ -69,6 +72,9 @@ const HTML_BLOCK = /^<\/?(?:address|article|aside|base|blockquote|body|caption|c
 export function tableCells(line: string): { from: number; to: number }[] {
     if (!line.includes("|")) return [];
     const start = line.trimStart();
+    // Tab and the toolbar inspect individual lines. Stop at a standalone
+    // note comment too. findTableAt checks multiline context before editing.
+    if (start.startsWith("%%") && !stripNoteComments(start).trim()) return [];
     if ((BLOCK_START.test(start) && !isSeparatorRow(line)) || HTML_BLOCK.test(start)) return [];
     const pipes: number[] = [];
     let escaped = false;
@@ -143,6 +149,23 @@ export function parseTable(lines: string[]): TableModel {
     return { headers, aligns, rows };
 }
 
+// TABLE-11. A raw alias or embed pipe can disappear in Reader's rewrite.
+// Allow GFM's escaped form, but refuse to reserialize an ambiguous row.
+function hasRawAliasPipe(line: string): boolean {
+    if (!line.includes("[[") || !line.includes("]]")) return false;
+    return line.split(INLINE_PROTECTED_RE).some((part, index) => {
+        if (index % 2) return false;
+        for (const match of part.matchAll(WIKILINK_RE)) {
+            if (!match[3] || isEscaped(part, match.index!)) continue;
+            const link = match[0];
+            for (let i = link.indexOf("|"); i !== -1; i = link.indexOf("|", i + 1)) {
+                if (!isEscaped(link, i)) return true;
+            }
+        }
+        return false;
+    });
+}
+
 /** Locate the contiguous markdown table block containing `pos`, or null. A valid
  *  block is a run of consecutive pipe rows whose second line is an alignment
  *  separator. */
@@ -164,10 +187,17 @@ export function findTableAt(text: string, pos: number): TableRegion | null {
     }
     if (!isPipeRow(lines[caretLine])) return null;
 
+    // Reader removes note comments before parsing the table. A hidden row
+    // ends the table, even when the comment opened on another line. Keep
+    // the original offsets and never rewrite a partly hidden row.
+    const shown = text.includes("%%") ? stripNoteComments(parseFrontmatter(text).body).split("\n") : null;
+    const offset = shown ? lines.length - shown.length : 0;
+    const hidden = (i: number) => shown && !shown[i - offset]?.trim();
+    if (hidden(caretLine)) return null;
     let top = caretLine;
-    while (top > 0 && isPipeRow(lines[top - 1])) top--;
+    while (top > 0 && !hidden(top - 1) && isPipeRow(lines[top - 1])) top--;
     let bot = caretLine;
-    while (bot < lines.length - 1 && isPipeRow(lines[bot + 1])) bot++;
+    while (bot < lines.length - 1 && !hidden(bot + 1) && isPipeRow(lines[bot + 1])) bot++;
 
     // Need at least a header + separator, and the 2nd line must be a separator.
     if (bot - top < 1) return null;
@@ -181,6 +211,7 @@ export function findTableAt(text: string, pos: number): TableRegion | null {
     const maxWidth = Math.floor(MAX_TABLE_CELLS / height);
     if (!maxWidth) return null;
     for (let i = top; i <= bot; i++) {
+        if ((shown && shown[i - offset] !== lines[i]) || hasRawAliasPipe(lines[i])) return null;
         if (lines[i].length >= maxWidth && tableCells(lines[i]).length > maxWidth) return null;
     }
     const model = parseTable(lines.slice(top, bot + 1));

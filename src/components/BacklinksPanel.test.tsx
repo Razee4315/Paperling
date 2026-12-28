@@ -30,7 +30,13 @@ describe("BacklinksPanel", () => {
                 targetFile: "C:/notes/target.md",
             }),
         );
-        fireEvent.click(await screen.findByRole("button", { name: "Open source.md at line 4" }));
+        const panel = screen.getByRole("navigation", { name: "Backlinks" });
+        expect(panel).toHaveAttribute("data-note-sidebar", "backlinks");
+        expect(screen.getByRole("button", { name: "Refresh backlinks" })).toHaveClass("note-sidebar-tool");
+        expect(screen.getByRole("button", { name: "Close backlinks" })).toHaveClass("panel-close");
+        const match = await screen.findByRole("button", { name: "4 See [[target]] — Open source.md at line 4" });
+        expect(match).toHaveTextContent("4 See [[target]]");
+        fireEvent.click(match);
         expect(onFileSelect).toHaveBeenCalledWith("C:/notes/source.md", 4);
     });
 
@@ -88,8 +94,8 @@ describe("BacklinksPanel", () => {
         const props = { isOpen: true, currentFilePath: "/target.md", onFileSelect: vi.fn(), onClose: vi.fn() };
         const { rerender } = render(<BacklinksPanel {...props} directory="/one" />);
         rerender(<BacklinksPanel {...props} directory="/two" />);
-        const current = await screen.findByRole("button", { name: "Open b.md at line 7" });
-        expect(current.getAttribute("aria-description")).toBe("Current");
+        const current = await screen.findByRole("button", { name: "7 Current — Open b.md at line 7" });
+        expect(current.getAttribute("aria-description")).toBe("/two/b.md");
         resolveOld([{ path: "/one/a.md", name: "a.md", matches: [{ line: 2, text: "Stale" }] }]);
         await old;
         expect(screen.queryByText("Stale")).toBeNull();

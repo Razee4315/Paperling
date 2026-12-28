@@ -5,7 +5,7 @@ import { ConflictDialog } from "./ConflictDialog";
 describe("ConflictDialog", () => {
     afterEach(cleanup);
 
-    const setup = (historyEnabled = false, withDefer = false) => {
+    const setup = (historyEnabled = false, withDefer = false, fileName = "notes.md") => {
         const onDefer = vi.fn();
         const handlers = {
             onKeepMine: vi.fn(),
@@ -14,7 +14,7 @@ describe("ConflictDialog", () => {
             onClose: vi.fn(),
         };
         render(
-            <ConflictDialog isOpen fileName="notes.md" {...handlers} historyEnabled={historyEnabled}
+            <ConflictDialog isOpen fileName={fileName} {...handlers} historyEnabled={historyEnabled}
                 onDefer={withDefer ? onDefer : undefined} />,
         );
         expect(screen.getByText("File changed on disk")).toBeInTheDocument();
@@ -42,6 +42,28 @@ describe("ConflictDialog", () => {
         expect(dialog).toHaveFocus();
         expect(dialog).toHaveAccessibleDescription(/notes\.md was modified by another program You have unsaved edits/);
         expect(dialog).not.toHaveAccessibleDescription(/File history/);
+    });
+
+    it("keeps a long filename and all four actions available without resolving on a backdrop tap", () => {
+        const name = "project-".repeat(20) + "draft.md";
+        const h = setup(true, true, name);
+        const dialog = screen.getByRole("alertdialog");
+        expect(dialog).toHaveTextContent(name);
+        fireEvent.click(dialog.previousElementSibling!);
+        expect(h.onClose).not.toHaveBeenCalled();
+        expect(dialog).toHaveFocus();
+        fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+        const keep = screen.getByRole("button", { name: "Keep my version" });
+        expect(keep).toHaveFocus();
+        fireEvent.keyDown(keep, { key: "Tab" });
+        const defer = screen.getByRole("button", { name: "Keep editing without saving" });
+        expect(defer).toHaveFocus();
+        expect(screen.getAllByRole("button")).toHaveLength(4);
+        fireEvent.click(defer);
+        expect(h.onDefer).toHaveBeenCalledOnce();
+        expect(h.onKeepMine).not.toHaveBeenCalled();
+        expect(h.onLoadFromDisk).not.toHaveBeenCalled();
+        expect(h.onSaveCopy).not.toHaveBeenCalled();
     });
 
     it("does NOT resolve via Escape — dismissal must never arm an overwrite (EXT-02)", () => {

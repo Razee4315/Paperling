@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Modal } from "./Modal";
 import mascotSad from "../assets/mascot/mascot-sad.png";
 import { useI18n } from "../i18n";
+import { IS_MOBILE } from "../utils/platform";
 
 interface UnsavedChangesDialogProps {
     isOpen: boolean;
@@ -65,7 +66,8 @@ export function UnsavedChangesDialog({
             role="alertdialog"
             labelledBy="unsaved-dialog-title"
             describedBy="unsaved-dialog-warning unsaved-dialog-desc"
-            initialFocusRef={beforeUpdate ? "panel" : saveButtonRef}
+            // Opening at the last button can scroll the entire warning above a short phone viewport.
+            initialFocusRef={beforeUpdate || IS_MOBILE ? "panel" : saveButtonRef}
             panelClassName="w-[min(380px,calc(100vw-1.5rem))]"
         >
             {/* Header */}
@@ -78,7 +80,7 @@ export function UnsavedChangesDialog({
                         draggable={false}
                         className="w-12 h-12 object-contain select-none shrink-0"
                     />
-                    <div>
+                    <div className="min-w-0">
                         <h2 id="unsaved-dialog-title" className="text-base font-semibold text-[var(--text-primary)]">
                             {t("dialog.unsavedTitle")}
                         </h2>
@@ -99,7 +101,7 @@ export function UnsavedChangesDialog({
                             : t(beforeUpdate ? "dialog.saveThemUpdate" : "dialog.saveThemOne")}
                 </p>
                 {many && (
-                    <ul tabIndex={0} className="mt-3 max-h-40 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] divide-y divide-[var(--border)]">
+                    <ul tabIndex={0} aria-label={t("dialog.filesUnsaved", { count: dirtyNames!.length })} className="mt-3 max-h-40 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg-secondary)] divide-y divide-[var(--border)]">
                         {dirtyNames!.map((name, i) => (
                             <li key={`${name}-${i}`} className="flex items-center gap-2 px-3 py-1.5 text-sm text-[var(--text-primary)]">
                                 <span className="material-symbols-outlined text-[14px] text-[var(--accent-ink)] shrink-0" aria-hidden="true">circle</span>
@@ -112,7 +114,7 @@ export function UnsavedChangesDialog({
             </div>
 
             {/* Actions */}
-            <div aria-busy={saving} className="flex flex-wrap items-center justify-end gap-2 px-5 py-4 bg-[var(--bg-secondary)] border-t border-[var(--border)]">
+            <div aria-busy={saving} className="modal-actions flex flex-wrap items-center justify-end gap-2 px-5 py-4 bg-[var(--bg-secondary)] border-t border-[var(--border)]">
                 <button
                     onClick={handleClose}
                     disabled={saving}

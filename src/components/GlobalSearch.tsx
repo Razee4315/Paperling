@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { readTextFile, saveTextFile } from "../utils/fileIO";
 import { isDocumentPath, isPathWithin } from "../utils/documentPaths";
@@ -8,6 +9,7 @@ import { errMessage } from "../utils/errors";
 import { describeFileError, ReadyMadeError } from "../utils/fileErrors";
 import { useI18n } from "../i18n";
 import { matchesBinding } from "../config/keybindings";
+import { overlayOwnsKeys } from "../hooks/useGlobalShortcuts";
 import {
     planLiteralReplacement, replaceLiteral, searchBuffer, type SearchMatch,
     SEARCH_MAX_RESULTS, SEARCH_MAX_FILES, SEARCH_MAX_FILE_BYTES,
@@ -24,12 +26,15 @@ interface FileResult {
     revision?: string;
     /** The exact live buffer represented by these rows, if the tab was open. */
     searchedBuffer?: string;
+    bufferOwner?: symbol;
 }
 
 type SearchResponse = FileResult[] | { files: FileResult[]; partial: boolean };
 
 interface GlobalSearchProps {
     isOpen: boolean;
+    /** Hide the compact controls under a phone sheet without losing Undo. */
+    compactCovered?: boolean;
     /** Folder to search (the current file's directory), or null when no file is open. */
     directory: string | null;
     onClose: () => void;
@@ -38,6 +43,9 @@ interface GlobalSearchProps {
      *  edits open files IN THEIR BUFFER: writing the disk behind a tab's back
      *  was silently reverted by that tab's next autosave. GS-04. */
     getOpenBuffer?: (path: string) => string | null;
+    /** Stable until the open document is closed, replaced or retargeted.
+     * A search may display results without this proof, but cannot edit them. */
+    getOpenBufferOwner?: (path: string) => symbol | null;
     /** Saved paths whose open drafts might contain hits absent from disk. */
     getDirtyPaths?: () => string[];
     /** Also cover notes saved between the native walk and the live merge. */
@@ -107,6 +115,7 @@ export async function mergeSearchResults(
         latestDirtyPaths?: GlobalSearchProps["getDirtyPaths"];
         onPartial?: () => void;
         getOpenBuffer?: GlobalSearchProps["getOpenBuffer"];
+        getOpenBufferOwner?: GlobalSearchProps["getOpenBufferOwner"];
         isCurrent: () => boolean;
     },
     retries = 2,
@@ -154,14 +163,16 @@ export async function mergeSearchResults(
     for (const key of rejected) candidates.delete(key);
 
     const results: FileResult[] = [];
-    // GS-21. A yielded scan may resume with edits to an already scanned
-    // tab (even one with zero hits), or a completely new matching tab.
-    const snapshots: [string, string | null][] = [];
+    // GS-21. Text changes matter even on a tab with no hits. A displayed
+    // hit also needs its owner rechecked if an equal-text reload occurred.
+    type Snapshot = { path: string; text: string | null; owner?: symbol | null };
+    const snapshots: Snapshot[] = [];
     let checkedBeforeYield = -1;
     let scanned = 0;
     let started = performance.now();
+    let capped = false;
     for (const { path, name, disk: saved } of candidates.values()) {
-        if (results.length === SEARCH_MAX_RESULTS) break;
+        if (results.length === SEARCH_MAX_RESULTS) { capped = true; break; }
         // Yield between large buffers so query edits and closing the panel
         // can supersede this pass before it publishes any stale rows.
         if (performance.now() - started >= 16) {
@@ -171,14 +182,22 @@ export async function mergeSearchResults(
         }
         if (!isCurrent()) return null;
         const buffer = getOpenBuffer?.(path) ?? null;
-        if (getOpenBuffer) snapshots.push([path, buffer]);
+        const snapshot: Snapshot = { path, text: buffer };
+        if (getOpenBuffer) snapshots.push(snapshot);
         if (buffer == null) {
             if (saved) results.push(saved);
             continue;
         }
-        if (++scanned > SEARCH_MAX_FILES || !withinSearchLimit(buffer)) continue;
+        if (++scanned > SEARCH_MAX_FILES || !withinSearchLimit(buffer)) {
+            options.onPartial?.();
+            continue;
+        }
         const live = searchBuffer(buffer, query, caseSensitive, wholeWord);
-        if (live.match_count) results.push({ path, name, ...live, searchedBuffer: buffer });
+        if (live.match_count) {
+            const owner = options.getOpenBufferOwner?.(path);
+            snapshot.owner = owner;
+            results.push({ path, name, ...live, searchedBuffer: buffer, ...(owner ? { bufferOwner: owner } : {}) });
+        }
     }
     if (!isCurrent()) return null;
     if (checkedBeforeYield >= 0) {
@@ -186,24 +205,29 @@ export async function mergeSearchResults(
         // then retry a bounded number of times under the same query.
         const stale = new Set<string>();
         for (let i = 0; i < checkedBeforeYield; i++) {
-            const [path, seen] = snapshots[i];
-            if ((getOpenBuffer?.(path) ?? null) !== seen) stale.add(path);
+            const { path, text, owner } = snapshots[i];
+            if ((getOpenBuffer?.(path) ?? null) !== text ||
+                (owner !== undefined && options.getOpenBufferOwner?.(path) !== owner)) stale.add(pathKey(path));
         }
         const latest = options.latestDirtyPaths?.() ?? [];
-        const arrived = candidates.size < SEARCH_MAX_FILES && latest.some((path) => {
+        const arrived = latest.some((path) => {
             const key = pathKey(path);
             return !candidates.has(key) && !rejected.has(key) && !!draftName(path, directory);
         });
-        if (arrived || stale.size > 0) {
+        if (arrived && candidates.size >= SEARCH_MAX_FILES) options.onPartial?.();
+        if ((arrived && candidates.size < SEARCH_MAX_FILES) || stale.size > 0) {
             if (retries > 0) return mergeSearchResults(disk, {
                 ...options, dirtyPaths: [...latest, ...dirtyPaths],
             }, retries - 1);
             options.onPartial?.();
             for (let i = results.length - 1; i >= 0; i--) {
-                if (stale.has(results[i].path)) results.splice(i, 1);
+                if (stale.has(pathKey(results[i].path))) results.splice(i, 1);
             }
         }
     }
+    // Drafts can displace disk hits even when the native walk was complete.
+    // Report only the accepted pass, and only if a candidate was left out.
+    if (capped) options.onPartial?.();
     return results.sort((a, b) => {
         const left = a.name.toLowerCase();
         const right = b.name.toLowerCase();
@@ -218,6 +242,7 @@ interface ReplaceUndoEntry {
     before: string;
     after: string;
     inBuffer: boolean;
+    bufferOwner?: symbol;
     /** GS-22. Only the digest from the committed write identifies the
      * exact bytes we may undo. A later read of equal text isn't proof. */
     writtenRevision?: string;
@@ -303,8 +328,9 @@ const SearchFileGroup = memo(function SearchFileGroup({
                 <span className="material-symbols-outlined text-[14px]" aria-hidden="true">description</span>
                 <span title={file.path} className="truncate">{file.name}</span>
                 {file.truncated && (
-                    <span className="shrink-0" title={t("search.scope")} aria-label={t("search.scope")}>
+                    <span className="shrink-0" title={t("search.limitedLines")}>
                         {file.match_count ?? file.matches.length} …
+                        <span className="sr-only"> {t("search.limitedLines")}</span>
                     </span>
                 )}
             </div>
@@ -326,7 +352,7 @@ const SearchFileGroup = memo(function SearchFileGroup({
     );
 });
 
-function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuffer, getDirtyPaths, getOpenPaths, setOpenBuffer, initialQuery, onNotify }: GlobalSearchProps) {
+function GlobalSearchImpl({ isOpen, compactCovered = false, directory, onClose, onOpenResult, getOpenBuffer, getOpenBufferOwner, getDirtyPaths, getOpenPaths, setOpenBuffer, initialQuery, onNotify }: GlobalSearchProps) {
     const { t } = useI18n();
     const [query, setQuery] = useState("");
     const [replacement, setReplacement] = useState("");
@@ -356,8 +382,13 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
     const cancelSearchRef = useRef<(() => void) | null>(null);
     // Read live callbacks across IPC and conversion prompts without
     // restarting a search on every shell update.
-    const buffers = useRef({ getOpenBuffer, setOpenBuffer, getDirtyPaths, getOpenPaths });
-    buffers.current = { getOpenBuffer, setOpenBuffer, getDirtyPaths, getOpenPaths };
+    const buffers = useRef({ getOpenBuffer, getOpenBufferOwner, setOpenBuffer, getDirtyPaths, getOpenPaths });
+    buffers.current = { getOpenBuffer, getOpenBufferOwner, setOpenBuffer, getDirtyPaths, getOpenPaths };
+    const replaceAllRef = useRef<HTMLButtonElement>(null);
+    const returnToReplace = useRef(false);
+    // Same text in a reopened file does not grant permission to edit it.
+    const ownsBuffer = ({ path, bufferOwner }: Pick<FileResult, "path" | "bufferOwner">) =>
+        bufferOwner !== undefined && buffers.current.getOpenBufferOwner?.(path) === bufferOwner;
     const backButtonRef = useRef<HTMLButtonElement>(null);
     // Spaces around the query are part of it: they used to be dropped without a
     // word, so replacing "* " with "- " also turned **bold** into dashes. GS-07.
@@ -367,7 +398,10 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
     // panel retires it immediately, so later writes cannot resurrect its
     // Undo list, unlock another batch or publish a stale notification.
     const operation = useRef<{ origin: string; cancelled: boolean } | null>(null);
-    useLayoutEffect(() => () => { operation.current = null; }, [isOpen]);
+    useLayoutEffect(() => () => {
+        if (operation.current) operation.current.cancelled = true;
+        operation.current = null;
+    }, [isOpen]);
     // GS-20. A directory change stops further work and keeps the original
     // directory visible, including for partial Undo.
     useLayoutEffect(() => {
@@ -394,6 +428,7 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
         return { flat: items, fileStarts: starts };
     }, [results]);
     const totalMatches = flat.length;
+    const limitedLines = results.some((file) => file.truncated);
 
     const occurrences = results.reduce((sum, file) => sum + (file.match_count ?? file.matches.length), 0);
     const shown = Math.max(visibleCount, Math.ceil((active + 1) / PAGE_SIZE) * PAGE_SIZE);
@@ -416,7 +451,6 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
             setQuery(initialQuery);
             setCompact(false);
         }
-        return () => { if (operation.current) operation.current.cancelled = true; };
     }, [isOpen, initialQuery]);
 
     useEffect(() => {
@@ -433,6 +467,16 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
         const detachTrap = attachFocusTrap(panelRef.current);
         return () => { window.clearTimeout(timer); detachTrap(); };
     }, [isOpen, compact]);
+
+    // GS-23. Back from the question is Cancel, even when the preceding
+    // batch has an Undo. Focus the restored action without raising the IME.
+    useLayoutEffect(() => {
+        if (confirmPending || !returnToReplace.current) return;
+        returnToReplace.current = false;
+        if (isOpen && (document.activeElement === document.body || panelRef.current?.contains(document.activeElement))) {
+            replaceAllRef.current?.focus();
+        }
+    }, [isOpen, confirmPending]);
 
     // Confirm and Cancel may disappear while focused. Keep keyboard users
     // in the panel after a batch settles so they can inspect or undo it.
@@ -485,6 +529,7 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                     const current = await mergeSearchResults(disk, {
                         directory: scope, query, caseSensitive, wholeWord, isCurrent,
                         getOpenBuffer: (path) => buffers.current.getOpenBuffer?.(path) ?? null,
+                        getOpenBufferOwner: (path) => buffers.current.getOpenBufferOwner?.(path) ?? null,
                         dirtyPaths: [...currentPaths(), ...opening],
                         latestDirtyPaths: currentPaths,
                         onPartial: () => { incomplete = true; },
@@ -572,11 +617,27 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
         const { current, cancelled, stillClosed, cancelledSave, finish } = startOperation(scope);
         let totalReplaced = 0;
         const undo: ReplaceUndoEntry[] = [];
+        const missingReceipts: string[] = [];
+        const reportFailure = (detail?: string) => {
+            // A successful write without a revision still counts toward
+            // progress, but can never join the guarded Undo entries.
+            const count = undo.length + missingReceipts.length;
+            onNotify?.([
+                detail,
+                count ? t("search.replacedIn", { count }) : "",
+                missingReceipts.length ? `${t("search.undoFailed")} (${missingReceipts.join(", ")})` : "",
+            ].filter(Boolean).join(" "), "error");
+        };
         const plan: (ReplaceUndoEntry & { revision?: string; count: number })[] = [];
         let units = 0;
+        let writing = false;
         const changed = (name: string) => new Error(t("search.changed", { name }));
         try {
             const allowed = await validatePaths(scope, results.map((file) => file.path));
+            if (cancelled()) {
+                if (current()) onNotify?.(t("search.cancelled"), "info");
+                return;
+            }
             const invalid = results.find((file) => !allowed.has(file.path));
             if (invalid) throw changed(invalid.name);
             await runBatches(results, cancelled, async (file) => {
@@ -586,7 +647,7 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                 let revision: string | undefined;
                 const inBuffer = searchedBuffer !== undefined;
                 if (inBuffer) {
-                    if (buffers.current.getOpenBuffer?.(path) !== searchedBuffer) throw changed(name);
+                    if (!ownsBuffer(file) || buffers.current.getOpenBuffer?.(path) !== searchedBuffer) throw changed(name);
                     before = searchedBuffer;
                 } else {
                     if (buffers.current.getOpenBuffer?.(path) != null) throw changed(name);
@@ -608,23 +669,25 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                 if (!count || (file.match_count != null && file.match_count !== count)) throw changed(name);
                 if (!edits) return;
                 units += before.length + after.length;
-                plan.push({ directory: scope, path, before, after, inBuffer, revision, count: edits });
+                plan.push({ directory: scope, path, before, after, inBuffer, bufferOwner: file.bufferOwner, revision, count: edits });
             });
             // A's draft can change while B's read is still pending. Check
             // every owner synchronously before any concurrent writer starts.
             if (!cancelled()) {
                 for (const file of results) {
                     const live = buffers.current.getOpenBuffer?.(file.path) ?? null;
-                    if (live !== (file.searchedBuffer ?? null)) throw changed(file.name);
+                    if (live !== (file.searchedBuffer ?? null) || (live !== null && !ownsBuffer(file))) throw changed(file.name);
                 }
                 const unwritable = plan.find((entry) => entry.inBuffer && !buffers.current.setOpenBuffer);
                 if (unwritable) throw changed(unwritable.path);
             }
-            await runBatches(plan, cancelled, async (entry) => {
+            writing = true;
+            await runBatches(plan, () => cancelled() || missingReceipts.length > 0, async (entry) => {
                 if (cancelled()) return;
                 const { path, before, after, inBuffer, revision, count } = entry;
                 if (inBuffer) {
-                    if (buffers.current.getOpenBuffer?.(path) !== before || !buffers.current.setOpenBuffer?.(path, after)) throw changed(path);
+                    if (!ownsBuffer(entry) || buffers.current.getOpenBuffer?.(path) !== before
+                        || !buffers.current.setOpenBuffer?.(path, after)) throw changed(path);
                 } else {
                     if (!revision || !stillClosed(path)) throw changed(path);
                     try {
@@ -640,15 +703,22 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                     // No receipt means no safe undo, even if a later
                     // read happens to decode to exactly the same text.
                     if (!entry.writtenRevision) {
-                        throw new Error(`${t("search.replacedIn", { count: 1 })} ${t("search.undoFailed")} (${path})`);
+                        // Settle this group, retaining sibling errors and
+                        // valid receipts. Do not start another group.
+                        missingReceipts.push(path);
+                        return;
                     }
                 }
                 undo.push(entry);
                 totalReplaced += count;
             });
             if (!current()) return;
+            if (missingReceipts.length) {
+                reportFailure();
+                return;
+            }
             const openCount = undo.filter((u) => u.inBuffer).length;
-            if (cancelled()) onNotify?.(t("search.stopped", { count: undo.length }), "info");
+            if (cancelled()) onNotify?.(undo.length ? t("search.stopped", { count: undo.length }) : t("search.cancelled"), "info");
             else if (!undo.length) onNotify?.(t("search.replacementEquals"), "info");
             else onNotify?.(
                 t("search.replacedMatches", { matches: totalReplaced, files: undo.length }) +
@@ -656,12 +726,16 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                 "success",
             );
         } catch (err) {
-            if (current()) {
-                const detail = errMessage(err) || t("search.replaceFailed");
-                onNotify?.(undo.length ? `${detail} ${t("search.replacedIn", { count: undo.length })}` : detail, "error");
-            }
+            // A late preflight failure cannot describe a cancelled edit.
+            // Once writes begin, always surface actual filesystem errors.
+            if (current() && cancelled() && !writing) onNotify?.(t("search.cancelled"), "info");
+            else if (current()) reportFailure(errMessage(err) || t("search.replaceFailed"));
         } finally {
-            if (current() && undo.length > 0) setUndoEntries(undo);
+            // A committed batch supersedes the previous Undo, even when
+            // none of its writes returned a usable revision.
+            if (current() && (undo.length > 0 || missingReceipts.length > 0)) {
+                setUndoEntries(undo.length ? undo : null);
+            }
             finish();
         }
     };
@@ -677,6 +751,10 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
         let failure = "";
         try {
             const allowed = await validatePaths(undoEntries[0].directory, undoEntries.map((entry) => entry.path), true);
+            if (cancelled()) {
+                if (current()) onNotify?.(t("search.cancelled"), "info");
+                return;
+            }
             for (const [index, entry] of undoEntries.entries()) {
                 if (index && index % BATCH_SIZE === 0 && !cancelled()) await yieldToPanel();
                 if (cancelled()) {
@@ -685,6 +763,17 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                 }
                 let reading = !entry.inBuffer;
                 try {
+                    const owner = entry.inBuffer ? buffers.current.getOpenBufferOwner?.(entry.path) : null;
+                    if (entry.inBuffer && (owner == null || owner !== entry.bufferOwner)) {
+                        // A closed tab or a different token permanently retires
+                        // this edit. A readable tab mid-switch can be retried
+                        // only if the original token becomes available again.
+                        skipped++;
+                        if (owner == null && entry.bufferOwner && buffers.current.getOpenBuffer?.(entry.path) != null) {
+                            failed.push(entry);
+                        }
+                        continue;
+                    }
                     if (!allowed.has(entry.path)) {
                         skipped++;
                         failed.push(entry);
@@ -720,20 +809,25 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                     restored++;
                 } catch (err) {
                     failed.push(entry);
-                    if (!cancelledSave(err)) failure ||= describeFileError(err, entry.path, reading ? "open" : "save");
+                    if (!(reading && cancelled()) && !cancelledSave(err)) {
+                        failure ||= describeFileError(err, entry.path, reading ? "open" : "save");
+                    }
                 }
             }
             if (!current()) return;
             setUndoEntries(failed.length > 0 ? failed : null);
             // The shell shows one toast at a time. A second success toast
             // used to immediately hide failures in a partial or stopped Undo.
-            const summary = t("search.undoneIn", { count: restored }) +
+            const interrupted = cancelled() && !failure && restored + skipped < undoEntries.length;
+            const summary = t(interrupted ? "search.stopped" : "search.undoneIn", { count: restored }) +
                 (inTabs > 0 ? t("search.openInTabs", { count: inTabs }) : "") +
                 (skipped > 0 ? t("search.undoneSkipped", { count: skipped }) : "");
             if (failure) onNotify?.(`${failure} ${summary}`, "error");
+            else if (cancelled() && !restored && !skipped) onNotify?.(t("search.cancelled"), "info");
             else onNotify?.(summary, skipped > 0 || cancelled() ? "info" : "success");
         } catch (err) {
-            if (current()) onNotify?.(errMessage(err) || t("search.undoFailed"), "error");
+            if (current() && cancelled() && !restored) onNotify?.(t("search.cancelled"), "info");
+            else if (current()) onNotify?.(errMessage(err) || t("search.undoFailed"), "error");
         } finally {
             finish();
         }
@@ -747,6 +841,13 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
         }
     }, [onClose]);
 
+    const stepBack = useCallback(() => {
+        if (!operation.current && confirmPending) {
+            returnToReplace.current = true;
+            setConfirmPending(false);
+        } else requestClose();
+    }, [confirmPending, requestClose]);
+
     const showResults = useCallback(() => {
         // Even a previously absent file can gain a hit and be saved
         // while browsing. A dirty-tab list alone cannot detect that.
@@ -757,15 +858,24 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
 
     useEffect(() => {
         if (!isOpen) return;
-        const onBack = (event: Event) => { event.preventDefault(); requestClose(); };
+        const onBack = (event: Event) => { event.preventDefault(); stepBack(); };
+        const onReopen = (event: Event) => {
+            if (!compact || operation.current) return;
+            const seed = (event as CustomEvent).detail?.query;
+            if (typeof seed === "string" && seed && seed !== query) {
+                resumeRef.current = null;
+                setQuery(seed);
+                setCompact(false);
+            } else showResults();
+        };
         const onShortcut = (event: KeyboardEvent) => {
             if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
-            // Disabling the initiating button can drop focus onto <body>.
-            if (operation.current && event.key === "Escape" && event.target === document.body) {
+            // Replacing or disabling the initiating button can drop focus onto <body>.
+            if ((operation.current || confirmPending) && event.key === "Escape" && event.target === document.body) {
                 if (event.repeat) event.preventDefault(); else onBack(event);
                 return;
             }
-            if (!compact || document.querySelector('[aria-modal="true"]')) return;
+            if (!compact || compactCovered || overlayOwnsKeys(event)) return;
             if (matchesBinding(event, "searchInFolder")) {
                 event.preventDefault();
                 showResults();
@@ -774,20 +884,24 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
             }
         };
         window.addEventListener("paperling:search-back", onBack);
-        window.addEventListener("keydown", onShortcut, true);
+        window.addEventListener("paperling:show-search-results", onReopen);
+        // A focused control or popup gets first refusal on Escape. Closing
+        // this strip also discards the last multi-file Undo.
+        window.addEventListener("keydown", onShortcut);
         return () => {
             window.removeEventListener("paperling:search-back", onBack);
-            window.removeEventListener("keydown", onShortcut, true);
+            window.removeEventListener("paperling:show-search-results", onReopen);
+            window.removeEventListener("keydown", onShortcut);
         };
-    }, [isOpen, compact, requestClose, showResults]);
+    }, [isOpen, compact, compactCovered, confirmPending, stepBack, showResults, query]);
 
     const handleKeyDown = (e: React.KeyboardEvent) => {
-        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === "Escape") {
             // Held Escape cancels the batch once. Its repeats must not
             // then close the panel and discard the just-published Undo.
             e.preventDefault();
-            if (!e.repeat) requestClose();
+            if (!e.repeat) stepBack();
             return;
         }
         if (operation.current) return;
@@ -816,21 +930,29 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
         const next = flat[(active + step + flat.length) % flat.length];
         if (next) openMatch(next.path, next.line);
     };
+    // Keep the marker mounted. The Android Back handler uses it to
+    // distinguish a covered strip from a full search over the document.
     if (compact && current) return (
-        <div role="region" aria-label={t("search.ariaLabel")}
-            className="fixed bottom-[max(2rem,var(--mobile-bottomnav-h,0px),var(--keyboard-inset,0px),env(safe-area-inset-bottom,0px))] right-[3vw] z-[60] flex items-center max-w-[94vw] gap-2 p-2 rounded-xl shadow-xl bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border)]">
-            <button ref={backButtonRef} onClick={showResults} title={t("search.backToResults")} aria-label={t("search.backToResults")} className="p-2 min-h-11 min-w-11">
+        <div data-compact-search="" role="region" aria-label={t("search.ariaLabel")}
+            inert={compactCovered} style={compactCovered ? { display: "none" } : undefined}
+            className="fixed bottom-[max(2rem,var(--mobile-bottomnav-h,0px),var(--keyboard-inset,0px),env(safe-area-inset-bottom,0px))] right-[3vw] z-[60] flex items-center max-w-[94vw] gap-2 p-2 max-[400px]:gap-1 max-[400px]:p-1 rounded-xl shadow-xl bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border)]">
+            <button ref={backButtonRef} onClick={showResults} title={t("search.backToResults")} aria-label={t("search.backToResults")} className="grid size-11 shrink-0 place-items-center rounded-md hover:bg-[var(--bg-hover)]">
                 <span className="material-symbols-outlined" aria-hidden="true">manage_search</span>
             </button>
-            <span className="truncate text-xs" role="status" title={current.path}>{current.name}:{current.line} ({active + 1}/{totalMatches})</span>
-            <button onClick={() => move(-1)} aria-label={t("findBar.prevAria")} title={t("findBar.prevAria")} className="p-2 min-h-11 min-w-11">
+            <span className="flex min-w-0 text-xs tabular-nums" role="status" title={current.path}>
+                <span className="truncate">{current.name}</span>
+                <span className="max-w-full shrink-0 truncate">:{current.line} ({active + 1}/{totalMatches}){limitedLines && (
+                    <span title={t("search.limitedLines")}> …<span className="sr-only"> {t("search.limitedLines")}</span></span>
+                )}</span>
+            </span>
+            <button onClick={() => move(-1)} aria-label={t("findBar.prevAria")} title={t("findBar.prevAria")} className="grid size-11 shrink-0 place-items-center rounded-md hover:bg-[var(--bg-hover)]">
                 <span className="material-symbols-outlined" aria-hidden="true">keyboard_arrow_up</span>
             </button>
-            <button onClick={() => move(1)} aria-label={t("findBar.nextAria")} title={t("findBar.nextAria")} className="p-2 min-h-11 min-w-11">
+            <button onClick={() => move(1)} aria-label={t("findBar.nextAria")} title={t("findBar.nextAria")} className="grid size-11 shrink-0 place-items-center rounded-md hover:bg-[var(--bg-hover)]">
                 <span className="material-symbols-outlined" aria-hidden="true">keyboard_arrow_down</span>
             </button>
-            <button onClick={requestClose} aria-label={t("search.close")} className="p-2 min-h-11 min-w-11">
-                <span className="material-symbols-outlined" aria-hidden="true">close</span>
+            <button onClick={requestClose} aria-label={t("search.close")} className="panel-close size-11 rounded-md">
+                <CloseIcon size={20} />
             </button>
         </div>
     );
@@ -838,7 +960,12 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
     return (
         <div
             className="fixed inset-0 z-[80] flex items-start justify-center pt-[5dvh] bg-black/40 animate-fade-in"
-            onMouseDown={(e) => { if (e.target === e.currentTarget) requestClose(); }}
+      onMouseDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        // The default mousedown would blur the button focused by stepBack.
+        e.preventDefault();
+        stepBack();
+      }}
         >
             <div
                 ref={panelRef}
@@ -849,7 +976,7 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                 className="w-[min(680px,92vw)] max-h-[calc(90dvh-var(--keyboard-inset,0px))] flex flex-col bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl shadow-2xl overflow-y-auto"
             >
                 {/* Search input row */}
-                <div className="flex items-center gap-2 px-4 h-12 shrink-0 border-b border-[var(--border)]">
+                <div className="flex items-center gap-2 px-4 max-[400px]:gap-1 max-[400px]:px-2 h-12 shrink-0 border-b border-[var(--border)]">
                     <span className="material-symbols-outlined text-[20px] text-[var(--text-muted)]" aria-hidden="true">search</span>
                     <input
                         type="text"
@@ -866,7 +993,7 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                         disabled={replacing || !scope}
                         aria-pressed={caseSensitive}
                         title={t("search.matchCase")}
-                        aria-label={t("search.matchCase")}
+                        aria-label={`${t("search.matchCase")} (Aa)`}
                         className={`flex items-center justify-center w-7 h-7 rounded-md text-xs font-semibold transition-colors ${caseSensitive ? "bg-[var(--accent)] text-[var(--accent-text)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}
                     >
                         Aa
@@ -876,13 +1003,13 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                         disabled={replacing || !scope}
                         aria-pressed={wholeWord}
                         title={t("search.matchWholeWord")}
-                        aria-label={t("search.matchWholeWord")}
+                        aria-label={`${t("search.matchWholeWord")} (ab)`}
                         className={`flex items-center justify-center w-7 h-7 rounded-md text-xs font-semibold underline underline-offset-2 transition-colors ${wholeWord ? "bg-[var(--accent)] text-[var(--accent-text)]" : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"}`}
                     >
                         ab
                     </button>
-                    <button onClick={requestClose} aria-label={t("search.close")} className="flex items-center justify-center w-7 h-7 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]">
-                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                    <button onClick={requestClose} aria-label={t("search.close")} className="panel-close flex items-center justify-center w-7 h-7 rounded-md hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]">
+                        <CloseIcon />
                     </button>
                 </div>
 
@@ -919,7 +1046,7 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                                     {replacing ? t("search.replacing") : t("search.confirm")}
                                 </button>
                                 <button
-                                    onClick={() => { if (operation.current) operation.current.cancelled = true; else setConfirmPending(false); }}
+                                    onClick={stepBack}
                                     className="px-2 py-1 text-xs rounded border border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] whitespace-nowrap"
                                 >
                                     {t("common.cancel")}
@@ -927,6 +1054,7 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                             </>
                         ) : (
                             <button
+                                ref={replaceAllRef}
                                 onClick={() => setConfirmPending(true)}
                                 disabled={!results.length || replacing || noChange}
                                 title={noChange ? t("search.replacementEquals") : undefined}
@@ -951,7 +1079,7 @@ function GlobalSearchImpl({ isOpen, directory, onClose, onOpenResult, getOpenBuf
                 {undoEntries && (
                     <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-1.5 text-[11px] text-[var(--text-secondary)] border-b border-[var(--border)]">
                         <span id="folder-undo-origin" className="flex-1 min-w-0">
-                            {t("search.replacedIn", { count: undoEntries.length })}
+                            {t("search.undoAvailable", { count: undoEntries.length })}
                             {undoEntries[0].directory !== scope && (
                                 <span className="block truncate" title={undoEntries[0].directory} dir="auto">{undoEntries[0].directory}</span>
                             )}

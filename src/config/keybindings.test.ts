@@ -382,6 +382,185 @@ describe("shortcut ownership on different layouts (SHC-17/18)", () => {
         kb.resetAllBindings();
     });
 
+    it("keeps the direct F1 assignment when startup rejects a palette shortcut in either storage order", async () => {
+        const entries = Object.entries({
+            palette: { key: "k", mod: true, shift: true },
+            newFile: { key: "F1" },
+        });
+        for (const order of [entries, entries.slice().reverse()]) {
+            const stored = JSON.stringify(Object.fromEntries(order));
+            localStorage.setItem("paperling:keybindings", stored);
+            const kb = await loadFresh();
+            expect(localStorage.getItem("paperling:keybindings")).toBe(stored);
+            expect(kb.matchesBinding(kev({ key: "F1" }), "newFile")).toBe(true);
+            expect(kb.matchesBinding(kev({ key: "F1" }), "palette")).toBe(false);
+            expect(kb.findConflict("newFile", { key: "F1" })).toBeNull();
+            expect(kb.formatShortcut("palette")).toBe("Ctrl+P");
+            expect(kb.formatAliases("palette")).toEqual([]);
+            expect(kb.defaultConflict("palette")?.conflict).toBe("newFile");
+            kb.setBindingOverride("palette", null);
+            kb.__reloadBindingOverrides();
+            expect(kb.formatAliases("palette")).toEqual([]);
+            kb.setBindingOverride("newFile", null);
+            expect(kb.formatAliases("palette")).toEqual(["F1"]);
+            expect(kb.isOverridden("palette")).toBe(false);
+        }
+    });
+
+    it("protects reassigned close, zoom and tab aliases while retaining other available shortcuts", async () => {
+        localStorage.setItem("paperling:keybindings", JSON.stringify({
+            closeTab: { key: "1", mod: true }, saveAs: { key: "F4", mod: true },
+            zoomIn: { key: "v", mod: true }, openFile: { key: "+", mod: true },
+            nextTab: { key: "k", mod: true, shift: true }, newFile: { key: "PageDown", mod: true },
+        }));
+        const kb = await loadFresh();
+        const close = kev({ key: "F4", ctrlKey: true });
+        const zoom = kev({ key: "+", ctrlKey: true, shiftKey: true });
+        const tab = kev({ key: "PageDown", ctrlKey: true });
+        expect(kb.matchesBinding(close, "saveAs")).toBe(true);
+        expect(kb.matchesBinding(close, "closeTab")).toBe(false);
+        expect(kb.matchesBinding(zoom, "openFile")).toBe(true);
+        expect(kb.matchesBinding(zoom, "zoomIn")).toBe(false);
+        expect(kb.matchesBinding(tab, "newFile")).toBe(true);
+        expect(kb.matchesBinding(tab, "nextTabPage")).toBe(false);
+        expect(kb.formatShortcut("closeTab")).toBe("Ctrl+W");
+        expect(kb.formatShortcut("zoomIn")).toBe("Ctrl+=");
+        expect(kb.formatShortcut("nextTabAlt")).toBe("Alt+→");
+        expect(kb.isOverridden("nextTab")).toBe(true);
+        kb.disableBinding("newFile");
+        expect(kb.matchesBinding(tab, "nextTabPage")).toBe(true);
+    });
+
+    it("does not let a hidden legacy tab shortcut claim F1 when the tab primary is taken", async () => {
+        localStorage.setItem("paperling:keybindings", JSON.stringify({
+            nextTabPage: { key: "F1" }, nextTab: { key: "k", mod: true, shift: true },
+            newFile: { key: "Tab", mod: true },
+        }));
+        const kb = await loadFresh();
+        expect(kb.isDisabled("nextTab")).toBe(true);
+        expect(kb.matchesBinding(kev({ key: "F1" }), "nextTabPage")).toBe(false);
+        expect(kb.matchesBinding(kev({ key: "F1" }), "palette")).toBe(true);
+        kb.setBindingOverride("newFile", null);
+        expect(kb.isDisabled("nextTab")).toBe(false);
+        expect(kb.matchesBinding(kev({ key: "F1" }), "nextTabPage")).toBe(true);
+        expect(kb.matchesBinding(kev({ key: "F1" }), "palette")).toBe(false);
+    });
+
+    it("keeps a visible assignment when releasing Ctrl+Tab revives a custom tab key", async () => {
+        localStorage.setItem("paperling:keybindings", JSON.stringify({
+            nextTabPage: { key: "F8" }, newFile: { key: "Tab", mod: true },
+        }));
+        const kb = await loadFresh();
+        const press = kev({ key: "F8" });
+        expect(kb.findConflict("openFile", { key: "F8" })).toBeNull();
+        kb.setBindingOverride("openFile", { key: "F8" });
+        kb.disableBinding("newFile");
+        expect(kb.matchesBinding(press, "openFile")).toBe(true);
+        expect(kb.matchesBinding(press, "nextTabPage")).toBe(false);
+        kb.__reloadBindingOverrides();
+        expect(kb.findConflict("openFile", { key: "F8" })).toBeNull();
+        expect(kb.formatShortcut("nextTab")).toBe("Ctrl+Tab");
+        expect(kb.formatShortcut("nextTabAlt")).toBe("Alt+→");
+        kb.setBindingOverride("openFile", null);
+        expect(kb.matchesBinding(press, "nextTabPage")).toBe(true);
+    });
+
+    it("keeps Save available when a legacy shortcut disables the other tab command", async () => {
+        const entries = Object.entries({
+            nextTabPage: { key: "s", mod: true }, prevTabPage: { key: "Tab", ctrl: true },
+        });
+        for (const order of [entries, entries.slice().reverse()]) {
+            localStorage.setItem("paperling:keybindings", JSON.stringify(Object.fromEntries(order)));
+            const kb = await loadFresh();
+            const save = kev({ key: "s", ctrlKey: true });
+            expect(kb.matchesBinding(kev({ key: "Tab", ctrlKey: true }), "prevTabPage")).toBe(true);
+            expect(kb.isDisabled("nextTab")).toBe(true);
+            expect(kb.matchesBinding(save, "nextTabPage")).toBe(false);
+            expect(kb.matchesBinding(save, "save")).toBe(true);
+            expect(kb.isOverridden("save")).toBe(false);
+            kb.setBindingOverride("prevTab", null);
+            expect(kb.matchesBinding(save, "nextTabPage")).toBe(true);
+            expect(kb.matchesBinding(save, "save")).toBe(false);
+            kb.setBindingOverride("nextTab", null);
+            expect(kb.matchesBinding(save, "save")).toBe(true);
+        }
+    });
+
+    it("withholds a conflicting primary and its aliases until released without persisting a disable", async () => {
+        localStorage.setItem("paperling:keybindings", JSON.stringify({
+            palette: { key: "k", mod: true, shift: true }, newFile: { key: "P", ctrl: true },
+        }));
+        const kb = await loadFresh();
+        expect(kb.formatShortcut("palette")).toBe("");
+        expect(kb.formatAliases("palette")).toEqual([]);
+        expect(kb.matchesBinding(kev({ key: "p", ctrlKey: true }), "newFile")).toBe(true);
+        expect(kb.matchesBinding(kev({ key: "p", ctrlKey: true }), "palette")).toBe(false);
+        kb.disableBinding("saveAs");
+        expect(JSON.parse(localStorage.getItem("paperling:keybindings")!)).not.toHaveProperty("palette");
+        kb.__reloadBindingOverrides();
+        expect(kb.isDisabled("palette")).toBe(true);
+        kb.setBindingOverride("newFile", null);
+        expect(kb.formatShortcut("palette")).toBe("Ctrl+P");
+        expect(kb.formatAliases("palette")).toEqual(["F1"]);
+    });
+
+    it("keeps secondary shortcuts when the recorder emits a platform-equivalent default", async () => {
+        const kb = await loadFresh();
+        kb.disableBinding("nextTab");
+        const tab = kb.bindingFromEvent(kev({ key: "Tab", ctrlKey: true }));
+        expect(tab).toEqual({ key: "Tab", mod: true });
+        kb.setBindingOverride("nextTab", tab);
+        kb.setBindingOverride("palette", { key: "P", mod: true });
+        expect(kb.isOverridden("nextTab")).toBe(false);
+        expect(kb.isOverridden("palette")).toBe(false);
+        expect(kb.matchesBinding(kev({ key: "PageDown", ctrlKey: true }), "nextTabPage")).toBe(true);
+        expect(kb.matchesBinding(kev({ key: "ArrowRight", altKey: true }), "nextTabAlt")).toBe(true);
+        expect(kb.matchesBinding(kev({ key: "F1" }), "palette")).toBe(true);
+        expect(kb.findConflict("save", { key: "F1" })).toBe("palette");
+        expect(JSON.parse(localStorage.getItem("paperling:keybindings")!)).toEqual({});
+    });
+
+    it("recovers redundant saved defaults without writing storage or reclaiming reassigned aliases", async () => {
+        const stored = JSON.stringify({
+            nextTab: { key: "Tab", mod: true }, nextTabPage: { key: "PageDown", mod: true },
+            palette: { key: "p", mod: true }, newFile: { key: "F1" },
+            closeTab: { key: "w", mod: true }, zoomOut: false,
+        });
+        localStorage.setItem("paperling:keybindings", stored);
+        const kb = await loadFresh();
+        expect(localStorage.getItem("paperling:keybindings")).toBe(stored);
+        expect(kb.isOverridden("nextTab")).toBe(false);
+        expect(kb.formatShortcut("nextTabPage")).toBe("Ctrl+PgDn");
+        expect(kb.formatAliases("closeTab")).toEqual(["Ctrl+F4"]);
+        expect(kb.formatAliases("palette")).toEqual([]);
+        expect(kb.formatShortcut("palette")).toBe("Ctrl+P");
+        expect(kb.matchesBinding(kev({ key: "F1" }), "newFile")).toBe(true);
+        expect(kb.defaultConflict("palette")?.conflict).toBe("newFile");
+        kb.setBindingOverride("newFile", null);
+        expect(kb.formatAliases("palette")).toEqual(["F1"]);
+        kb.__reloadBindingOverrides();
+        expect(kb.formatAliases("palette")).toEqual(["F1"]);
+        expect(kb.isDisabled("zoomOut")).toBe(true);
+    });
+
+    it("checks the built-in tab alias before clearing a legacy alias override", async () => {
+        localStorage.setItem("paperling:keybindings", JSON.stringify({
+            nextTabPage: false, openFile: { key: "PageDown", mod: true }, prevTabAlt: { key: "F8" },
+        }));
+        const kb = await loadFresh();
+        expect(kb.isOverridden("nextTab")).toBe(true);
+        expect(kb.formatShortcut("nextTabAlt")).toBe("Alt+→");
+        expect(kb.defaultConflict("nextTab")).toEqual({ binding: kb.BINDINGS.nextTabPage, conflict: "openFile" });
+        kb.setBindingOverride("nextTab", null);
+        expect(kb.getBinding("nextTabPage")).toBeNull();
+        kb.setBindingOverride("openFile", null);
+        kb.setBindingOverride("nextTab", null);
+        kb.__reloadBindingOverrides();
+        expect(kb.formatShortcut("nextTabPage")).toBe("Ctrl+PgDn");
+        expect(kb.isOverridden("nextTab")).toBe(false);
+        expect(kb.formatShortcut("prevTabAlt")).toBe("F8");
+    });
+
     it("frees the secondary tab shortcuts when the user disables or rebinds their command", async () => {
         const kb = await loadFresh();
         kb.disableBinding("nextTab");

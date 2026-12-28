@@ -81,8 +81,11 @@ function loadSite(rev: string): Promise<SiteData | null> {
     let source: string;
     try {
       source = git("show", `${rev}:docs/src/lib/site.ts`);
-    } catch {
-      siteAt.set(rev, Promise.resolve(null)); // file didn't exist yet
+    } catch (error) {
+      // A parent before the introduction of site.ts is legitimately empty.
+      // A failed read of a tracked historical blob must fail the build.
+      if (!rev.endsWith("^") || git("ls-tree", "--name-only", rev, "--", "docs/src/lib/site.ts")) throw error;
+      siteAt.set(rev, Promise.resolve(null));
       return siteAt.get(rev)!;
     }
     const js = stripTypeScriptTypes(source);
@@ -90,37 +93,53 @@ function loadSite(rev: string): Promise<SiteData | null> {
       rev,
       import(
         /* @vite-ignore */ "data:text/javascript," + encodeURIComponent(js)
-      ).catch(() => null),
+      ),
     );
   }
   return siteAt.get(rev)!;
 }
 
-async function sliceDate(slice: (d: SiteData) => unknown): Promise<string> {
-  const log = git("log", UTC_DAY, "--format=%H %cd", "--", "docs/src/lib/site.ts");
+async function sliceDate(
+  slice: (d: SiteData) => unknown,
+  history: typeof git,
+): Promise<string> {
+  const log = history(UTC_DAY, "--format=%H %cd", "--", "docs/src/lib/site.ts");
+  if (!log) throw new Error("WEB-18: no committed history for docs/src/lib/site.ts");
   for (const line of log.split("\n")) {
     const [sha, date] = line.split(" ");
     const [now, before] = await Promise.all([
       loadSite(sha),
       loadSite(sha + "^"),
     ]);
-    const key = (d: SiteData | null) => JSON.stringify(d && slice(d));
+    const key = (d: SiteData | null) => JSON.stringify(d ? slice(d) ?? null : null);
     if (key(now) !== key(before)) return date;
   }
   throw new Error("WEB-18: site.ts slice never changed in history");
 }
 
 let checked = false;
-const cache = new Map<string, Promise<string>>();
+
+// WEB-40. A sitemap asks for the same template history for every feature
+// and the same site.ts log for several independent slices. Cache the exact
+// log arguments for one pass only. A later request can see a newer HEAD.
+export function createLastmod(run = git) {
+  const logs = new Map<string, string>();
+  const history = (...args: string[]) => {
+    const key = JSON.stringify(args);
+    if (!logs.has(key)) logs.set(key, run("log", ...args));
+    return logs.get(key)!;
+  };
+  const dates = new Map<string, Promise<string>>();
+  return (path: string): Promise<string> => {
+    if (!dates.has(path)) dates.set(path, compute(path, history));
+    return dates.get(path)!;
+  };
+}
 
 // YYYY-MM-DD of the newest commit that changed the page's own content. Fails
 // the build instead of guessing: a shallow clone would date every page to the
 // checkout commit, which is exactly the fixed-date lie this avoids.
-export function lastmod(path: string): Promise<string> {
-  if (!cache.has(path)) cache.set(path, compute(path));
-  return cache.get(path)!;
-}
-async function compute(path: string): Promise<string> {
+async function compute(path: string, history: typeof git): Promise<string> {
   if (!checked) {
     if (git("rev-parse", "--is-shallow-repository") === "true")
       throw new Error(
@@ -132,9 +151,9 @@ async function compute(path: string): Promise<string> {
   for (const file of files)
     if (!existsSync(posix.join(top!, file)))
       throw new Error(`WEB-18: missing source ${file}`);
-  const dates = [git("log", "-1", UTC_DAY, "--format=%cd", "--", ...files)];
+  const dates = [history("-1", UTC_DAY, "--format=%cd", "--", ...files)];
   const slice = siteSlice(path);
-  if (slice) dates.push(await sliceDate(slice));
+  if (slice) dates.push(await sliceDate(slice, history));
   for (const date of dates)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
       throw new Error(`WEB-18: no committed history for "${path}"`);

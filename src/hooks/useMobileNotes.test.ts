@@ -25,6 +25,18 @@ describe("mobile notes directory", () => {
     expect(invoke).toHaveBeenCalledTimes(3);
   });
 
+  it("retries a failed initial lookup for Files without first attempting a save", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce("unavailable").mockResolvedValueOnce({ path: "/data/notes" });
+    const notify = vi.fn();
+    const { result } = renderHook(() => useMobileNotes(true, notify));
+    await waitFor(() => expect(result.current.notesUnavailable).toBe(true));
+    expect(result.current.notesDir).toBeNull();
+    await act(async () => { await result.current.resolveNotes(); });
+    expect(result.current.notesUnavailable).toBe(false);
+    expect(result.current.notesDir).toBe("/data/notes");
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
   it("shares the in-flight lookup and honors Back before it completes", async () => {
     let finish!: (value: { path: string }) => void;
     vi.mocked(invoke).mockImplementation(() => new Promise(resolve => { finish = resolve; }));

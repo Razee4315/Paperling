@@ -37,6 +37,11 @@ export function selectionFragment(range: Range, root: Element): HTMLElement {
     // its ancestors too. Remove editing metadata after wrapping, including
     // the original note/diagram source behind the selected visible text.
     container.querySelectorAll(CHROME_SELECTOR).forEach((el) => el.remove());
+    // COPY-04. The localized title also contains the private note name. Keep just
+    // the selected label and its formatting, even inside a partial link.
+    container.querySelectorAll("a[data-wikilink], a[href^='wikilink:']").forEach((a) => {
+        a.replaceWith(...a.childNodes);
+    });
     container.querySelectorAll("[data-md-src], [data-mermaid-source], [contenteditable], [data-wikilink], [data-reader-block], [data-placeholder], [role=button]").forEach((el) => {
         for (const name of ["data-md-src", "data-mermaid-source", "data-reader-block", "data-placeholder",
             "data-wikilink", "contenteditable", "role", "tabindex", "aria-multiline", "aria-label", "aria-haspopup", "spellcheck"]) {

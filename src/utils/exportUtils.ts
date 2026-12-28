@@ -522,7 +522,7 @@ function generateExportCSS(theme: Theme, font: FontFamily, fontSize: FontSize, c
  *    ligatures render as literal words like "link" without the icon font);
  *  - inlines blob: image URLs as data: URIs — blob URLs are session-bound, so
  *    exported files referencing them show broken images;
- *  - neutralizes wikilink: hrefs (app-internal scheme) into plain text.
+ *  - unwraps internal wikilinks, preserving their visible children.
  */
 export interface PrepareExportOptions {
     /** Re-render Mermaid diagrams in the light palette for white-paper PDF/print exports. */
@@ -609,19 +609,23 @@ export function embedKatexFonts(css: string, html: string, fonts: ReadonlyMap<st
 // EXPORT-16: a stalled local resource used to leave Export busy forever.
 // Bound the asset read only. A native picker may stay open indefinitely and
 // must never outlive a timed-out handler that can still write the file.
-async function readAsset<T>(load: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const expired = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-            reject(incompleteExport());
-            controller.abort();
-        }, 15_000);
+async function readAsset<T>(load: (signal: AbortSignal) => Promise<T>, controller = new AbortController()): Promise<T> {
+    const { signal } = controller;
+    if (signal.aborted) throw incompleteExport();
+    // EXPORT-19. A group of local pictures shares cancellation, but each
+    // read keeps its own deadline. Release the timer even if a stalled
+    // response ignores the abort signal.
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    let cancel!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+        cancel = () => reject(incompleteExport());
+        signal.addEventListener("abort", cancel, { once: true });
     });
     try {
-        return await Promise.race([load(controller.signal), expired]);
+        return await Promise.race([load(signal), cancelled]);
     } finally {
         clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
     }
 }
 
@@ -690,7 +694,7 @@ async function prepareExport(rawHtml: string, opts: PrepareExportOptions = {}, i
     const doc = document.createElement("template").content.ownerDocument;
     const root = doc.createElement("div");
     root.innerHTML = rawHtml;
-    if (root.querySelector("[data-pending]")) throw incompleteExport();
+    if (root.querySelector('[data-pending], [data-export-error="local-image"]')) throw incompleteExport();
 
     root.querySelectorAll("button, [data-copy-exclude]").forEach((b) => b.remove());
     root.querySelectorAll(".material-symbols-outlined").forEach((s) => s.remove());
@@ -753,13 +757,11 @@ async function prepareExport(rawHtml: string, opts: PrepareExportOptions = {}, i
         image.removeAttribute("data-remote-approved");
     }
 
-    // The preview renders wikilinks as href="#" + data-wikilink (the old
-    // `href^='wikilink:'` selector never matched, so exports shipped dead
-    // "#" links). EXPORT-06.
+    // EXPORT-17. Omit the internal target and title, keeping the sanitized
+    // children. Flattening the label to text dropped nested images before
+    // inlining and skipped their validation entirely.
     root.querySelectorAll("a[data-wikilink], a[href^='wikilink:']").forEach((a) => {
-        const span = doc.createElement("span");
-        span.textContent = a.textContent;
-        a.replaceWith(span);
+        a.replaceWith(...a.childNodes);
     });
 
     // Preview-only plumbing: source-line anchors for scroll sync and any
@@ -781,25 +783,53 @@ async function prepareExport(rawHtml: string, opts: PrepareExportOptions = {}, i
         applyDocxTransforms(doc, root);
     }
 
-    const blobImages = Array.from(root.querySelectorAll("img")).filter((img) =>
-        (img.getAttribute("src") || "").startsWith("blob:"),
-    );
-    if (blobImages.length > 0) {
-        let nextIdx = 0;
-        const workers = Array.from({ length: Math.min(BLOB_INLINE_CONCURRENCY, blobImages.length) }, async () => {
-            while (nextIdx < blobImages.length) {
-                const img = blobImages[nextIdx++];
-                const src = img.getAttribute("src") || "";
+    // EXPORT-18. One local URL can occur throughout the same document.
+    // Group its elements for this capture only. A later export must read
+    // the source again in case its URL has since been revoked.
+    const imagesByBlob = new Map<string, Attr[]>();
+    for (const image of root.querySelectorAll("img, image")) {
+        const src = imageSource(image);
+        const legacy = image.localName === "image" ? image.getAttributeNode("xlink:href") : null;
+        if (!/^blob:/i.test(src)) {
+            // SVG href wins over xlink:href. Never read a shadowed blob or
+            // let a legacy renderer load an unapproved alternative.
+            const alternate = legacy?.value.trim() ?? "";
+            if (legacy && image.hasAttribute("href") &&
+                (/^blob:/i.test(alternate) || (!allowed && !/^(?:#|data:image\/)/i.test(alternate)))) {
+                if (/^data:image\//i.test(src)) legacy.value = src;
+                else image.removeAttributeNode(legacy);
+            }
+            continue;
+        }
+        // Only the scheme is case-insensitive. Updating the existing Attr
+        // nodes preserves the namespace and any SVG 1.1 fallback.
+        const key = "blob:" + src.slice(5);
+        const refs: Attr[] = imagesByBlob.get(key) ?? [];
+        const primary = image.getAttributeNode(image.localName === "img" ? "src" : "href");
+        if (primary) refs.push(primary);
+        if (legacy) refs.push(legacy);
+        imagesByBlob.set(key, refs);
+    }
+    const pixels = inlineImages ?? new Set<string>();
+    if (imagesByBlob.size) {
+        const controller = new AbortController();
+        const groups = imagesByBlob.entries();
+        const workers = Array.from({ length: Math.min(BLOB_INLINE_CONCURRENCY, imagesByBlob.size) }, async () => {
+            for (const [src, refs] of groups) {
+                if (controller.signal.aborted) return;
                 try {
                     const data = await readAsset(async (signal) => {
                         const response = await fetch(src, { signal });
-                        if (!response.ok) throw incompleteExport();
+                        if (!response.ok || signal.aborted) throw incompleteExport();
                         return blobToDataUrl(await response.blob(), signal);
-                    });
-                    img.setAttribute("src", data);
+                    }, controller);
+                    if (controller.signal.aborted) return;
+                    if (!/^data:image\//i.test(data)) throw incompleteExport();
+                    for (const ref of refs) ref.value = data;
                 } catch {
-                    // A blob URL cannot outlive the app. Fail the export rather
-                    // than reporting a broken, session-dependent file as saved.
+                    // No further reads or file conversions after the first
+                    // failure. A session-bound URL cannot survive export.
+                    controller.abort();
                     throw incompleteExport();
                 }
             }
@@ -807,15 +837,18 @@ async function prepareExport(rawHtml: string, opts: PrepareExportOptions = {}, i
         await Promise.all(workers);
     }
 
+    // EXPORT-17. A hidden Reader may never decode its lazy images. Check
+    // the bytes in the finished document once per unique embedded source,
+    // whether they came from a local file, the note or a diagram. Native
+    // PDF runs this same check after its cancellable save dialog.
+    for (const image of root.querySelectorAll("img, image")) {
+        const src = imageSource(image);
+        if (/^data:image\//i.test(src)) pixels.add(src);
+    }
+    if (!inlineImages && pixels.size) await validateInlineImages(pixels);
     if (!opts.forDocx && root.querySelector(".katex")) await loadKatexCss(root.innerHTML);
 
     checkPermission();
-    if (inlineImages) {
-        for (const image of root.querySelectorAll("img, image")) {
-            const src = imageSource(image);
-            if (/^data:image\//i.test(src)) inlineImages.add(src);
-        }
-    }
     return { html: root.innerHTML, checkPermission };
 }
 
@@ -1044,39 +1077,53 @@ function imageSource(image: Element): string {
 }
 
 /** A successful load alone doesn't guarantee that the pixels can be drawn. */
-async function decodeImage(img: HTMLImageElement): Promise<void> {
+async function decodeImage(img: HTMLImageElement, signal?: AbortSignal): Promise<void> {
+    // Detach a pending probe on timeout or a sibling failure. The print
+    // frame owns its images and is removed separately on failure.
+    const stop = () => img.removeAttribute("src");
+    signal?.addEventListener("abort", stop);
     try {
         if (typeof img.decode === "function") await img.decode();
         else if (!img.complete) await new Promise<void>((resolve, reject) => {
-            img.addEventListener("load", () => resolve(), { once: true });
-            img.addEventListener("error", () => reject(incompleteExport()), { once: true });
+            function cleanup() {
+                img.removeEventListener("load", loaded);
+                img.removeEventListener("error", failed);
+                signal?.removeEventListener("abort", failed);
+            }
+            function loaded() { cleanup(); resolve(); }
+            function failed() { cleanup(); reject(incompleteExport()); }
+            img.addEventListener("load", loaded);
+            img.addEventListener("error", failed);
+            signal?.addEventListener("abort", failed);
         });
         if (!img.naturalWidth) throw incompleteExport();
     } catch {
         throw incompleteExport();
+    } finally {
+        signal?.removeEventListener("abort", stop);
     }
 }
 
 const PRINT_TIMEOUT_MS = 15000;
 
-// Native PDF bypasses the print frame. Decode each unique inline image in
-// isolation before hand-off, never cloning srcset, event handlers, or a
-// picture's <source>. No external URL is probed by this preflight.
+// Decode local and embedded images in isolation for every format. Never
+// clone srcset, event handlers, or a picture's <source>. No external URL
+// is probed by this preflight.
 async function validateInlineImages(sources: Set<string>): Promise<void> {
     if (!sources.size) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let stopped = false;
+    const controller = new AbortController();
     const deadline = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(incompleteExport()), PRINT_TIMEOUT_MS);
     });
     const images = sources.values();
     const worker = async () => {
-        while (!stopped) {
+        while (!controller.signal.aborted) {
             const next = images.next();
             if (next.done) return;
             const image = new Image();
             image.src = next.value;
-            await decodeImage(image);
+            await decodeImage(image, controller.signal);
         }
     };
     try {
@@ -1085,8 +1132,8 @@ async function validateInlineImages(sources: Set<string>): Promise<void> {
     } catch {
         throw incompleteExport();
     } finally {
-        stopped = true;
         clearTimeout(timer);
+        controller.abort();
     }
 }
 
@@ -1147,7 +1194,7 @@ export function printHtmlDocument(html: string): Promise<void> {
             preparing = true;
             Promise.all([
                 win.document.fonts?.ready,
-                Promise.all(Array.from(win.document.images, decodeImage)),
+                Promise.all(Array.from(win.document.images, (img) => decodeImage(img))),
             ]).then(() => {
                 if (settled) return;
                 if (!iframe.isConnected || typeof win.print !== "function") {

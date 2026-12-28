@@ -6,27 +6,20 @@ tags: [guide, markdown, getting-started]
 
 # Welcome to Paperling 👋
 
-This is a **real, editable document**. Nothing here is a screenshot: everything
-you see rendered on the right is produced from the markdown on the left. Poke at
-it, change things, and watch the preview update live.
+This is a **real, editable document**. Poke at it, change things, and watch
+the preview update.
 
-> Tip: the switch at the bottom right changes between Reader, Split and Edit
-> (**Ctrl+E** flips between reading and editing). In Split you can edit and
-> preview side by side, which is the best way to explore this guide.
+> On desktop, choose **Split** to scroll the source and preview together, or
+> **Edit** for a full-width editor. On Android, tap **Edit** to change the
+> text and **Read** to see the result.
 
-Open the outline (**Outline** in the bottom bar, **Ctrl+Shift+O**) to see every
-heading below turn into a clickable table of contents.
+Open **Outline** to see every heading below turn into a clickable table of contents.
 
 ---
 
 ## 1. The formatting basics
 
-You can write **bold**, *italic*, ***both***, ~~strikethrough~~ and `inline code`
-without ever touching the mouse. A few handy shortcuts:
-
-- **Ctrl+B**: bold the selection
-- **Ctrl+I**: italic the selection
-- **Ctrl+K**: turn the selection into a link
+You can write **bold**, *italic*, ***both***, ~~strikethrough~~ and `inline code`.
 
 > Block quotes are great for asides, callouts and citations.
 
@@ -43,16 +36,14 @@ preview:
 - [x] Install Paperling
 - [x] Open this guide
 - [ ] Write my first note
-- [ ] Export it to PDF
 
 ## 3. Tables
 
-| Feature        | Shortcut       | Notes                          |
-| -------------- | -------------- | ------------------------------ |
-| Command palette| `Ctrl+P`       | Search every action and file   |
-| File explorer  | `Ctrl+Shift+E` | Browse the current folder      |
-| Outline        | `Ctrl+Shift+O` | Jump between headings          |
-| Global search  | `Ctrl+Shift+F` | Find text across your folder   |
+| Feature       | Notes                        |
+| ------------- | ---------------------------- |
+| File explorer | Browse the current folder    |
+| Outline       | Jump between headings        |
+| Global search | Find text across your folder |
 
 ## 4. Code with syntax highlighting
 
@@ -94,8 +85,8 @@ $$
 
 ## 6. Diagrams with Mermaid
 
-Turn a fenced `mermaid` block into a diagram. Here's a flowchart of how a note
-travels through Paperling:
+Turn a fenced `mermaid` block into a diagram. This flowchart follows a note
+through Paperling on desktop.
 
 ```mermaid
 flowchart LR
@@ -130,9 +121,9 @@ autocompletes the names as you type `[[`.
 
 ## Where to next?
 
-- Press **Ctrl+P** and start typing to reach any command instantly.
-- Drop an image into the editor and Paperling saves it alongside your note.
-- Pick a theme (Dark, Light, Paper, Dracula) from the gear menu.
+- Pick a theme (Dark, Light, Paper, Dracula) in Settings.
+- Export Markdown to HTML, PDF or Word on desktop, or save an HTML page to
+  Downloads on Android 10 and later.
 
 That's the whole toolkit. Delete everything on this page and start writing your
 own note whenever you're ready. Happy writing! 🚀

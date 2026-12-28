@@ -1,6 +1,17 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { DirtyTab } from "../utils/tabsModel";
 
+/** A portable copy has no installer identity. Failed lookups are just as
+ * inconclusive and must never silently opt it into the installer flow. */
+export async function requiresManualUpdate(lookup: () => Promise<unknown>): Promise<boolean> {
+  try {
+    const bundle = await lookup();
+    return typeof bundle !== "string" || !bundle.trim();
+  } catch {
+    return true;
+  }
+}
+
 type Choice = "cancel" | "discard" | "save";
 type Question = { answer: (choice: Choice) => void };
 type Snapshot = { generation: number; tabs: DirtyTab[] };

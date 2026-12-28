@@ -17,6 +17,7 @@ interface Request {
  * An answer arriving after Back must never save a note. MOB-07. */
 export function useMobileNotes(enabled: boolean, notify: (message: string, type: ToastType) => void) {
   const [notesDir, setNotesDir] = useState<string | null>(null);
+  const [notesUnavailable, setNotesUnavailable] = useState(false);
   const [saveAsRequest, setRequest] = useState<Request | null>(null);
   const current = useRef<Request | null>(null);
   const nextRequest = useRef(0);
@@ -25,6 +26,7 @@ export function useMobileNotes(enabled: boolean, notify: (message: string, type:
   const resolveNotes = useCallback(() => {
     if (!enabled || notesDir) return Promise.resolve(notesDir);
     if (!lookup.current) {
+      setNotesUnavailable(false);
       lookup.current = invoke<{ path: string }>("get_notes_dir")
         .then(({ path }) => {
           if (!path?.trim()) throw new Error("Missing Notes directory");
@@ -32,6 +34,7 @@ export function useMobileNotes(enabled: boolean, notify: (message: string, type:
           return path;
         })
         .catch(() => {
+          setNotesUnavailable(true);
           notify(t("toast.couldNotOpenNotesFolder"), "error");
           return null;
         })
@@ -84,5 +87,5 @@ export function useMobileNotes(enabled: boolean, notify: (message: string, type:
     req.resolve(result);
   }, [saveAsRequest, enabled, notify, resolveNotes]);
 
-  return { notesDir, resolveNotes, saveAsRequest, mobilePromptSavePath, handleSaveAsConfirm, invalidateName, cancelMobileSave };
+  return { notesDir, notesUnavailable: !enabled || notesUnavailable, resolveNotes, saveAsRequest, mobilePromptSavePath, handleSaveAsConfirm, invalidateName, cancelMobileSave };
 }

@@ -1,5 +1,39 @@
 import { describe, it, expect } from "vitest";
-import { locateText } from "./revealText";
+import { locateText, readerRange } from "./revealText";
+
+describe("verified Reader selections (MODE-08)", () => {
+    const cue = (run: string, offset = 0) => ({ run, offset, endLine: 1 });
+
+    it("selects the requested occurrence in a run, counting UTF-16 offsets", () => {
+        const run = "📝 draft and draft";
+        const from = run.lastIndexOf("draft");
+        expect(readerRange(run, "draft", cue(run, from))).toEqual({ from, to: from + 5 });
+    });
+
+    it("finds a unique emphasis run even when another part of the line has a wikilink", () => {
+        const block = "Use a **fake disk** in [[Notes]].";
+        const from = block.indexOf("fake disk");
+        expect(readerRange(block, "fake disk", cue("fake disk"))).toEqual({ from, to: from + 9 });
+    });
+
+    it.each(["%%draft%% draft", "**draft** and **draft**", "[[draft|Label]]", "[Label](draft)", "dr&#97;ft", "changed"])(
+        "does not expose an unverified replacement in %s", (block) => {
+            expect(readerRange(block, "draft", cue("draft"))).toEqual({ from: 0, to: 0 });
+        },
+    );
+
+    it("refuses a unique literal after an escaped occurrence with the same visible text", () => {
+        const block = "**a\\!b** and **a!b**";
+        expect(readerRange(block, "a!b", cue("a!b"))).toEqual({ from: 0, to: 0 });
+        expect(readerRange(block, "a!b", null)).toEqual({ from: 0, to: 0 });
+    });
+
+    it("never selects a fuzzy navigation result or an invalid offset", () => {
+        const hit = readerRange("Some **bold** word", "bold word", null);
+        expect(hit).toEqual({ from: 7, to: 7 });
+        expect(readerRange("draft", "draft", cue("draft", 1))).toEqual({ from: 0, to: 0 });
+    });
+});
 
 describe("locateText (MODE-03)", () => {
     const doc = ["# Title", "", "The word here.", "", "## Later", "", "Some **bold** word and the word again."].join("\n");

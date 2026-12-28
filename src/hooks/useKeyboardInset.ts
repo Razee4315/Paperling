@@ -58,14 +58,19 @@ export function useKeyboardInset(): void {
                 visual.scale <= 1.01 && height !== previousHeight;
             previousHeight = height;
             if (baselineWidth !== root.clientWidth || idleResize) {
+                // A direct rotation during adjustResize may omit the
+                // full-height frame. Reuse the previous short edge only
+                // when the axes swapped and the IME was already present.
+                const rotatedWithIme = keyboardOpen && focused && visual.scale <= 1.01 &&
+                    Math.abs(root.clientWidth - baseline) <= 80 && baselineWidth - height >= 120;
+                baseline = rotatedWithIme ? baselineWidth : height;
                 baselineWidth = root.clientWidth;
-                baseline = height;
             } else {
                 // Focus may pass through the body between two fields while
                 // adjustResize still reports the smaller layout. IME-04.
                 baseline = Math.max(baseline, height);
             }
-            const resized = IS_MOBILE && visual.scale <= 1.01 && baseline - height > 120 &&
+            const resized = IS_MOBILE && visual.scale <= 1.01 && baseline - height >= 120 &&
                 (focused || (keyboardOpen && blurTimer !== undefined));
             const open = inset > 0 || resized;
             if (inset === lastInset && keyboardOpen === open) return;

@@ -160,6 +160,13 @@ export default function remarkNoteSyntax() {
     };
 }
 
+// Reader rewrites these links before GFM sees table delimiters. The
+// source table editor needs the same syntax and literal spans. TABLE-11.
+export const WIKILINK_RE = /(!?)\[\[([^\]|]+?)(?:\|([^\]]+))?\]\]/g;
+// One capture group → String.split keeps protected spans at odd indices:
+// code spans, single-line $$…$$ and inline $…$ are literal text, never links.
+export const INLINE_PROTECTED_RE = /(`+[^`]*`+|\$\$[^$]*\$\$|\$[^$\n]+\$)/;
+
 /**
  * Remove `%%comments%%` outside code fences, keeping every newline so source
  * line numbers (scroll sync, task write-back) still line up. An unclosed

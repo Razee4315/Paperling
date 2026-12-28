@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { IS_MOBILE, IS_TOUCH } from "../utils/platform";
 import { useShortcutLabel } from "../hooks/useGlobalShortcuts";
@@ -103,11 +104,18 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onPointerFocu
     // True for the frame after a drop, so tabs snap into their new DOM order
     // instead of animating out of their old shifted positions.
     const [settling, setSettling] = useState(false);
-    const longPressRef = useRef<{ id: string; timer: number; x: number; y: number; fired: boolean } | null>(null);
+    const longPressRef = useRef<{ id: string; timer: number; x: number; y: number } | null>(null);
+    // TABS-31. A WebView may send both a native contextmenu and a
+    // delayed compatibility click after pointerup, in either order.
+    // A new press ends this guard. Keyboard activation stays available.
+    const heldTab = useRef<string | null>(null);
+    // TABS-32. Android can deliver its native menu after pointerup
+    // even when the local timer never fired. Retain a completed tap
+    // until its click or the next press, without keeping a timer alive.
+    const releasedTouch = useRef<string | null>(null);
     const focusedTab = useRef<string | null>(null);
     const returnFocus = useRef<{ id: string; active: string | null; trigger: HTMLElement } | null>(null);
-    // A webview may send click after a hold, or omit it altogether. Suppress
-    // only this release, never the next deliberate tap or an unrelated tab.
+    // A cancelled reorder may still send its release click to the dragged tab.
     const suppressClickRef = useRef<string | null>(null);
     const releaseTimer = useRef<number | undefined>(undefined);
     const settlingFrame = useRef(0);
@@ -248,8 +256,10 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onPointerFocu
     // Touch-only: a held tab opens the same context menu a right-click does on
     // desktop. HTML5 drag-and-drop never fires on touch, so this is the phone's
     // route to the reorder actions ("Move left/right" in the menu).
-    const onPointerDown = (e: React.PointerEvent, id: string, index: number) => {
+    const onPointerDown = (e: React.PointerEvent<HTMLButtonElement>, id: string, index: number) => {
         clearLongPress();
+        heldTab.current = null;
+        releasedTouch.current = null;
         suppressClickRef.current = null;
         window.clearTimeout(releaseTimer.current);
         if (e.pointerType !== "touch") {
@@ -272,13 +282,15 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onPointerFocu
             return;
         }
         if (!onContextMenu) return;
+        const trigger = e.currentTarget;
         const startX = e.clientX;
         const startY = e.clientY;
-        const state = { id, timer: 0, x: startX, y: startY, fired: false };
+        const state = { id, timer: 0, x: startX, y: startY };
         state.timer = window.setTimeout(() => {
             if (longPressRef.current !== state || !tabRefs.current.has(id)) return;
-            state.fired = true;
-            suppressRelease(id);
+            longPressRef.current = null;
+            heldTab.current = id;
+            trigger.focus({ preventScroll: true });
             onContextMenu(id, startX, startY);
         }, LONG_PRESS_MS);
         longPressRef.current = state;
@@ -322,7 +334,7 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onPointerFocu
             return;
         }
         const st = longPressRef.current;
-        if (!st || st.fired) return;
+        if (!st) return;
         if (Math.abs(e.clientX - st.x) > LONG_PRESS_MOVE_PX || Math.abs(e.clientY - st.y) > LONG_PRESS_MOVE_PX) {
             clearLongPress();
         }
@@ -460,7 +472,7 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onPointerFocu
                                 onPointerMove={onPointerMove}
                                 onPointerUp={(e) => {
                                     endMouseDrag(e, true);
-                                    if (longPressRef.current?.fired) suppressRelease(tab.id);
+                                    if (longPressRef.current?.id === tab.id) releasedTouch.current = tab.id;
                                     clearLongPress();
                                 }}
                                 onLostPointerCapture={(e) => { endMouseDrag(e, false); clearLongPress(); }}
@@ -468,7 +480,8 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onPointerFocu
                                 onClick={(e) => {
                                     // Leave modified activation to global shortcuts.
                                     if (!e.detail && (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey)) return;
-                                    // Swallow the tap that follows a fired long-press.
+                                    if (e.detail > 0 && heldTab.current === tab.id) return;
+                                    if (e.detail > 0 && releasedTouch.current === tab.id) releasedTouch.current = null;
                                     if (e.detail > 0 && suppressClickRef.current === tab.id) {
                                         suppressClickRef.current = null;
                                         return;
@@ -483,18 +496,26 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onPointerFocu
                                     if (e.detail > 0) onPointerFocus?.();
                                 }}
                                 onMouseDown={(e) => {
+                                    // A touch desktop can synthesize mousedown before
+                                    // click, dismissing the menu it just opened.
+                                    if (e.button === 0 && heldTab.current === tab.id) {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        return;
+                                    }
                                     // Middle-click closes, like a browser.
                                     if (e.button === 1) { e.preventDefault(); onClose(tab.id); }
                                 }}
                                 onContextMenu={(e) => {
                                     if (!onContextMenu) return;
                                     e.preventDefault();
-                                    if (longPressRef.current?.fired) return;
-                                    if (longPressRef.current) {
-                                        window.clearTimeout(longPressRef.current.timer);
-                                        longPressRef.current.fired = true;
-                                        suppressRelease(tab.id);
+                                    if (heldTab.current === tab.id) return;
+                                    if (longPressRef.current?.id === tab.id || releasedTouch.current === tab.id) {
+                                        clearLongPress();
+                                        releasedTouch.current = null;
+                                        heldTab.current = tab.id;
                                     }
+                                    if (IS_MOBILE || heldTab.current === tab.id) e.currentTarget.focus({ preventScroll: true });
                                     onContextMenu(tab.id, e.clientX, e.clientY);
                                 }}
                                 className="self-stretch flex-auto min-w-0 flex items-center gap-1 pl-2 @[8rem]/strip:gap-2 @[8rem]/strip:pl-3 pr-1 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)]"
@@ -504,7 +525,9 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onPointerFocu
                                 </span>
                                 {/* Reserve one unsaved marker on every tab. The label and
                                     close control stay put through typing, hover and save. TABS-23. */}
-                                <span className={`-mr-1 w-1.5 shrink-0 text-base text-[var(--status-unsaved)] leading-none ${tab.dirty ? "" : "invisible"}`} aria-hidden="true">•</span>
+                                <span data-tab-dirty="" aria-hidden="true"
+                                    className={`-mr-1 shrink-0 w-1.5 h-1.5 rounded-full bg-[var(--status-unsaved)] ${tab.dirty ? "" : "invisible"}`}
+                                />
                                 <span className="truncate text-xs">{tab.label}</span>
                             </button>
                             {/* Keep Close independently named and keyboard reachable. */}
@@ -515,14 +538,13 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onPointerFocu
                                 tabIndex={isActive ? 0 : -1}
                                 aria-label={t("tabBar.closeNamed", { name: tab.label })}
                                 title={t("tabBar.closeNamed", { name: tab.label }) + (tab.dirty ? " · " + t("tabBar.closeDirty") : "")}
-                                className={`shrink-0 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] ${
+                                className={`shrink-0 flex items-center justify-center rounded text-[var(--text-muted)] ${
                                     touchTabs ? "w-11 h-11" : "w-6 h-6 mr-1"
                                 }`}
                             >
-                                <span
-                                    className={`material-symbols-outlined text-[16px] leading-none ${touchTabs || isActive ? "opacity-100" : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100"}`}
-                                    aria-hidden="true"
-                                >close</span>
+                                <CloseIcon size={touchTabs ? 20 : 16}
+                                    className={touchTabs || isActive ? undefined : "opacity-0 group-hover/tab:opacity-100 group-focus-within/tab:opacity-100"}
+                                />
                             </button>
                         </div>
                     );
@@ -535,7 +557,7 @@ function TabBarImpl({ tabs, activeId, closingId, menuId, onSelect, onPointerFocu
                 onClick={onNewTab}
                 aria-label={t("tabBar.newTab")}
                 title={newTabShortcut ? t("tabBar.newTabTitle", { shortcut: newTabShortcut }) : t("tabBar.newTab")}
-                className={`shrink-0 flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors focus-visible:-outline-offset-3 ${
+                className={`chrome-btn shrink-0 flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors focus-visible:-outline-offset-3 ${
                     touchTabs ? "w-11" : "w-9"
                 }`}
             >

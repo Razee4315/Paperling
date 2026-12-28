@@ -188,8 +188,8 @@ describe("list editing (EDIT-03/04/05)", () => {
         expect(handleTab(st("- a", 3), true)).toEqual({ text: "- a", selStart: 3, selEnd: 3 });
     });
 
-    it("Tab outside a list still indents at the caret", () => {
-        expect(handleTab(st("abc", 0), false)).toEqual({ text: "  abc", selStart: 2, selEnd: 2 });
+    it("Tab outside a list inserts spaces at a mid-line caret", () => {
+        expect(handleTab(st("abc", 1), false)).toEqual({ text: "a  bc", selStart: 3, selEnd: 3 });
     });
 });
 
@@ -290,6 +290,15 @@ describe("table navigation (TABLE-08)", () => {
             const text = "| a | b |\n" + separator;
             expect(handleTableTab(st(text, text.indexOf("b")), false)).toBeNull();
         }
+    });
+
+    it("appends before a hidden comment instead of tabbing into its text", () => {
+        const table = "| a | b |\n| - | - |\n| 1 | 2 |";
+        const tail = "\n%% draft | keep %%\nSummary | important";
+        const text = table + tail;
+        expect(handleTableTab(st(text, text.indexOf("2")), false)?.text).toBe(table + "\n|  |  |" + tail);
+        expect(handleTableTab(st(text, text.indexOf("draft")), false)).toBeNull();
+        expect(handleTableTab(st(text, text.indexOf("Summary")), false)).toBeNull();
     });
 
     it("adds a row before a heading instead of moving into its pipe text", () => {

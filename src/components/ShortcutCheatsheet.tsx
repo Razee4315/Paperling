@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { useEffect, useRef, useState } from "react";
 import { attachFocusTrap, dismissOnEscape } from "../utils/focusTrap";
 import { formatShortcut, formatAliases, withMod, aiShortcutLabel, isMac } from "../config/keybindings";
@@ -239,9 +240,9 @@ export function ShortcutCheatsheet({ isOpen, onClose }: ShortcutCheatsheetProps)
                     <button
                         onClick={onClose}
                         aria-label={t("shortcuts.close")}
-                        className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
+                        className="panel-close w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
                     >
-                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                        <CloseIcon />
                     </button>
                 </div>
 

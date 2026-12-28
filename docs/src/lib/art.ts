@@ -5,7 +5,7 @@ import type { ImageMetadata } from "astro";
 import iconSplitView from "../assets/mascot/icon-split-view.png";
 import iconMath from "../assets/mascot/icon-math.png";
 import iconPencil from "../assets/mascot/icon-pencil.png";
-import iconSparkles from "../assets/mascot/icon-sparkles.png";
+import iconPaperPlane from "../assets/mascot/icon-paper-plane.png";
 import iconFolder from "../assets/mascot/icon-folder.png";
 import iconExportPdf from "../assets/mascot/icon-export-pdf.png";
 import iconSlash from "../assets/mascot/icon-slash.png";
@@ -21,10 +21,6 @@ import iconLock from "../assets/mascot/icon-lock.png";
 import iconClock from "../assets/mascot/icon-clock.png";
 import iconMagnifier from "../assets/mascot/icon-magnifier.png";
 
-export { default as mascotWave } from "../assets/mascot/mascot-wave.png";
-export { default as mascotRocket } from "../assets/mascot/mascot-rocket.png";
-export { default as mascotPaint } from "../assets/mascot/mascot-paint.png";
-export { default as mascotJuggle } from "../assets/mascot/mascot-juggle.png";
 export { default as mascotCrumpled } from "../assets/mascot/mascot-crumpled.png";
 
 /** One icon per feature page, keyed by the slugs in site.ts. */
@@ -32,7 +28,7 @@ export const featureIcons: Record<string, ImageMetadata> = {
   "live-preview": iconSplitView,
   "math-and-diagrams": iconMath,
   "focused-writing": iconPencil,
-  "ai-assistant": iconSparkles,
+  "ai-assistant": iconPaperPlane,
   "local-files": iconFolder,
   export: iconExportPdf,
 };

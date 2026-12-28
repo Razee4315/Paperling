@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, memo } from "react";
 import { createPortal } from "react-dom";
 import { useTheme } from "../context/ThemeContext";
@@ -709,10 +710,10 @@ function MermaidBlockImpl({ code, sourceLine, sourceEndLine }: MermaidBlockProps
                                     ref={fsCloseRef}
                                     type="button"
                                     aria-label={t("mermaid.closeFullscreenAria")}
-                                    className="w-8 h-8 flex items-center justify-center rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                    className="panel-close w-8 h-8 flex items-center justify-center rounded-md border border-[var(--border)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                                     onClick={() => setFullscreen(false)}
                                 >
-                                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                                    <CloseIcon />
                                 </button>
                             </div>
                             <div className="w-full h-full p-2">

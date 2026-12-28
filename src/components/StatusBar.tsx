@@ -82,7 +82,9 @@ function StatusBarImpl({
     const hasSelection = selectionLength > 0;
     const saved = hasPath && isSaved;
     const status = !hasPath && isSaved ? t("statusBar.notSaved") : saved ? t("statusBar.saved") : t("statusBar.unsaved");
-    const saveLabel = !hasPath ? t("statusBar.firstSave") : saved ? t("statusBar.fileSaved") : t("statusBar.fileUnsavedSaveNow");
+    // Put the visible status first, even when translated words do not
+    // have space boundaries. Keep the separate icon-only phone label.
+    const saveLabel = saved ? status : `${status} — ${!hasPath ? t("statusBar.firstSave") : t("common.save")}`;
     const filesShortcut = formatShortcut("toggleFileExplorer");
     const tocShortcut = formatShortcut("toggleTOC");
     return (

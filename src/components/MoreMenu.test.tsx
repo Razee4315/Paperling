@@ -39,6 +39,21 @@ afterEach(() => {
     vi.useRealTimers();
 });
 
+it('shows a history destination without offering Print for an HTML page', () => {
+    const back = vi.fn();
+    const trigger = openMenu({ onPrint: undefined, history: [
+        { icon: 'arrow_back', label: 'Go back', target: 'Draft.md:12', shortcut: '', run: back },
+        { icon: 'arrow_forward', label: 'Go forward', shortcut: '', run: vi.fn() },
+    ] });
+    expect(trigger).toHaveAttribute('title', 'Options');
+    expect(screen.queryByRole('menuitem', { name: /Print|Go forward/ })).toBeNull();
+    const item = screen.getByRole('menuitem', { name: 'Go back' });
+    expect(item).toHaveAccessibleDescription('Draft.md:12');
+    expect(item).toHaveTextContent('Draft.md:12');
+    fireEvent.click(item);
+    expect(back).toHaveBeenCalledOnce();
+});
+
 describe('Options recent files (CHROME-06, PR #282)', () => {
     it('keeps the submenu open when a normal mouse click follows hover', () => {
         openMenu();
@@ -183,44 +198,51 @@ describe('Options recent files (CHROME-06, PR #282)', () => {
         expect(screen.queryByRole('menu', { name: 'Recent files' })).toBeNull();
     });
 
-    it('clamps the fly-out when neither side fits and adapts on resize', () => {
+    it('uses a single scrolling menu when neither side fits and preserves focus across resizes', () => {
         vi.stubGlobal('innerWidth', 600);
         vi.stubGlobal('innerHeight', 400);
         openMenu();
         const row = recent().parentElement!;
         vi.spyOn(row, 'getBoundingClientRect').mockReturnValue({ left: 180, right: 410, top: 90, height: 32 } as DOMRect);
         const menu = openRecent();
-        expect(menu).toHaveClass('fixed');
-        expect(menu.style.left).toBe('8px');
-        expect(menu.style.width).toBe('288px');
-        expect(menu.style.top).toBe('122px');
-        expect(menu.style.maxHeight).toBe('270px');
+        const file = within(menu).getAllByRole('menuitem')[0];
+        expect(file).toHaveFocus();
+        expect(menu).toHaveClass('recent-inline');
+        expect(menu.style.left).toBe('');
         vi.stubGlobal('innerWidth', 1000);
         fireEvent(window, new Event('resize'));
         expect(menu.style.left).toBe('414px');
         expect(menu.style.top).toBe('90px');
         vi.stubGlobal('innerWidth', 260);
         fireEvent(window, new Event('resize'));
-        expect(menu.style.width).toBe('244px');
-        expect(menu.style.left).toBe('8px');
+        expect(menu).toHaveClass('recent-inline');
+        expect(menu.style.width).toBe('');
+        expect(file).toHaveFocus();
     });
 
-    it('anchors even a single recent file to the top of the row when opening upward', () => {
-        localStorage.clear();
-        addRecentFile('/notes/only.md', 'only.md');
+    it('keeps compact commands still on hover and expands Recent on request', () => {
         vi.stubGlobal('innerWidth', 480);
-        vi.stubGlobal('innerHeight', 300);
         openMenu();
         const row = recent().parentElement!;
         vi.spyOn(row, 'getBoundingClientRect').mockReturnValue({ left: 180, right: 410, top: 195, height: 32 } as DOMRect);
-        const menu = openRecent();
-        expect(menu.style.bottom).toBe('105px');
-        expect(menu.style.top).toBe('');
-        expect(menu.style.maxHeight).toBe('187px');
-        vi.stubGlobal('innerHeight', 600);
-        fireEvent(window, new Event('resize'));
-        expect(menu.style.top).toBe('227px');
-        expect(menu.style.bottom).toBe('');
+        fireEvent.mouseEnter(row);
+        expect(screen.queryByRole('menu', { name: 'Recent files' })).toBeNull();
+        fireEvent.click(recent());
+        const menu = screen.getByRole('menu', { name: 'Recent files' });
+        expect(menu).toHaveClass('recent-inline');
+        fireEvent.mouseLeave(row);
+        fireEvent.scroll(screen.getByRole('menu', { name: 'Options' }));
+        expect(menu).toBeInTheDocument();
+        fireEvent.click(recent());
+        expect(menu).not.toBeInTheDocument();
+        expect(recent()).toHaveFocus();
+        for (const key of ['Enter', ' ']) {
+            openRecent();
+            recent().focus();
+            fireEvent.keyDown(recent(), { key });
+            expect(screen.queryByRole('menu', { name: 'Recent files' })).toBeNull();
+            expect(recent()).toHaveFocus();
+        }
     });
 
     it('remeasures after a resize finishes moving the title-bar controls', () => {
@@ -239,10 +261,10 @@ describe('Options recent files (CHROME-06, PR #282)', () => {
         const menu = openRecent();
         fireEvent(window, new Event('resize'));
         // The responsive toolbar moves after the resize listener has run.
-        bounds.mockReturnValue({ left: 130, right: 360, top: 70, height: 32 } as DOMRect);
+        bounds.mockReturnValue({ left: 310, right: 540, top: 70, height: 32 } as DOMRect);
         act(() => frame?.(0));
-        expect(menu.style.left).toBe('8px');
-        expect(menu.style.top).toBe('102px');
+        expect(menu.style.left).toBe('18px');
+        expect(menu.style.top).toBe('70px');
         fireEvent(window, new Event('resize'));
         fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
         expect(cancel).toHaveBeenCalledWith(42);

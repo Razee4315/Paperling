@@ -14,6 +14,7 @@ on:
       - "package.json"
       - "src/config/keybindings.ts"
       - "src/i18n/locale.ts"
+      - "src/utils/platform.ts"
       - "src/index.css"
   workflow_dispatch:
 

@@ -43,21 +43,17 @@ describe("review find against a real unifiedMergeView", () => {
         const state = reviewState("keep\nremoveme\n", "keep\n");
         const { regions, original } = regionsOf(state);
 
-        expect(regions.length).toBeGreaterThan(0);
-        // Every region must slice to text that really is in the original.
-        for (const r of regions) {
-            expect(original.slice(r.fromA, r.toA).length).toBeGreaterThan(0);
-            expect(original).toContain(original.slice(r.fromA, r.toA));
-        }
-        // And the removed word must be inside one of them.
-        const removedText = regions.map((r) => original.slice(r.fromA, r.toA)).join("");
-        expect(removedText).toContain("removeme");
+        expect(regions).toHaveLength(1);
+        const [{ fromA, toA }] = regions;
+        expect(fromA).toBe("keep\n".length);
+        expect(original.slice(fromA, toA).replace(/\n$/, "")).toBe("removeme");
     });
 
     it("region anchors are valid positions in the live document", () => {
         const state = reviewState("a\nb\nc\n", "a\nZ\nc\n");
         const { regions } = regionsOf(state);
 
+        expect(regions.length).toBeGreaterThan(0);
         for (const r of regions) {
             expect(r.anchor).toBeGreaterThanOrEqual(0);
             expect(r.anchor).toBeLessThanOrEqual(state.doc.length);
@@ -106,7 +102,7 @@ describe("review find against a real unifiedMergeView", () => {
     });
 
     it("never offers removed matches to replace", () => {
-        const original = "target gone\n";
+        const original = "archived target\n";
         const proposed = "target here\n";
         const state = reviewState(original, proposed);
         const { regions, original: orig } = regionsOf(state);
@@ -115,14 +111,12 @@ describe("review find against a real unifiedMergeView", () => {
             caseSensitive: false,
             regex: false,
         });
-        const offsets = replaceableOffsets(matches);
-
-        // Every replaceable offset must actually point at the query in the DOC.
-        const doc = state.doc.toString();
-        for (const off of offsets) {
-            expect(doc.slice(off, off + "target".length).toLowerCase()).toBe("target");
-        }
-        expect(offsets.length).toBe(matches.filter((m) => m.side === "doc").length);
+        // Deliberately different coordinates make a reversed side filter observable.
+        expect(matches).toMatchObject([
+            { side: "deleted", from: original.indexOf("target") },
+            { side: "doc", from: proposed.indexOf("target") },
+        ]);
+        expect(replaceableOffsets(matches)).toEqual([proposed.indexOf("target")]);
     });
 
     it("produces no regions when the proposal only adds text", () => {
@@ -141,6 +135,7 @@ describe("review find against a real unifiedMergeView", () => {
             caseSensitive: false,
             regex: false,
         });
+        expect(matches.map((m) => m.side).sort()).toEqual(["deleted", "doc"]);
         const anchors = matches.map((m) => m.anchor);
         expect(anchors).toEqual([...anchors].sort((a, b) => a - b));
     });

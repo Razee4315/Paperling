@@ -417,14 +417,19 @@ function inlineImageEnd(text: string, start: number, opener: string): number {
 const imagePunctuation = new Map([
     ["&colon;", ":"], ["&sol;", "/"], ["&plus;", "+"], ["&equals;", "="],
     ["&comma;", ","], ["&semi;", ";"], ["&percnt;", "%"], ["&period;", "."],
-    ["&lowbar;", "_"],
+    ["&lowbar;", "_"], ["&Tab;", ""], ["&NewLine;", ""],
 ]);
-const imageEntity = /&(?:#[0-9]{1,7}|#[xX][a-fA-F0-9]{1,6}|colon|sol|plus|equals|comma|semi|percnt|period|lowbar);/g;
+// HTML numeric references can have extra leading zeroes and no semicolon.
+// Consume the complete digit run, even when it is outside the ASCII range.
+const imageEntity = /&(?:#(?:[0-9]+|[xX][a-fA-F0-9]+);?|(?:colon|sol|plus|equals|comma|semi|percnt|period|lowbar|Tab|NewLine);)/g;
 
 function imageCharacter(token: string): string {
     if (token[1] !== "#") return imagePunctuation.get(token) ?? token;
     const hex = token[2] === "x" || token[2] === "X";
-    const code = parseInt(token.slice(hex ? 3 : 2, -1), hex ? 16 : 10);
+    const code = parseInt(token.slice(hex ? 3 : 2), hex ? 16 : 10);
+    // A URL parser discards these characters. Only normalize the scanner's
+    // view. Source spans are always reconstructed from the original note.
+    if (code === 9 || code === 10 || code === 13) return "";
     const ch = code < 128 ? String.fromCharCode(code) : "";
     return /[a-z0-9:/+._=,;%-]/i.test(ch) ? ch : token;
 }
@@ -440,31 +445,65 @@ function* embeddedImages(text: string): Generator<[number, number]> {
     const references = text.matchAll(imageEntity);
     let next = references.next();
     let extra = 0;
-    const toSource = (offset: number) => {
-        while (!next.done && next.value.index! < offset + extra) {
+    const toSource = (offset: number, start: boolean) => {
+        while (!next.done && next.value.index! <= offset + extra) {
             const token = next.value[0];
-            extra += token.length - imageCharacter(token).length;
+            const length = imageCharacter(token).length;
+            // Zero-width references next to an image belong to the
+            // surrounding prose. Skip them only at the left edge.
+            if (next.value.index! === offset + extra && (!start || length !== 0)) break;
+            extra += token.length - length;
             next = references.next();
         }
         return offset + extra;
     };
-    for (const [left, right] of imageRanges(decoded)) yield [toSource(left), toSource(right)];
+    for (const [left, right] of imageRanges(decoded)) yield [toSource(left, true), toSource(right, false)];
 }
 
 function* imageRanges(text: string): Generator<[number, number]> {
     // Keep source offsets even when Markdown escapes punctuation in the
     // MIME type, parameters, separator or Base64 (for example \/ and \+).
-    const header = /data\\?:image\\?\/[a-z0-9.+\\-]+/gi;
+    const header = /data\\?:image\\?\/[a-z0-9.+\\-]+|=\s*(["'])/gi;
     const parameter = /\s*\\?;\s*[^;,\s"'<>]+/iy;
     const comma = /\s*\\?,/y;
     const bare = /\s*[a-z0-9+/_=%\\-]*/iy;
+    const continuation = /[a-z0-9+/_=%\\-]*/iy;
     const wrapped = /[a-z0-9+/_=%\s\\-]*/iy;
     // A copied data URL may encode a line break as a character reference.
     // Only Base64 permits these breaks. Decoding them in the whole note
     // would introduce false URL boundaries in other destinations.
-    const encodedSpace = /&(?:Tab|NewLine|#0{0,6}9|#0{0,5}(?:10|12|13|32)|#x0{0,5}[9acd]|#x0{0,4}20);/iy;
+    const encodedSpace = /&#(?:0*(?:12|32)(?![0-9])|x0*(?:c|20)(?![0-9a-f]));?/iy;
     let match: RegExpExecArray | null;
     while ((match = header.exec(text)) !== null) {
+        if (match[1]) {
+            // Only fold raw URL whitespace inside a quoted value. Preserve
+            // leading whitespace, both literal and entity-encoded, in prose.
+            let start = header.lastIndex;
+            for (;;) {
+                while (text.charCodeAt(start) <= 32) start++;
+                encodedSpace.lastIndex = start;
+                if (!encodedSpace.test(text)) break;
+                start = encodedSpace.lastIndex;
+            }
+            if (text[start] !== "d" && text[start] !== "D") continue;
+            const end = text.indexOf(match[1], start);
+            if (end < 0) continue;
+            const value = text.slice(start, end);
+            const sep = value.indexOf(",");
+            if (sep < 0) continue;
+            // Require an actual MIME header. A later comma in an ordinary
+            // sentence about data:image/png should not hide that sentence.
+            const mime = value.slice(0, sep + 1).replace(/[\t\r\n]/g, "");
+            const type = /^data:image\/[a-z0-9.+-]+/i.exec(mime);
+            if (!type) continue;
+            parameter.lastIndex = comma.lastIndex = type[0].length;
+            while (parameter.test(mime)) comma.lastIndex = parameter.lastIndex;
+            if (comma.test(mime)) {
+                yield [start, end];
+                header.lastIndex = end + 1;
+            }
+            continue;
+        }
         // Consume parameters one at a time. Repeated escaped separators
         // in an unfinished header must not trigger regexp backtracking.
         let lastParameter = "";
@@ -492,13 +531,16 @@ function* imageRanges(text: string): Generator<[number, number]> {
         } else if (!/;\s*base64\\?$/i.test(lastParameter)) {
             end = inlineImageEnd(text, header.lastIndex, opener);
         } else {
-            const payload = quoted || opener === "(" || opener === "<" ? wrapped : bare;
+            let payload = quoted || opener === "(" || opener === "<" ? wrapped : bare;
             encodedSpace.lastIndex = header.lastIndex;
             do {
                 const start = encodedSpace.lastIndex;
                 payload.lastIndex = start;
                 const data = payload.exec(text)?.[0] ?? "";
                 end = start + data.trimEnd().length;
+                // After an encoded space, a literal separator still
+                // terminates an unquoted value or a bare paragraph.
+                if (payload === bare) payload = continuation;
                 encodedSpace.lastIndex = start + data.length;
             } while (encodedSpace.test(text));
         }

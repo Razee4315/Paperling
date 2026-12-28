@@ -23,6 +23,7 @@ import {
     tEn,
     useI18n,
     type TKey,
+    type TParams,
 } from "./index";
 import { getLocalePreference as storedPreference } from "../utils/persistence";
 
@@ -57,9 +58,32 @@ describe("dictionaries", () => {
         }
     });
 
-    it("has no empty strings and produces non-empty output from plural/template functions", () => {
-        // Problems are collected and asserted once: an expect() per string is
-        // thousands of calls and timed out on a busy Windows runner.
+    it("keeps translations nonempty and includes each value supplied by the caller", () => {
+        // Pass only the arguments each component sends. Distinct totals catch
+        // a repeated match count in place of the file count, in either order.
+        const samples = (...inputs: TParams[]) => inputs.map(params => ({ params, shown: Object.values(params) }));
+        const counts = samples({ count: 0 }, { count: 1 }, { count: 2 }, { count: 65 });
+        const hits = samples({ matches: 0, files: 0 }, { matches: 1, files: 1 },
+            { matches: 2, files: 1 }, { matches: 65, files: 17 });
+        const selection = samples({ selected: 0, total: 1 }, { selected: 1, total: 1 },
+            { selected: 2, total: 7 }, { selected: 65, total: 83 });
+        const byKey: Partial<Record<TKey, typeof counts>> = {
+            "search.matchesIn": hits,
+            "search.replacedMatches": hits,
+            "statusBar.selectedWords": selection,
+            "statusBar.selectedWordsAria": selection,
+            "statusBar.selectionTitle": samples({ words: 0, chars: 1 }, { words: 1, chars: 5 },
+                { words: 2, chars: 9 }, { words: 65, chars: 278 }),
+            "statusBar.encodingAria": samples({ encoding: "Windows-1252" }, { encoding: "UTF-16 LE" }),
+            "statusBar.readingTime": [
+                { params: { min: 0 }, shown: [1] },
+                { params: { min: 0.25 }, shown: [1] }, // less than one minute
+                ...samples({ min: 1 }, { min: 2 }),
+                { params: { min: 65 }, shown: [1, 5] },
+                { params: { min: 120 }, shown: [2] },
+            ],
+        };
+        // Keep a single assertion across all dictionaries on busy CI runners.
         const problems: string[] = [];
         for (const loc of LOCALES) {
             const dict = DICTS[loc];
@@ -69,10 +93,25 @@ describe("dictionaries", () => {
                     return;
                 }
                 if (typeof node === "function") {
-                    const fn = node as (p: Record<string, string | number>) => string;
-                    for (const n of [0, 1, 2, 65]) {
-                        const out = fn({ count: n, matches: n, files: n, selected: n, total: n, words: n, chars: n, min: n });
-                        if (typeof out !== "string" || out.trim() === "") problems.push(`empty fn output at ${loc}.${path}(${n})`);
+                    const fn = node as (params: TParams) => string;
+                    for (const { params, shown } of byKey[path as TKey] ?? counts) {
+                        const out = fn(params);
+                        if (typeof out !== "string" || !out.trim() || /undefined|NaN|\{[\w.]+\}/.test(out)) {
+                            problems.push(`invalid output at ${loc}.${path}(${JSON.stringify(params)})`);
+                            continue;
+                        }
+                        // Consume whole numbers once. Some locales put files
+                        // first and some status labels use the host's digits.
+                        const digits: string[] = out.match(/\p{Nd}+/gu) ?? [];
+                        for (const value of shown) {
+                            if (typeof value === "string") {
+                                if (out.includes(value)) continue;
+                            } else {
+                                const index = digits.findIndex(n => n === String(value) || n === value.toLocaleString());
+                                if (index !== -1) { digits.splice(index, 1); continue; }
+                            }
+                            problems.push(`missing ${value} at ${loc}.${path}(${JSON.stringify(params)})`);
+                        }
                     }
                     return;
                 }
@@ -85,6 +124,33 @@ describe("dictionaries", () => {
             walk(dict, "");
         }
         expect(problems).toEqual([]);
+    });
+
+    it("keeps folder replacement, Undo and unsaved tab counts in each language", () => {
+        // Function translations bypass the string placeholder check below.
+        // Word boundaries catch errors such as "1 files" matching "1 file".
+        const units = {
+            en: [[/1 file\b/, /1 open tab\b/], [/2 files\b/, /2 open tabs\b/]],
+            de: [[/1 Datei\b/, /1 Tab\b/], [/2 Dateien\b/, /2 Tabs\b/]],
+            es: [[/1 archivo\b/, /1 pestaña\b/], [/2 archivos\b/, /2 pestañas\b/]],
+            fr: [[/1 fichier\b/, /1 onglet\b/], [/2 fichiers\b/, /2 onglets\b/]],
+            "pt-BR": [[/1 arquivo\b/, /1 aba\b/], [/2 arquivos\b/, /2 abas\b/]],
+            ja: [[/1 件のファイル/, /1 個のタブ/], [/2 件のファイル/, /2 個のタブ/]],
+            ko: [[/1개 파일/, /탭 1개/], [/2개 파일/, /탭 2개/]],
+            "zh-CN": [[/1 个文件/, /1 个标签页/], [/2 个文件/, /2 个标签页/]],
+            "zh-TW": [[/1 個檔案/, /1 個分頁/], [/2 個檔案/, /2 個分頁/]],
+        } as const;
+        for (const loc of LOCALES) {
+            changeLocale(loc);
+            units[loc].forEach(([file, tab], index) => {
+                const count = index + 1;
+                for (const key of ["search.stopped", "search.replacedIn", "search.undoAvailable",
+                    "search.undoneIn", "search.undoneSkipped"] as const) {
+                    expect(t(key, { count }), `${loc} ${key}`).toMatch(file);
+                }
+                expect(t("search.openInTabs", { count }), loc).toMatch(tab);
+            });
+        }
     });
 
     it("keeps placeholders identical across languages", () => {

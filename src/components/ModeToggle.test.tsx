@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { disableBinding, formatShortcut, setBindingOverride } from "../config/keybindings";
 import { ModeToggle } from "./ModeToggle";
 
 const platform = vi.hoisted(() => ({ IS_TOUCH: false }));
@@ -11,6 +12,21 @@ vi.mock("../utils/platform", async (original) => ({
 afterEach(cleanup);
 
 describe("mode selection (#232)", () => {
+    it("refreshes the split hint when a shortcut changes without changing views", () => {
+        render(<ModeToggle mode="preview" onSetMode={vi.fn()} />);
+        const split = screen.getByRole("button", { name: "Split view" });
+        const before = split.title;
+        try {
+            act(() => setBindingOverride("toggleSplit", { key: "u", mod: true, shift: true }));
+            expect(split.title).not.toBe(before);
+            expect(split.title).toContain(formatShortcut("toggleSplit"));
+            act(() => disableBinding("toggleSplit"));
+            expect(split.title).toBe("Split view");
+        } finally {
+            act(() => setBindingOverride("toggleSplit", null));
+        }
+    });
+
     it("exposes the active mode and changes mode on click", () => {
         const onSetMode = vi.fn();
         const { rerender } = render(<ModeToggle mode="code" onSetMode={onSetMode} />);

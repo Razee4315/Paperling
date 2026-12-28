@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "./Modal";
 import { normalizeMarkdownFileName } from "../utils/mobileFiles";
-import { downloadsSaveAvailable } from "../utils/nativePicker";
+import { downloadsSaveAvailable, downloadsSaveBusy } from "../utils/nativePicker";
 import { useI18n } from "../i18n";
 
 export interface SaveAsChoice {
@@ -39,25 +39,27 @@ export function SaveAsNameModal({ isOpen, defaultName, notesPath, onConfirm, onN
     const [value, setValue] = useState(defaultName ?? "");
     const inputRef = useRef<HTMLInputElement>(null);
     const downloads = useMemo(() => isOpen && downloadsSaveAvailable(), [isOpen]);
+  const [downloadsError, setDownloadsError] = useState<"downloadsBusy" | "downloadsStartFailed" | null>(null);
 
     // Re-seed each open so a second untitled buffer doesn't inherit the last name.
     useEffect(() => {
         if (isOpen) {
             setValue(defaultName ?? "");
-            // Let the field mount before focusing; the keyboard should come up
-            // right away — naming the note IS the task on this screen.
-            const timer = window.setTimeout(() => {
-                const input = inputRef.current;
-                // Never select over text typed immediately after opening, or
-                // pull focus back from a chosen destination.
-                if (input && document.activeElement === input && input.value === (defaultName ?? "")) input.select();
-            }, 50);
-            return () => window.clearTimeout(timer);
+      setDownloadsError(null);
+            // Modal focuses the field before this parent effect. Select
+            // synchronously so a later tap or caret move always wins.
+            const input = inputRef.current;
+            if (input && document.activeElement === input && input.value === (defaultName ?? "")) input.select();
         }
     }, [isOpen, defaultName]);
 
     const normalized = normalizeMarkdownFileName(value);
     const valid = value.trim().length > 0;
+  const chooseNotes = () => {
+    if (!valid) return;
+    setDownloadsError(null);
+    onConfirm({ destination: "notes", name: normalized });
+  };
     // The filename changes with every keystroke. Describe it on the
     // field and the destination buttons instead of interrupting typing.
     const preview = valid && normalized !== value ? "saveas-filename" : undefined;
@@ -79,25 +81,28 @@ export function SaveAsNameModal({ isOpen, defaultName, notesPath, onConfirm, onN
                 <p id="saveas-description" className="text-sm text-[var(--text-secondary)] mt-1">
                     {t("dialog.saveNoteBody")}
                 </p>
+                <label htmlFor="saveas-name" className="block mt-3 text-sm font-medium text-[var(--text-primary)]">
+                    {t("dialog.noteName")}
+                </label>
                 <input
                     ref={inputRef}
+                    id="saveas-name"
+                    dir="auto"
                     type="text"
                     value={value}
-                    onChange={(e) => { onNameChange?.(); setValue(e.target.value); }}
+                    onChange={(e) => { onNameChange?.(); setDownloadsError(null); setValue(e.target.value); }}
                     onKeyDown={(e) => {
                         // Escape is handled once by Modal. Enter accepting a
                         // conversion candidate must not save the note.
                         if (e.nativeEvent.isComposing || e.keyCode === 229 || e.repeat) return;
                         if (e.key === "Enter" && valid) {
                             e.preventDefault();
-                            onConfirm({ destination: "notes", name: normalized });
+                            chooseNotes();
                         }
                     }}
-                    placeholder={t("dialog.noteName")}
-                    aria-label={t("dialog.noteName")}
                     aria-describedby={preview}
                     enterKeyHint="done"
-                    className="mt-3 w-full px-3 py-2 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded-[var(--radius-md)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    className="mt-1 w-full px-3 py-2 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded-[var(--radius-md)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                 />
                 {preview && (
                     <p id={preview} className="text-xs text-[var(--text-muted)] mt-1.5 break-all">{t("dialog.willSaveAs", { name: normalized })}</p>
@@ -105,7 +110,7 @@ export function SaveAsNameModal({ isOpen, defaultName, notesPath, onConfirm, onN
                 {notesPath && (
                     <div id="saveas-folder" className="mt-3 text-xs text-[var(--text-muted)]">
                         <span className="font-medium text-[var(--text-secondary)]">{t("dialog.notesFolder")}</span>
-                        <code className="block mt-1 px-2 py-1.5 rounded-[var(--radius-sm)] bg-[var(--bg-input)] border border-[var(--border-subtle)] font-mono text-[11px] break-all select-text">
+                        <code className="block mt-1 px-2 py-1.5 rounded-[var(--radius-sm)] bg-[var(--bg-input)] border border-[var(--border-subtle)] font-mono text-xs break-all select-text">
                             {notesPath}
                         </code>
                     </div>
@@ -115,8 +120,13 @@ export function SaveAsNameModal({ isOpen, defaultName, notesPath, onConfirm, onN
                         {t("dialog.downloadsHintBefore")}<span className="font-medium text-[var(--text-secondary)]">{t("dialog.downloads")}</span>{t("dialog.downloadsHintAfter")}
                     </p>
                 )}
+                {downloadsError && (
+                    <p id="saveas-downloads-error" role="alert" className="mt-2 text-sm text-[var(--danger)]">
+                        {t(`fileError.${downloadsError}`)}
+                    </p>
+                )}
             </div>
-            <div className="flex items-center justify-end gap-2 px-5 py-4 bg-[var(--bg-secondary)] border-t border-[var(--border)] flex-wrap">
+            <div className="modal-actions flex items-center justify-end gap-2 px-5 py-4 bg-[var(--bg-secondary)] border-t border-[var(--border)] flex-wrap">
                 <button
                     type="button"
                     onClick={() => onConfirm(null)}
@@ -127,8 +137,19 @@ export function SaveAsNameModal({ isOpen, defaultName, notesPath, onConfirm, onN
                 {downloads && (
                     <button
                         type="button"
-                        aria-describedby={description("saveas-downloads")}
-                        onClick={() => valid && onConfirm({ destination: "downloads", name: normalized })}
+            aria-describedby={description(downloadsError ? "saveas-downloads-error" : "saveas-downloads")}
+            onClick={() => {
+              if (!valid) return;
+              // Export shares the callback. An occupied slot or detached
+              // Activity should not cost the user their chosen filename.
+              const error = !downloadsSaveAvailable() ? "downloadsStartFailed" : downloadsSaveBusy() ? "downloadsBusy" : null;
+              setDownloadsError(error);
+              if (error) {
+                onNameChange?.(); // supersede a pending Notes lookup
+                return;
+              }
+                            onConfirm({ destination: "downloads", name: normalized });
+                        }}
                         disabled={!valid}
                         className="min-h-11 max-w-full px-4 py-2 text-sm font-medium text-[var(--text-secondary)] border border-[var(--border)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                     >
@@ -138,7 +159,7 @@ export function SaveAsNameModal({ isOpen, defaultName, notesPath, onConfirm, onN
                 <button
                     type="button"
                     aria-describedby={description(notesPath ? "saveas-folder" : undefined)}
-                    onClick={() => valid && onConfirm({ destination: "notes", name: normalized })}
+            onClick={chooseNotes}
                     disabled={!valid}
                     className="min-h-11 max-w-full px-4 py-2 text-sm font-medium text-[var(--accent-text)] bg-[var(--accent)] hover:bg-[var(--accent-hover)] rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 >

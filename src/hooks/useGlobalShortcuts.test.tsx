@@ -33,6 +33,7 @@ function makeHandlers(over: Partial<ShortcutHandlers> = {}): ShortcutHandlers {
         openCheatsheet: vi.fn(),
         openPalette: vi.fn(),
         openSettings: vi.fn(),
+        openFind: vi.fn(),
         hasFile: true,
         content: "hello",
         ...over,
@@ -138,29 +139,43 @@ describe("useGlobalShortcuts gating", () => {
         expect(h.handleSaveFile).not.toHaveBeenCalled();
     });
 
-    it("Ctrl+F opens preview find only in reader mode", () => {
-        const h = makeHandlers({ mode: "preview", openPreviewFind: vi.fn() });
+    it("does not route Find to an empty workspace", () => {
+        const h = makeHandlers({ hasFile: false, content: "" });
         render(<Harness handlers={h} />);
         press({ key: "f", ctrlKey: true });
-        expect(h.openPreviewFind).toHaveBeenCalledTimes(1);
+        expect(h.openFind).not.toHaveBeenCalled();
     });
 
-    it("Ctrl+F is left to the editor in code mode", () => {
-        const h = makeHandlers({ mode: "code", openPreviewFind: vi.fn() });
+    it("routes unhandled Find to the shell once and respects a focused editor's choice", () => {
+        const h = makeHandlers();
         render(<Harness handlers={h} />);
-        press({ key: "f", ctrlKey: true });
-        expect(h.openPreviewFind).not.toHaveBeenCalled();
+        const event = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, cancelable: true });
+        event.preventDefault();
+        window.dispatchEvent(event);
+        expect(h.openFind).not.toHaveBeenCalled();
+        expect(fireEvent.keyDown(window, { key: "f", ctrlKey: true })).toBe(false);
+        expect(h.openFind).toHaveBeenCalledOnce();
     });
 
-    it("Ctrl+F outside the focused editor opens the editor's find (FIND-10)", () => {
-        const h = makeHandlers({ mode: "split", openPreviewFind: vi.fn() });
+    it("lets an available workspace handle Find in Files before the first tab opens", () => {
+        const openSearch = vi.fn();
+        const h = makeHandlers({ hasFile: false, content: "", openSearch });
         render(<Harness handlers={h} />);
-        const opened = vi.fn();
-        window.addEventListener("paperling:open-find", opened);
-        press({ key: "f", ctrlKey: true });
-        window.removeEventListener("paperling:open-find", opened);
-        expect(opened).toHaveBeenCalledTimes(1);
-        expect(h.openPreviewFind).not.toHaveBeenCalled();
+        expect(fireEvent.keyDown(window, { key: "f", ctrlKey: true, shiftKey: true })).toBe(false);
+        expect(openSearch).toHaveBeenCalledOnce();
+    });
+
+    it("moves Find from a tab into the document without also opening folder search (FIND-10)", () => {
+        const h = makeHandlers({ openSearch: vi.fn() });
+        render(<><Harness handlers={h} /><button role="tab">Notes.md</button></>);
+        const tab = screen.getByRole("tab");
+        tab.focus();
+        expect(fireEvent.keyDown(tab, { key: "f", ctrlKey: true })).toBe(false);
+        expect(h.openFind).toHaveBeenCalledOnce();
+        expect(h.openSearch).not.toHaveBeenCalled();
+        expect(fireEvent.keyDown(tab, { key: "f", ctrlKey: true, shiftKey: true })).toBe(false);
+        expect(h.openSearch).toHaveBeenCalledOnce();
+        expect(h.openFind).toHaveBeenCalledOnce();
     });
 
     it("triggers cycleTextDirection when bound and ignores disabled shortcuts (#293)", () => {
@@ -330,6 +345,8 @@ describe("keyboard ownership across layers (SHC-19)", () => {
         render(<><Harness handlers={h} /><nav data-panel="left"><button>Files</button></nav></>);
         press({ key: "w", ctrlKey: true });
         fireEvent.keyDown(screen.getByText("Files"), { key: "p", ctrlKey: true });
+        press({ key: "F11" });
+        expect(h.toggleFullscreen).not.toHaveBeenCalled();
         expect(h.closeActiveTab).not.toHaveBeenCalled();
         expect(h.openPalette).not.toHaveBeenCalled();
     });

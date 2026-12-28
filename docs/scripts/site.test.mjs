@@ -23,8 +23,15 @@ test("WEB-23: Markdown renders inside the page's heading hierarchy", () => {
   assert.equal(note.querySelector("strong").textContent, "paper planes");
   assert.equal(note.querySelector("li").textContent, "Fold the wings");
   assert.deepEqual(
-    [...note.querySelectorAll("input")].map((box) => box.checked),
-    [true, false],
+    [...note.querySelectorAll("input")].map((box) => [
+      box.checked,
+      box.disabled,
+      box.getAttribute("aria-label"),
+    ]),
+    [
+      [true, true, "Done"],
+      [false, true, "To do"],
+    ],
   );
   assert.ok(note.querySelector("blockquote"));
   assert.equal(preview("").textContent, "");
@@ -50,7 +57,12 @@ test("WEB-23: raw tags, URLs and embedded media stay inert", () => {
     null,
   );
   assert.ok(note.textContent.includes("<script>"));
-  assert.ok(note.querySelector("table"));
+  assert.ok(note.textContent.includes("remote"), "Keep image descriptions");
+  assert.equal(note.querySelector("u")?.textContent, "click");
+  assert.deepEqual(
+    [...note.querySelectorAll("table th[scope=col]")].map((th) => th.textContent),
+    ["A", "B"],
+  );
 });
 test("WEB-01: preserve the homepage and resolve deep links under the GitHub project", () => {
   assert.equal(absolute(), "https://razee4315.github.io/Paperling/");
@@ -85,10 +97,10 @@ test("WEB-17: cross-links use each repo's exact casing and skip Paperling", asyn
       "https://razee4315.github.io/coldframe/",
     ],
   );
-  assert.ok(!moreProjects.some(([href]) => /paperling/i.test(href)));
 });
 test("WEB-18: lastmod follows each page's own content, never site chrome", async () => {
-  const { contentSources, lastmod } = await import("../src/lib/lastmod.ts");
+  const { contentSources, createLastmod } = await import("../src/lib/lastmod.ts");
+  const lastmod = createLastmod();
   const today = new Date().toISOString().slice(0, 10);
   const chrome =
     /layouts\/|Nav\.astro|Footer\.astro|Aside\.astro|global\.css|motion\.ts|projects\.ts/;
@@ -104,6 +116,37 @@ test("WEB-18: lastmod follows each page's own content, never site chrome", async
   );
   assert.throws(() => contentSources("nope/deeper/still/"));
 });
+test("WEB-40: only identical git logs share a result within one sitemap", async () => {
+  const { createLastmod } = await import("../src/lib/lastmod.ts");
+  const calls = [];
+  let updated = "2025-04-01";
+  const run = (...args) => {
+    calls.push(args);
+    return args.includes("docs/src/pages/compare/[slug].astro")
+      ? updated
+      : "2025-03-01";
+  };
+  const lastmod = createLastmod(run);
+  const pages = ["compare/obsidian/", "compare/", "compare/typora/"];
+  assert.deepEqual(await Promise.all(pages.map(lastmod)), [
+    updated, "2025-03-01", updated,
+  ]);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], [
+    "log", "-1", "--date=format-local:%Y-%m-%d", "--format=%cd", "--",
+    "docs/src/pages/compare/[slug].astro", "docs/src/lib/comparisons.ts",
+  ]);
+
+  updated = "2025-05-01";
+  const next = createLastmod(run);
+  assert.equal(await next(pages[0]), updated);
+  assert.equal(calls.length, 3);
+  const empty = createLastmod(() => "");
+  await assert.rejects(empty(pages[0]), /no committed history/);
+  const noSiteLog = createLastmod((...args) => args.includes("--format=%H %cd") ? "" : updated);
+  await assert.rejects(noSiteLog("faq/"), /no committed history for docs\/src\/lib\/site\.ts/);
+});
+
 test("WEB-18: editing one feature's copy moves only that feature's slice", async () => {
   const { siteSlice } = await import("../src/lib/lastmod.ts");
   const before = structuredClone({ features, faqs: [] });

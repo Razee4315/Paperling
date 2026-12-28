@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useDocumentNavigation } from "./useDocumentNavigation";
 import { t } from "../i18n";
 import {
@@ -119,15 +119,20 @@ export function useFileSession({
     onSaved,
     restoreOnMount = true,
 }: UseFileSessionOptions) {
-  // UPD-07. Set the ref synchronously so even a stat already awaiting a
-  // reply cannot start a write while a discard decision is pending.
+  // CLOSE-07 / UPD-07. An updater, a window close and a tab close own
+  // separate decisions. A synchronous hold also catches a pending stat.
+  // Starting a fresh debounce invalidates that stat even after Cancel.
+  const [resumed, setResumed] = useState(0);
+  const resumeGeneration = useRef(0);
+  const resumeAutosave = useCallback(() => setResumed(++resumeGeneration.current), []);
   const [autosavePaused, setAutosavePaused] = useState(false);
   const autosavePausedRef = useRef(false);
   const pauseAutosave = useCallback((paused: boolean) => {
+    if (autosavePausedRef.current === paused) return;
     autosavePausedRef.current = paused;
     setAutosavePaused(paused);
-  }, []);
-  const autoSaveEnabled = autosavePreferred && !autosavePaused;
+    if (!paused) resumeAutosave();
+  }, [resumeAutosave]);
   const editGeneration = useRef(0);
   const getEditGeneration = useCallback(() => editGeneration.current, []);
 
@@ -144,7 +149,7 @@ export function useFileSession({
   // Bumped on every genuine document swap (tab switch, file open, new file) so
   // the editor can reset its undo history and Ctrl+Z can't reach into the
   // previously-shown document. See CodeEditor's docSwapId effect. TABS-03.
-  const { docSwapId, bumpDocSwap, currentLineRef, requestLine, requestDocumentFocus } = useDocumentNavigation(
+  const { docSwapId, getDocSwapId, bumpDocSwap, currentLineRef, requestLine, requestDocumentFocus } = useDocumentNavigation(
     activeTabId, mode, !isHtmlPath(filePath ?? fileName), currentLine,
   );
   // True while the launch-time file resolution (OS-opened CLI file, then
@@ -162,8 +167,39 @@ export function useFileSession({
   // the same tab. Only the exact question that started it may close a tab.
   const closePrompt = useRef<ClosePrompt | null>(null);
   const setCloseTabPrompt = useCallback((prompt: ClosePrompt | null) => {
+    if (closePrompt.current && !prompt) resumeAutosave();
     closePrompt.current = prompt;
     showClosePrompt(prompt);
+  }, [resumeAutosave]);
+
+  // Save All can hide its question long before its picker or the native
+  // shutdown finishes. Keep the hold through those phases. Only the owner
+  // of the current phase may act on a late reply.
+  type WindowClose = { phase: "prompt" | "saving" | "handoff"; generation: number; current: () => boolean };
+  const [windowClose, commitWindowClose] = useState<WindowClose | null>(null);
+  const windowCloseRef = useRef<WindowClose | null>(null);
+  const setWindowClose = useCallback((phase: WindowClose["phase"] | null) => {
+    const next: WindowClose | null = phase === null ? null : {
+      phase, generation: editGeneration.current, current: () => windowCloseRef.current === next,
+    };
+    if (windowCloseRef.current && !next) resumeAutosave();
+    windowCloseRef.current = next;
+    commitWindowClose(next);
+    return next;
+  }, [resumeAutosave]);
+  const hasPendingClose = useCallback(() => !!windowCloseRef.current || !!closePrompt.current, []);
+  const isHandingOff = useCallback(() => windowCloseRef.current?.phase === "handoff", []);
+  const sessionMounted = useRef(true);
+  const isAutosaveHeld = useCallback((id: string | null) =>
+    !sessionMounted.current || autosavePausedRef.current || !!windowCloseRef.current || closePrompt.current?.id === id, []);
+  const autoSaveEnabled = autosavePreferred && !autosavePaused && !windowClose;
+  useLayoutEffect(() => {
+    sessionMounted.current = true;
+    return () => {
+      sessionMounted.current = false;
+      windowCloseRef.current = null;
+      closePrompt.current = null;
+    };
   }, []);
   const reorderedDuringBoot = useRef(false);
   // Pending disk-conflict choice: the open file changed on disk while the buffer
@@ -191,6 +227,11 @@ export function useFileSession({
   // single-file system (autosave, AI review, external-change) is untouched. TABS-01.
   const tabSeqRef = useRef(0);
   const tabsRef = useRef<TabState[]>([]);
+  // A folder replacement belongs to the loaded document, not just its
+  // path or tab id. Allocate tokens only for open search hits. Switching
+  // tabs, editing and saving in place preserve them. Replacing the
+  // document, closing it or moving it to another path retires them.
+  const bufferOwners = useRef(new Map<string, symbol>());
   // Saving As reserves the destination across prompts, writes, and the
   // final tab update. A delayed open must never replace that draft. TABS-26.
   const pendingTargets = useRef(new Set<string>());
@@ -202,7 +243,6 @@ export function useFileSession({
   const retargets = useRef(new Map<symbol, {
     id: string; source: string | null; stillWanted?: () => boolean;
   }>());
-  const [resumed, setResumed] = useState(0);
   const isReserved = useCallback((id: string, path: string | null) => {
     for (const ticket of retargets.current.values()) {
       if (ticket.id === id && (ticket.source === path || samePath(ticket.source, path)) &&
@@ -218,7 +258,8 @@ export function useFileSession({
     return isWriting(id, path) || isReserved(id, path);
   }, [isReserved, isWriting]);
   const canReuseTab = useCallback((tab: TabState) =>
-    !tab.filePath && !isReserved(tab.id, null) && !manualSaves.current.has(tab.id), [isReserved]);
+    !tab.filePath && closePrompt.current?.id !== tab.id &&
+    !isReserved(tab.id, null) && !manualSaves.current.has(tab.id), [isReserved]);
   const resolvingConflict = useRef<typeof conflictPrompt>(null);
   useEffect(() => {
     // Keep the verified revision while a published copy waits for a
@@ -254,6 +295,7 @@ export function useFileSession({
   // HOT-08: records not yet published as tabs must survive interim backup
   // writes while the active-first launch is still reading background notes.
   const pendingBootBackupsRef = useRef<ReturnType<typeof loadBufferBackups>>([]);
+  const detachedDuringBoot = useRef(false);
   // True when the launch found a saved session but could read none of it, so
   // the empty tab strip is not the user's doing. BOOT-05.
   const sessionUnreadableRef = useRef(false);
@@ -262,6 +304,49 @@ export function useFileSession({
   const awayTabsRef = useRef<SessionTab[]>([]);
   // The ones that were already away last time: read once the start is over.
   const lateTabsRef = useRef<SessionTab[]>([]);
+  // TABS-27. A second open can publish, save and close one file while an
+  // older batch still waits for another. Only that path loses its place.
+  // Register outstanding intentions separately from disk reservations:
+  // a queued drive retry or a drop may not have started reading yet.
+  const pendingOpens = useRef(new Set<Set<string>>());
+  const watchOpens = useCallback((paths: readonly string[]) => {
+    const wanted = new Set(paths.map(pathKey));
+    pendingOpens.current.add(wanted);
+    return {
+      current: (path: string) => sessionMounted.current && wanted.has(pathKey(path)),
+      release: () => { pendingOpens.current.delete(wanted); wanted.clear(); },
+    };
+  }, []);
+  const dismissOpens = useCallback((path: string) => {
+    const key = pathKey(path);
+    for (const wanted of pendingOpens.current) wanted.delete(key);
+    if (bootingRef.current) {
+      // TABS-29. The app may quit before a slow sibling answers. Keep
+      // unseen text, but never let it write to the dismissed path on restart.
+      const pending = pendingBootBackupsRef.current;
+      for (const [index, draft] of pending.entries()) {
+        if (!samePath(draft.filePath, path)) continue;
+        pending[index] = separatePendingBackup(draft);
+        detachedDuringBoot.current = true;
+      }
+      // Normal session persistence waits for the pool. Remove just this
+      // path now, preserving any siblings that have yet to appear.
+      const previous = getSession();
+      if (previous) {
+        const retained = previous.tabs.filter((tab) => !samePath(tab.path, path));
+        if (retained.length !== previous.tabs.length) {
+          const index = retained.indexOf(previous.tabs[previous.activeIndex]);
+          const activeIndex = index >= 0 ? index : Math.min(previous.activeIndex, retained.length - 1);
+          setSession(retained.length ? { tabs: retained, activeIndex } : null);
+        }
+      }
+    }
+    // An open and a close can share one render. Forget the previous
+    // session's retry even if persistSession never saw the tab open.
+    sessionUnreadableRef.current = false;
+    lateTabsRef.current = lateTabsRef.current.filter((tab) => !samePath(tab.path, path));
+    awayTabsRef.current = awayTabsRef.current.filter((tab) => !samePath(tab.path, path));
+  }, []);
   const activeTabIdRef = useRef<string | null>(null);
   // Stack of recently-closed tabs (path + caret line) for Ctrl+Shift+T. Only
   // saved files are recoverable; untitled buffers aren't pushed. TABS-15.
@@ -274,11 +359,6 @@ export function useFileSession({
   // under a dirty buffer (keyed by pathKey(path) for Windows case-folding). EXT-03.
   const parkedAutosavePathsRef = useRef<Map<string, number>>(null!);
   if (parkedAutosavePathsRef.current === null) parkedAutosavePathsRef.current = new Map();
-  // One-shot "keep mine" records for files whose mtime never comes back usable
-  // (EXT-10): after the user resolves a content-compared conflict with
-  // "keep mine", the next write to that path is granted without re-asking.
-  const keepMineMtimelessRef = useRef<Set<string>>(null!);
-  if (keepMineMtimelessRef.current === null) keepMineMtimelessRef.current = new Set();
   // Monotonic sequence for active-tab navigation / file loads so a slow read
   // that finishes after the user switched tabs appends in the background
   // instead of clobbering live edits.
@@ -307,9 +387,15 @@ export function useFileSession({
   const contentRef = useRef(content);
   const originalContentRef = useRef(originalContent);
   const getLiveNote = useCallback(() => contentRef.current, []);
-  const revealNoteLine = useCallback((path: string | null, line: number, focus = false) => {
+  // The history buttons can be pressed again before React renders the
+  // destination. Read the same synchronous location that tab restore uses.
+  const getNavPosition = useCallback(() => {
+    const path = liveRef.current.filePath;
+    return path ? { path, line: currentLineRef.current } : null;
+  }, [currentLineRef]);
+  const revealNoteLine = useCallback((path: string | null, line: number, focus = false, keepSplit = false) => {
     if (!activeTabIdRef.current || (path === null ? filePathRef.current !== null : !samePath(filePathRef.current, path))) return;
-    if (isHtmlPath(path ?? liveRef.current.fileName)) setMode("code");
+    if (!keepSplit && isHtmlPath(path ?? liveRef.current.fileName)) setMode("code");
     requestLine(line, false, focus);
   }, [requestLine, setMode]);
   const filePathRef = useRef(filePath);
@@ -491,23 +577,29 @@ export function useFileSession({
   const loadFileDirect = useCallback(
     async (
       path: string,
-      { keepEdits = false, prefetched, resolving = false }: {
-        keepEdits?: boolean; prefetched?: FileData; resolving?: boolean;
+      { keepEdits = false, prefetched, resolving = false, dropSequence, onShown }: {
+        keepEdits?: boolean; prefetched?: FileData; resolving?: boolean; dropSequence?: number;
+        onShown?: () => void;
       } = {},
     ): Promise<boolean> => {
       const outgoing = filePathRef.current;
       const startMtime = knownMtimeRef.current;
       const startId = activeTabIdRef.current;
       const token = idleWriteToken();
-      const mySeq = keepEdits ? loadSeqRef.current : ++loadSeqRef.current;
+      const mySeq = keepEdits ? loadSeqRef.current : (dropSequence ?? ++loadSeqRef.current);
       // Preserve the file we're leaving in its tab before overwriting live state.
       snapshotActiveTab();
       const release = reserveReads([path]);
+      const opening = watchOpens([path]);
       loadingCountRef.current += 1;
       setIsLoading(true);
       try {
         if (pendingTargets.current.has(pathKey(path))) return false;
         const fileData = prefetched ?? (await readTextFile<FileData>(path, { probe: true }));
+        if (!opening.current(path)) {
+          if (keepEdits) throw new Error("Reload superseded");
+          return false;
+        }
         if (pendingTargets.current.has(pathKey(fileData.path))) return false;
         if (failedReloadRef.current === pathKey(path)) failedReloadRef.current = null;
         // The user left this file while the watcher's reload was reading it.
@@ -537,7 +629,9 @@ export function useFileSession({
         // A newer navigation/open/new-file/tutorial landed while this read was
         // in flight: append cleanly as a background tab instead of stealing
         // focus or clobbering the active tab's live edits.
-        if (!keepEdits && mySeq !== loadSeqRef.current) {
+        // TABS-29. The newer tab may already have closed. An undismissed
+        // read needs a visible owner when there is no foreground tab left.
+        if (!keepEdits && mySeq !== loadSeqRef.current && activeTabIdRef.current !== null) {
           addRecentFile(fileData.path, fileData.name);
           const existing = findTabByPath(tabsRef.current, fileData.path);
           if (!existing) {
@@ -551,6 +645,7 @@ export function useFileSession({
         const opened = findTabByPath(tabsRef.current, fileData.path);
         if (!keepEdits && !resolving && opened) {
           activateTab(opened.id);
+          onShown?.();
           return false;
         }
         adoptOpenedVersion(fileData.path, fileData);
@@ -586,6 +681,7 @@ export function useFileSession({
         // otherwise open a new one. Either way it becomes active. TABS-01.
         const existing = findTabByPath(tabsRef.current, fileData.path);
         if (existing) {
+          bufferOwners.current.delete(existing.id);
           commitTabs(tabsRef.current.map((tab) => (tab.id === existing.id ? { ...tab, ...loaded } : tab)));
           setActiveTab(existing.id);
         } else {
@@ -609,6 +705,7 @@ export function useFileSession({
           requestLine(1, true);
         }
         if (!samePath(outgoing, fileData.path) && getOpenInReader()) setMode("preview");
+        onShown?.();
       } catch (error) {
         // The watcher must hear that nothing was reloaded. It used to record
         // the new mtime anyway (and toast "reloaded"), so a file another
@@ -616,6 +713,12 @@ export function useFileSession({
         // to date, and the next save overwrote the external edit without
         // asking. Rejecting keeps the old mtime: the next check retries, and a
         // save before then raises the conflict. EXT-19.
+        if (!opening.current(path)) {
+          // A false reload result requests a conflict. The old tab is gone
+          // even if the user reopened its path with the same timestamp.
+          if (keepEdits) throw error;
+          return false;
+        }
         if (keepEdits) {
           if (error instanceof Error && error.message === "Reload superseded") throw error;
           if (samePath(filePathRef.current, path) && failedReloadRef.current !== pathKey(path)) {
@@ -628,13 +731,14 @@ export function useFileSession({
         console.error("Failed to load file:", error);
         showToast(describeFileError(error, path, "open"), "error");
       } finally {
+        opening.release();
         release();
         loadingCountRef.current = Math.max(0, loadingCountRef.current - 1);
         if (loadingCountRef.current === 0) setIsLoading(false);
       }
       return true;
     },
-    [activateTab, bumpDocSwap, canReuseTab, clearReview, commitLive, commitTabs, newTabId, requestLine, reserveReads, setActiveTab, setConflictPrompt, setMode, showToast, snapshotActiveTab],
+    [activateTab, bumpDocSwap, canReuseTab, clearReview, commitLive, commitTabs, newTabId, requestLine, reserveReads, setActiveTab, setConflictPrompt, setMode, showToast, snapshotActiveTab, watchOpens],
   );
 
   // Open a file: if it's already in a tab, just switch to it (preserving any
@@ -648,15 +752,48 @@ export function useFileSession({
       const existing = findTabByPath(tabsRef.current, path);
       if (existing) activateTab(existing.id);
       else {
-        const read = loadFileDirect(path);
-        const sequence = loadSeqRef.current;
-        await read;
-        if (sequence !== loadSeqRef.current) return false;
+        // TABS-29. An older open can legitimately fill an empty window.
+        // Acknowledge only its actual activation, never a background result
+        // or a different request that happened to open the same path.
+        let shownAt: number | undefined;
+        await loadFileDirect(path, { onShown: () => { shownAt = loadSeqRef.current; } });
+        if (shownAt !== loadSeqRef.current) return false;
       }
       return samePath(filePathRef.current, path);
     },
     [activateTab, loadFileDirect],
   );
+
+  // Keep the order of a multi-file drop, but take its navigation position
+  // before the first get_file_info. A later link or tab switch keeps focus.
+  const beginDocumentDrop = useCallback((paths: readonly string[]) => {
+    const opening = watchOpens(paths);
+    let sequence = paths.length ? ++loadSeqRef.current : loadSeqRef.current;
+    // TABS-28. All images belong to the note under the original drop.
+    // A tab switch (even away and back) or a document earlier in this
+    // batch can swap the live buffer before React renders the new tab.
+    const imageOrigin = {
+      activeTabId: activeTabIdRef.current, filePath: liveRef.current.filePath,
+      docSwapId: getDocSwapId(), reviewing: reviewActiveRef.current,
+    };
+    return {
+      imageOrigin,
+      canInsertImage: () => sessionMounted.current && !isHandingOff() && !imageOrigin.reviewing && !reviewActiveRef.current &&
+        activeTabIdRef.current === imageOrigin.activeTabId && getDocSwapId() === imageOrigin.docSwapId &&
+        liveRef.current.filePath === imageOrigin.filePath,
+      release: opening.release,
+      open: async (path: string) => {
+        if (!opening.current(path) || isHandingOff()) return;
+        const tab = findTabByPath(tabsRef.current, path);
+        if (!tab) {
+          await loadFileDirect(path, { dropSequence: sequence });
+        } else if (sequence === loadSeqRef.current) {
+          activateTab(tab.id);
+          sequence = loadSeqRef.current;
+        }
+      },
+    };
+  }, [activateTab, getDocSwapId, isHandingOff, loadFileDirect, watchOpens]);
 
   // Reopen the most recently closed (saved) tab, restoring its caret line. TABS-15.
   const reopenClosedTab = useCallback(async () => {
@@ -688,7 +825,9 @@ export function useFileSession({
     (id: string) => {
       // Remember saved tabs so Ctrl+Shift+T can reopen them. TABS-15.
       const closing = tabsRef.current.find((tab) => tab.id === id);
+      bufferOwners.current.delete(id);
       if (closing?.filePath) {
+        dismissOpens(closing.filePath);
         const isActiveClosing = id === activeTabIdRef.current;
         closedTabsRef.current.push({
           path: closing.filePath,
@@ -705,6 +844,7 @@ export function useFileSession({
       if (!isActive) return;
       const target = nextId ? remaining.find((tab) => tab.id === nextId) : undefined;
       if (target) {
+        loadSeqRef.current++;
         setActiveTab(target.id);
         applyTabToLive(target);
       } else {
@@ -724,13 +864,14 @@ export function useFileSession({
         setLastFile(null);
       }
     },
-    [applyTabToLive, bumpDocSwap, clearReview, commitLive, commitTabs, setActiveTab, setConflictPrompt],
+    [applyTabToLive, bumpDocSwap, clearReview, commitLive, commitTabs, dismissOpens, setActiveTab, setConflictPrompt],
   );
 
   // Close a tab. A clean tab closes immediately; a dirty one opens the
   // Save / Discard / Cancel dialog (TABS-05).
   const closeTab = useCallback(
     (id: string) => {
+      if (hasPendingClose()) return;
       const tab = tabsRef.current.find((entry) => entry.id === id);
       if (!tab) return;
       // CLOSE-06. Undo may currently match the old baseline while a
@@ -752,7 +893,7 @@ export function useFileSession({
       }
       finalizeCloseTab(id);
     },
-    [finalizeCloseTab, isSaving, setCloseTabPrompt, showToast],
+    [finalizeCloseTab, hasPendingClose, isSaving, setCloseTabPrompt, showToast],
   );
 
   // Shared pre-write disk guard: returns null when safe to write, or the
@@ -762,8 +903,11 @@ export function useFileSession({
     path: string,
     known = knownMtimeRef.current,
     original = originalContentRef.current,
+    isCurrent?: () => boolean,
   ): Promise<number | null> => {
+    if (isCurrent && !isCurrent()) return 0;
     const info = await statBeforeWrite(path);
+    if (isCurrent && !isCurrent()) return 0;
     // Our own newer write; an OLDER one of ours means the file was rolled
     // back, which the content comparison below still has to judge. EXT-17.
     if (info.ours && info.modified >= known) return null;
@@ -771,10 +915,10 @@ export function useFileSession({
     if (decision.kind === "unchanged") return null;
     if (decision.kind === "changed") return decision.diskMtime;
     if (typeof original !== "string") return null;
-    if (keepMineMtimelessRef.current.has(pathKey(path))) {
-      keepMineMtimelessRef.current.delete(pathKey(path));
-      return null;
-    }
+    // EXT-10 / CLOSE-07. Keep mine already adopted the reviewed disk
+    // content as the baseline. Compare it again without a timestamp.
+    // A cancelled stat cannot consume approval, and a subsequent change
+    // gets its own question even when the shell provides no revision.
     const disk = await readTextFile<{ content: string }>(path, { recordHistory: false }).catch(() => null);
     // Not readable is not the same as unchanged: ask before writing over it. EXT-24.
     if (disk === null || typeof disk.content !== "string") return info.modified;
@@ -804,7 +948,7 @@ export function useFileSession({
       if (!data?.filePath) return null;
       let newer: number | null;
       try {
-        newer = await diskChangedSince(data.filePath, data.knownMtime, data.originalContent);
+        newer = await diskChangedSince(data.filePath, data.knownMtime, data.originalContent, isCurrent);
       } catch (error) {
         if (isCurrent && !isCurrent()) return 0;
         showToast(describeFileError(error, data.filePath, "save"), "error");
@@ -826,10 +970,10 @@ export function useFileSession({
     const name = savedPath.replace(/\\/g, "/").split("/").pop() || "Untitled";
     const previous = tabsRef.current.find((tab) => tab.id === tabId)?.filePath;
     if (previous && !samePath(previous, savedPath)) {
+      bufferOwners.current.delete(tabId);
+      dismissOpens(previous);
       parkedAutosavePathsRef.current.delete(pathKey(previous));
-      keepMineMtimelessRef.current.delete(pathKey(previous));
     }
-    keepMineMtimelessRef.current.delete(pathKey(savedPath));
     parkedAutosavePathsRef.current.delete(pathKey(savedPath));
     commitTabs(
       tabsRef.current.map((tab) =>
@@ -861,7 +1005,7 @@ export function useFileSession({
       setLastFile(savedPath);
     }
     addRecentFile(savedPath, name);
-  }, [commitLive, commitTabs, setConflictPrompt]);
+  }, [commitLive, commitTabs, dismissOpens, setConflictPrompt]);
 
   // One path for ordinary saves, Save As, Save All and Save-and-close.
   // Validate both ends after every prompt. In particular, NEVER remove a tab
@@ -876,6 +1020,7 @@ export function useFileSession({
 
   const saveTabToPath = useCallback(async (
     tabId: string, originalPath: string | null, path: string, text: string, viaDownloads = false,
+    stillWanted?: () => boolean,
   ): Promise<boolean> => {
     const key = pathKey(path);
     const same = samePath(path, originalPath);
@@ -885,7 +1030,8 @@ export function useFileSession({
       return !!tab && (tab.filePath === originalPath || samePath(tab.filePath, originalPath));
     };
     const inUse = () => tabsRef.current.some((tab) => tab.id !== tabId && samePath(tab.filePath, path));
-    if (!stillOurs()) return false;
+    const approved = () => !stillWanted || stillWanted();
+    if (!approved() || !stillOurs()) return false;
     // A second Ctrl+S must not write to the source or disown a successful
     // Save As while the picker, confirmation or receipt is pending.
     if (!viaDownloads && (downloads.current.has(tabId) || (same && isReserved(tabId, originalPath)))) {
@@ -904,9 +1050,12 @@ export function useFileSession({
     try {
       const guarded = () => same && (parkedAutosavePathsRef.current.has(key) ||
         (tabId === activeTabIdRef.current && conflictPromptRef.current));
-      if (guarded() || (same && await checkTabDiskChanged(tabId, request.isCurrent) !== null)) return false;
-      const target = same || viaDownloads ? {} : await prepareSaveTarget(path);
-      if (!target) return false;
+      // CLOSE-07. Revocation remains effective up to native dispatch.
+      // A completed write must still update the baseline after Cancel.
+      const ownsRequest = () => request.isCurrent() && approved();
+      if (guarded() || (same && await checkTabDiskChanged(tabId, ownsRequest) !== null)) return false;
+      const target = same || viaDownloads ? {} : await prepareSaveTarget(path, false, stillWanted);
+      if (!target || !approved()) return false;
       // Declining a later overwrite must not disown a successful earlier
       // copy. Only supersede that copy after the new target is approved.
       const eligible = () => stillOurs() && !inUse() && !guarded() &&
@@ -919,9 +1068,9 @@ export function useFileSession({
         if (!request.claim()) return false;
       }
       // Validate again when our turn to write arrives. SAVE-14.
-      const isCurrent = () => request.isCurrent() && eligible();
+      const isCurrent = () => ownsRequest() && eligible();
       if (!isCurrent()) {
-        if (request.isCurrent()) showToast(t("toast.editedDuringSave"), "info");
+        if (ownsRequest()) showToast(t("toast.editedDuringSave"), "info");
         return false;
       }
       const mtime = await saveTextFile(path, text, {
@@ -991,9 +1140,11 @@ export function useFileSession({
   // Keep edits made during the write dirty against the published version.
   const writeSelection = useCallback(async (
     tabId: string, originalPath: string | null, selected: string, text: string, defaultName: string,
+    stillWanted?: () => boolean,
   ): Promise<string | null> => {
+    if (stillWanted && !stillWanted()) return null;
     const download = parseDownloadsSentinel(selected);
-    if (download === null) return await saveTabToPath(tabId, originalPath, selected, text) ? selected : null;
+    if (download === null) return await saveTabToPath(tabId, originalPath, selected, text, false, stillWanted) ? selected : null;
     if (isWriting(tabId, originalPath)) {
       showToast(t("toast.saveInProgress"), "info");
       return null;
@@ -1014,6 +1165,7 @@ export function useFileSession({
         showToast(result.error || t("toast.couldNotSaveToDownloads"), "error");
         return null;
       }
+      // Downloads already published the bytes. Always adopt its receipt.
       return await saveTabToPath(tabId, originalPath, result.path, text, true) ? result.path : null;
     } finally {
       downloads.current.delete(tabId);
@@ -1038,7 +1190,7 @@ export function useFileSession({
       // The picker may resolve to the current file. Release only its own
       // reservation so a concurrent copy still protects the source.
       if (reservation && samePath(choice, originalPath)) retargets.current.delete(reservation);
-      const path = await writeSelection(tabId, originalPath, choice, text, defaultName);
+      const path = await writeSelection(tabId, originalPath, choice, text, defaultName, options.stillWanted);
       if (path && options.announce) {
         const name = path.replace(/\\/g, "/").split("/").pop() || path;
         showToast(parseDownloadsSentinel(choice) !== null ? t("toast.savedToDownloadsAs", { name }) : t("toast.fileSaved"), "success");
@@ -1048,10 +1200,10 @@ export function useFileSession({
       if (reservation) {
         retargets.current.delete(reservation);
         // Even cancellation must reschedule a debounce that expired.
-        if (!isReserved(tabId, originalPath)) setResumed((generation) => generation + 1);
+        if (!isReserved(tabId, originalPath)) resumeAutosave();
       }
     }
-  }, [isReserved, promptForPath, showToast, writeSelection]);
+  }, [isReserved, promptForPath, resumeAutosave, showToast, writeSelection]);
 
   // "Save" in the close-tab dialog: persist the tab (prompting a location for an
   // untitled buffer), then close it. Cancel/failure keeps the tab open. TABS-05.
@@ -1098,17 +1250,6 @@ export function useFileSession({
     setCloseTabPrompt(null);
     finalizeCloseTab(prompt.id);
   }, [closeTabPrompt, finalizeCloseTab, getTabSaveData, saveSelection, setCloseTabPrompt, showToast]);
-
-  const handleDiscardCloseTab = useCallback(() => {
-    const prompt = closeTabPrompt;
-    if (prompt !== closePrompt.current) return;
-    if (prompt && isSaving(prompt.id)) {
-      showToast(t("toast.saveInProgress"), "info");
-      return;
-    }
-    setCloseTabPrompt(null);
-    if (prompt) finalizeCloseTab(prompt.id);
-  }, [closeTabPrompt, finalizeCloseTab, isSaving, setCloseTabPrompt, showToast]);
 
   const cancelCloseTab = useCallback(() => {
     if (closePrompt.current === closeTabPrompt) setCloseTabPrompt(null);
@@ -1216,6 +1357,7 @@ export function useFileSession({
         // the OS dialog was last. SAVE-05.
         defaultPath: dirOf(filePathRef.current) ?? lastUsedDirectory(getRecentFiles()) ?? undefined,
       });
+      if (!sessionMounted.current || isHandingOff()) return;
       if (typeof selected === "string") {
         await loadFile(selected);
       } else if (Array.isArray(selected) && selected.length > 0) {
@@ -1235,17 +1377,23 @@ export function useFileSession({
         if (toRead.length > 0) {
           snapshotActiveTab();
           const release = reserveReads(toRead);
+          const opening = watchOpens(toRead);
           loadingCountRef.current += 1;
           setIsLoading(true);
           try {
             const results: PromiseSettledResult<FileData>[] = [];
+            const requested: string[] = [];
             // Bound disk reads on large selections just as on startup.
             for (let i = 0; i < toRead.length; i += 6) {
-              const batch = toRead.slice(i, i + 6).map((p) => readTextFile<FileData>(p, { probe: true }));
-              results.push(...await Promise.allSettled(batch));
+              if (!sessionMounted.current || isHandingOff()) return;
+              const batch = toRead.slice(i, i + 6).filter(opening.current);
+              requested.push(...batch);
+              results.push(...await Promise.allSettled(batch.map((p) => readTextFile<FileData>(p, { probe: true }))));
             }
+            if (!sessionMounted.current || isHandingOff()) return;
             const newTabs: TabState[] = [];
             for (const [index, res] of results.entries()) {
+              if (!opening.current(requested[index])) continue;
               if (res.status === "fulfilled") {
                 const fileData = res.value;
                 if (findTabByPath(tabsRef.current, fileData.path) || findTabByPath(newTabs, fileData.path)) continue;
@@ -1263,7 +1411,7 @@ export function useFileSession({
                 });
               } else {
                 console.error("Failed to load file:", res.reason);
-                showToast(describeFileError(res.reason, toRead[index], "open"), "error");
+                showToast(describeFileError(res.reason, requested[index], "open"), "error");
               }
             }
             if (newTabs.length > 0) {
@@ -1286,17 +1434,23 @@ export function useFileSession({
               }
             }
           } finally {
+            opening.release();
             release();
             loadingCountRef.current = Math.max(0, loadingCountRef.current - 1);
             if (loadingCountRef.current === 0) setIsLoading(false);
           }
         }
-        if (mySeq === loadSeqRef.current) {
+        if (mySeq === loadSeqRef.current || !activeTabIdRef.current) {
           for (let i = uniquePaths.length - 1; i >= 0; i--) {
             const target = findTabByPath(tabsRef.current, uniquePaths[i]);
             if (target) {
               if (target.id !== activeTabIdRef.current) {
-                activateTab(target.id);
+                if (mySeq === loadSeqRef.current) activateTab(target.id);
+                else {
+                  // Filling an empty window must not cancel a newer read.
+                  setActiveTab(target.id);
+                  applyTabToLive(target);
+                }
                 if (getOpenInReader()) setMode("preview");
               }
               break;
@@ -1307,7 +1461,7 @@ export function useFileSession({
     } catch (error) {
       console.error("Failed to open file dialog:", error);
     }
-  }, [activateTab, canReuseTab, commitTabs, loadFile, newTabId, reserveReads, setMode, showToast, snapshotActiveTab]);
+  }, [activateTab, applyTabToLive, canReuseTab, commitTabs, isHandingOff, loadFile, newTabId, reserveReads, setActiveTab, setMode, showToast, snapshotActiveTab, watchOpens]);
 
   // Save As — always prompts for a new path, even if a path is already set.
   const handleSaveAs = useCallback(async () => {
@@ -1398,7 +1552,6 @@ export function useFileSession({
         parkedAutosavePathsRef.current.delete(pathKey(path));
         // The editor still contains mine. Undoing to the OLD baseline is now a dirty edit.
         commitLive({ originalContent: disk.content, knownMtime: disk.modified ?? 0 });
-        if (!disk.modified) keepMineMtimelessRef.current.add(pathKey(path));
         setConflictPrompt(null);
       }
     } catch (error) {
@@ -1466,21 +1619,21 @@ export function useFileSession({
     [canRetrySave, parkRejectedWrite, showToast],
   );
   const activePause = useMemo(() => ({
-    // Renew the debounce after the last overlapping Save As finishes.
-    generation: resumed,
     get current() {
-      return autosavePausedRef.current || activeTabIdRef.current !== activeTabId ||
-        filePathRef.current !== filePath || (!!activeTabId && isReserved(activeTabId, filePath));
+      return resumed !== resumeGeneration.current || isAutosaveHeld(activeTabId) ||
+        conflictPendingRef.current || reviewActiveRef.current ||
+        activeTabIdRef.current !== activeTabId || filePathRef.current !== filePath || contentRef.current !== content ||
+        (!!activeTabId && isReserved(activeTabId, filePath));
     },
-  }), [activeTabId, filePath, isReserved, resumed]);
+  }), [activeTabId, content, filePath, isAutosaveHeld, isReserved, resumed]);
   const autosaveBeforeWrite = useCallback(
-    async (path: string): Promise<boolean> => {
-      if (activePause.current || parkedAutosavePathsRef.current.has(pathKey(path)) || conflictPromptRef.current) return false;
+    async (path: string, isCurrent: () => boolean): Promise<boolean> => {
+      if (!isCurrent() || parkedAutosavePathsRef.current.has(pathKey(path)) || conflictPromptRef.current) return false;
       // Snapshot before waiting in case the active tab switches mid-stat.
       const known = knownMtimeRef.current;
       const original = originalContentRef.current;
-      const newer = await diskChangedSince(path, known, original);
-      if (activePause.current || known !== knownMtimeRef.current || !samePath(path, filePathRef.current)
+      const newer = await diskChangedSince(path, known, original, isCurrent);
+      if (!isCurrent() || known !== knownMtimeRef.current || !samePath(path, filePathRef.current)
         || original !== originalContentRef.current || conflictPromptRef.current || reviewActiveRef.current) return false;
       if (newer === null) return true;
       parkedAutosavePathsRef.current.set(pathKey(path), newer);
@@ -1489,10 +1642,10 @@ export function useFileSession({
       }
       return false;
     },
-    [activePause, diskChangedSince, setConflictPrompt],
+    [diskChangedSince, setConflictPrompt],
   );
   useAutosave({
-    enabled: autoSaveEnabled,
+    enabled: autoSaveEnabled && closeTabPrompt?.id !== activeTabId,
     paused: activePause,
     filePath,
     content,
@@ -1513,11 +1666,10 @@ export function useFileSession({
   // question the active-tab conflict dialog exists to ask. Park the path
   // instead and surface it once; the parking ends when the tab is resolved
   // (Keep-mine / Load-from-disk), reloaded, or closed. EXT-03.
-  // A failed write is said once per file and repeated by itself, like the active
-  // tab's. It used to be swallowed, and nothing tried again until some tab
-  // changed. SAVE-10.
-  const failedBackgroundRef = useRef<Set<string>>(null!);
-  if (failedBackgroundRef.current === null) failedBackgroundRef.current = new Set();
+  // SAVE-10/19. Null marks a transient failure. Keep the last refusal
+  // shown for a terminal one so a different reason still reaches the user.
+  const failedBackgroundRef = useRef<Map<string, string | null>>(null!);
+  if (failedBackgroundRef.current === null) failedBackgroundRef.current = new Map();
   const backgroundFailuresRef = useRef(0);
   const [backgroundRetry, setBackgroundRetry] = useState(0);
   useEffect(() => {
@@ -1534,7 +1686,7 @@ export function useFileSession({
         parkedAutosavePathsRef.current.delete(key);
       }
     }
-    for (const key of failedBackgroundRef.current) {
+    for (const key of failedBackgroundRef.current.keys()) {
       if (!dirtyBackgroundTabs.some((tab) => pathKey(tab.filePath!) === key)) failedBackgroundRef.current.delete(key);
     }
     if (dirtyBackgroundTabs.length === 0) return;
@@ -1550,15 +1702,18 @@ export function useFileSession({
           const tab = dirtyBackgroundTabs[next++];
           const path = tab.filePath!;
           const key = pathKey(path);
-          if (isReserved(tab.id, path) || parkedAutosavePathsRef.current.has(key)) continue;
+          if (isAutosaveHeld(tab.id) || isReserved(tab.id, path) || parkedAutosavePathsRef.current.has(key)) continue;
           const currentBefore = tabsRef.current.find((t) => t.id === tab.id);
           if (!currentBefore || currentBefore.id === activeTabIdRef.current || currentBefore.content !== tab.content) {
             continue;
           }
+          const currentBatch = () => !cancelled && resumed === resumeGeneration.current &&
+            !isAutosaveHeld(tab.id) && !isReserved(tab.id, path);
+          let passedGuard = false;
           try {
-            const newer = await diskChangedSince(path, tab.knownMtime, tab.originalContent);
-            if (cancelled || autosavePausedRef.current) return;
-            if (isReserved(tab.id, path) || parkedAutosavePathsRef.current.has(key)) continue;
+            const newer = await diskChangedSince(path, tab.knownMtime, tab.originalContent, currentBatch);
+            if (cancelled || resumed !== resumeGeneration.current) return;
+            if (isAutosaveHeld(tab.id) || isReserved(tab.id, path) || parkedAutosavePathsRef.current.has(key)) continue;
             const current = tabsRef.current.find((candidate) => candidate.id === tab.id);
             if (!current || current.id === activeTabIdRef.current || !samePath(current.filePath, path)
               || current.content !== tab.content || current.knownMtime !== tab.knownMtime) continue;
@@ -1567,11 +1722,14 @@ export function useFileSession({
               showToast(t("toast.conflictBackground", { name: tab.fileName }), "error");
               continue;
             }
+            // Recheck the same batch after queuing and Android encoding.
+            // A dispatched write still owns its final receipt. CLOSE-07.
             const mtime = await saveTextFile(path, tab.content, {
               background: true, openDocument: true,
               isCurrent: () => {
                 const latest = getTabSaveData(tab.id);
-                return !autosavePausedRef.current && !isReserved(tab.id, path) &&
+                passedGuard = currentBatch();
+                return passedGuard &&
                   !!latest && samePath(latest.filePath, path) && latest.content === tab.content &&
                   !parkedAutosavePathsRef.current.has(key) &&
                   !(tab.id === activeTabIdRef.current && (conflictPendingRef.current || reviewActiveRef.current));
@@ -1593,11 +1751,19 @@ export function useFileSession({
               ),
             );
           } catch (error) {
+            if (!passedGuard && !currentBatch()) continue;
             const latest = getTabSaveData(tab.id);
             if (!latest || !samePath(latest.filePath, path) || latest.content !== tab.content) continue;
+            // SAVE-19. Another tab's retry can revisit a read-only note.
+            // Dedupe only the notice. Always let a revision conflict park it.
+            if (isRevisionConflict(error)) {
+              handleAutosaveError(error, path);
+              continue;
+            }
             const terminal = !canRetrySave(error);
-            if (terminal || !failedBackgroundRef.current.has(key)) {
-              failedBackgroundRef.current.add(key);
+            const notice = terminal ? describeFileError(error, path, "save") : null;
+            if (failedBackgroundRef.current.get(key) !== notice) {
+              failedBackgroundRef.current.set(key, notice);
               handleAutosaveError(error, path);
             }
             if (!terminal && !cancelled && !retryId) {
@@ -1615,7 +1781,7 @@ export function useFileSession({
       window.clearTimeout(timer);
       window.clearTimeout(retryId);
     };
-  }, [autoSaveEnabled, backgroundRetry, isReserved, resumed, canRetrySave, commitLive, commitTabs, diskChangedSince, getTabSaveData, handleAutosaveError, showToast, tabs]);
+  }, [autoSaveEnabled, backgroundRetry, isAutosaveHeld, isReserved, resumed, canRetrySave, commitLive, commitTabs, diskChangedSince, getTabSaveData, handleAutosaveError, showToast, tabs]);
 
   // External-change detection for BACKGROUND tabs. The active tab is handled by
   // useExternalChangeWatcher; clean background tabs refresh silently, while a
@@ -1631,12 +1797,16 @@ export function useFileSession({
       const backgroundTabs = tabsRef.current.filter((tab) => tab.id !== activeId && tab.filePath);
       const pendingUpdates = new Map<string, (current: TabState) => TabState>();
       for (const tab of backgroundTabs) {
+        // EXT-29. Unsubscribing stops future checks. A pending probe
+        // must also stop before it adopts a revision shared with a new session.
+        if (!sessionMounted.current) return;
         // A background autosave of this tab overlapping the stat would read
         // as an external change (EXT-08); leave it to the next tick.
         const writeToken = idleWriteToken();
         if (writeToken === null) continue;
         try {
           const info = await invoke<{ modified: number }>("get_file_info", { path: tab.filePath! });
+          if (!sessionMounted.current) return;
           if (idleWriteToken() !== writeToken) continue;
           // Re-read the tab: it may have been edited, reloaded or closed while
           // an earlier stat in this pass was in flight.
@@ -1649,6 +1819,7 @@ export function useFileSession({
             let fileData: FileData | null = null;
             if (decision.kind === "compare" && latest.knownMtime > 0) {
               const probe = await readTextFile<FileData>(tab.filePath!, { recordHistory: false }).catch(() => null);
+              if (!sessionMounted.current) return;
               if (probe !== null && typeof probe.content === "string") {
                 if (probe.content === latest.originalContent) {
                   pendingUpdates.set(tab.id, (current) => {
@@ -1669,6 +1840,7 @@ export function useFileSession({
                 current.id === activeTabIdRef.current || current.content !== current.originalContent ||
                 idleWriteToken() !== writeToken) return current;
               adoptOpenedVersion(tab.filePath!, loaded);
+              bufferOwners.current.delete(current.id);
               return { ...current, content: loaded.content, originalContent: loaded.content,
                 fileSize: loaded.size, knownMtime: loaded.modified ?? 0 };
             });
@@ -1676,6 +1848,7 @@ export function useFileSession({
             let changed = decision.kind === "changed";
             if (!changed) {
               const disk = await readTextFile<{ content: string }>(tab.filePath!, { recordHistory: false }).catch(() => null);
+              if (!sessionMounted.current) return;
               changed = disk !== null && typeof disk.content === "string" && disk.content !== latest.originalContent;
             }
             if (!changed || idleWriteToken() !== writeToken || latest.id === activeTabIdRef.current ||
@@ -1693,7 +1866,7 @@ export function useFileSession({
           // Missing files and stat failures are surfaced when the tab is saved.
         }
       }
-      if (pendingUpdates.size > 0) {
+      if (sessionMounted.current && pendingUpdates.size > 0) {
         let changed = false;
         const nextTabs = tabsRef.current.map((current) => {
           const apply = pendingUpdates.get(current.id);
@@ -1746,6 +1919,7 @@ export function useFileSession({
     const folder = path.replace(/[\\/][^\\/]*$/, "") || "/";
     invoke("get_file_info", { path: /^[a-z]:$/i.test(folder) ? `${folder}\\` : folder }).then(
       () => {
+        if (!sessionMounted.current) return;
         awayTabsRef.current = awayTabsRef.current.filter((tab) => !samePath(tab.path, path));
         // While still restoring, the session is written once that is done.
         if (!bootingRef.current) persistSession();
@@ -1759,21 +1933,24 @@ export function useFileSession({
     if (booting) return;
     const late = lateTabsRef.current;
     lateTabsRef.current = [];
+    if (!late.length) return;
+    const opening = watchOpens(late.map((tab) => tab.path));
     // One after another: each read of a dead share holds a backend thread for up
     // to half a minute, and a dozen at once left none for opening or saving.
     void (async () => {
       for (const saved of late) {
+        if (!opening.current(saved.path) || findTabByPath(tabsRef.current, saved.path)) continue;
         let fileData: FileData;
         const release = reserveReads([saved.path]);
         try {
           fileData = await readTextFile<FileData>(saved.path, { recordHistory: false });
         } catch (error) {
-          if (fileErrorKind(errMessage(error)) === "missing") forgetIfDeleted(saved.path);
+          if (opening.current(saved.path) && fileErrorKind(errMessage(error)) === "missing") forgetIfDeleted(saved.path);
           continue;
         } finally {
           release();
         }
-        if (findTabByPath(tabsRef.current, fileData.path)) continue;
+        if (!opening.current(saved.path) || findTabByPath(tabsRef.current, fileData.path)) continue;
         if (pendingTargets.current.has(pathKey(fileData.path))) continue;
         adoptOpenedVersion(fileData.path, fileData);
         const tab: TabState = {
@@ -1794,8 +1971,8 @@ export function useFileSession({
         applyTabToLive(tab);
         if (getOpenInReader()) setMode("preview");
       }
-    })();
-  }, [applyTabToLive, booting, commitTabs, forgetIfDeleted, reserveReads, setActiveTab, setMode]);
+    })().finally(opening.release);
+  }, [applyTabToLive, booting, commitTabs, forgetIfDeleted, reserveReads, setActiveTab, setMode, watchOpens]);
   useEffect(() => {
     // The boot effect reads the saved session later in this same effect phase.
     // Do not clear it from the initial empty tab state before restore runs.
@@ -1815,6 +1992,7 @@ export function useFileSession({
   const discardInProgress = useRef(false);
   /** Write every unsaved buffer to the crash-recovery store right now. */
   const backUpUnsaved = useCallback((booting = bootingRef.current) => {
+    detachedDuringBoot.current = false;
     discardInProgress.current = false;
     backupDueSince.current = null;
     const liveBackups = collectBufferBackups(tabsRef.current, activeTabIdRef.current, liveRef.current, currentLineRef.current)
@@ -1847,6 +2025,22 @@ export function useFileSession({
     lastBackupWarning.current = !complete;
     hadBackupsRef.current = combined.length > 0 || !complete;
   }, [collectDirtyTabs, showToast]);
+
+  const handleDiscardCloseTab = useCallback(() => {
+    const prompt = closeTabPrompt;
+    if (prompt !== closePrompt.current) return;
+    if (prompt && isSaving(prompt.id)) {
+      showToast(t("toast.saveInProgress"), "info");
+      return;
+    }
+    setCloseTabPrompt(null);
+    if (prompt) {
+      finalizeCloseTab(prompt.id);
+      // A draft backed up while the question was open must not come
+      // back on immediate relaunch. Retain other tabs and unread drafts.
+      backUpUnsaved();
+    }
+  }, [backUpUnsaved, closeTabPrompt, finalizeCloseTab, isSaving, setCloseTabPrompt, showToast]);
 
   /** The user saved or threw away everything unsaved, and the app is about to
    *  end. Recovered text that is still waiting for a slow drive has not been on
@@ -1887,6 +2081,12 @@ export function useFileSession({
       return;
     }
     if (discardInProgress.current) return;
+    // Flush a clean close after the tab list changes. A dirty discard
+    // already flushed synchronously, and a window handoff keeps only unseen drafts.
+    if (detachedDuringBoot.current) {
+      backUpUnsaved(booting);
+      return;
+    }
     const now = Date.now();
     backupDueSince.current ??= now;
     const id = window.setTimeout(() => {
@@ -1931,6 +2131,7 @@ export function useFileSession({
           showToast(t("toast.deviceFileOpenError"), "error");
         }
       }
+      if (!sessionMounted.current) return;
       // Prefer the full saved session (TABS-07); fall back to lastFile for
       // sessions saved before multi-tab restore existed.
       const reopenSession = getReopenSession();
@@ -2003,11 +2204,23 @@ export function useFileSession({
       const publishedIds = new Set<string>();
       let activeId: string | null = null;
       let recoveredCount = 0;
-      const unreachable: string[] = [];
+      const failedPaths: string[] = [];
       const missing = new Set<string>();
       let incomingRead = false;
       const readOrder = activePath ? [activePath, ...paths.filter((p) => !samePath(p, activePath))] : paths;
       const release = reserveReads(readOrder);
+      // TABS-29. A user can open and close a restoring note before its
+      // background read arrives. A hidden recovery draft was never part
+      // of that decision. Give it its own unsaved tab, without a disk target.
+      const restoring = watchOpens(readOrder);
+      let dismissed = false;
+      const skipRestore = (path: string) => {
+        if (restoring.current(path)) return false;
+        dismissed = true;
+        const backup = backupByPath.get(pathKey(path));
+        if (backup) untitledBackups.push(backup);
+        return true;
+      };
 
       const handleReadSuccess = (path: string, fileData: FileData) => {
         if (incoming && samePath(incoming.path, path) && samePath(path, fileData.path)) incomingRead = true;
@@ -2063,19 +2276,26 @@ export function useFileSession({
         else if (/too large/i.test(errMessage(error))) showToast(describeFileError(error, path, "open"), "error");
         if (!backup && !/too large/i.test(errMessage(error)) &&
             (!forcedFile || !samePath(path, forcedFile) || session?.tabs.some((tab) => samePath(tab.path, path)))) {
-          unreachable.push(path);
+          failedPaths.push(path);
         }
         return backup;
       };
 
+      // A user-created foreground tab can delay publishing even the first
+      // result. In that case check for a later close when the pool finishes,
+      // before adopting a disk revision or attaching a recovered draft.
+      let finishFirst: (() => void) | undefined;
       // Paint the active tab first, then yield a frame before reading remaining
       // background session tabs concurrently in a bounded pool of 6 (BOOT-03).
       if (readOrder.length > 0) {
         const firstPath = readOrder[0];
         try {
-          const fileData = await readTextFile<FileData>(firstPath);
-          const { entry: first, backup } = handleReadSuccess(firstPath, fileData);
-          if ((!activePath || samePath(firstPath, activePath)) && tabsRef.current.length === 0) {
+          const fileData = await readTextFile<FileData>(firstPath, { probe: true });
+          const finish = () => skipRestore(firstPath) ? null : handleReadSuccess(firstPath, fileData);
+          if (tabsRef.current.length && readOrder.length > 1) finishFirst = finish;
+          const opened = finishFirst ? null : finish();
+          if (opened && (!activePath || samePath(firstPath, activePath)) && tabsRef.current.length === 0) {
+            const { entry: first, backup } = opened;
             pendingBootBackupsRef.current = pendingBootBackupsRef.current.filter((candidate) => candidate !== backup);
             publishedIds.add(first.id);
             commitTabs([first]);
@@ -2089,7 +2309,9 @@ export function useFileSession({
             await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
           }
         } catch (error) {
-          const backup = handleReadFailure(firstPath, error);
+          const finish = () => skipRestore(firstPath) ? null : handleReadFailure(firstPath, error);
+          if (tabsRef.current.length && readOrder.length > 1) finishFirst = finish;
+          const backup = finishFirst ? null : finish();
           // Even with a disconnected drive the recovered text is ready now.
           const first = loaded[loaded.length - 1];
           if (backup && first && !tabsRef.current.length) {
@@ -2114,6 +2336,7 @@ export function useFileSession({
             while (nextIdx < bgPaths.length) {
               const idx = nextIdx++;
               const path = bgPaths[idx];
+              if (!restoring.current(path)) continue;
               try {
                 // Skip IndexedDB fileHistory writes for restored background tabs
                 // so cold boot doesn't queue N history transactions.
@@ -2125,7 +2348,9 @@ export function useFileSession({
             }
           }),
         );
-        for (const outcome of bgResults) {
+        finishFirst?.();
+        for (const [index, outcome] of bgResults.entries()) {
+          if (skipRestore(bgPaths[index]) || !outcome) continue;
           if (outcome.ok) {
             const { entry, backup } = handleReadSuccess(outcome.path, outcome.fileData);
             deferredHistory.current.add(entry.id);
@@ -2133,7 +2358,12 @@ export function useFileSession({
           } else handleReadFailure(outcome.path, outcome.error);
         }
       }
+      // An initial failure can precede the rest of the pool by seconds.
+      // A successful retry or a close supersedes its warning and retry entry.
+      const unreachable = failedPaths.filter((path) => !skipRestore(path) && !findTabByPath(tabsRef.current, path));
+      restoring.release();
       release();
+      if (!sessionMounted.current) return;
 
       // A tab whose file could not be read used to be gone without a word. Say
       // which, and keep it for Ctrl+Shift+T: the drive may come back. BOOT-06.
@@ -2200,7 +2430,7 @@ export function useFileSession({
           // Nothing restored at all — no session, no readable backups.
           setSession(null);
           setLastFile(null);
-        } else if (publishedIds.size === 0 && tabsRef.current.length === 0) {
+        } else if (!dismissed && publishedIds.size === 0 && tabsRef.current.length === 0) {
           sessionUnreadableRef.current = true;
           if (session && getReopenSession()) {
             const retained = session.tabs.map((tab) => ({ ...tab, misses: (tab.misses ?? 0) + 1 }))
@@ -2272,6 +2502,7 @@ export function useFileSession({
       loaded.sort((a, b) => pathOrderIndex(a) - pathOrderIndex(b));
       if (!activeId || !loaded.some((tab) => tab.id === activeId)) activeId = loaded[0].id;
       const activeTab = loaded.find((tab) => tab.id === activeId)!;
+      protectHistory(activeTab);
       bumpDocSwap();
       commitTabs(loaded);
       if (incomingRead && incoming && findTabByPath(loaded, incoming.path)) acknowledgeOpen(incoming.token, incoming.path);
@@ -2361,17 +2592,34 @@ export function useFileSession({
   const getOpenBuffer = useCallback((path: string): string | null => {
     const tab = findTabByPath(tabsRef.current, path);
     if (!tab) return null;
-    // Right after a switch the active-tab id already points at `tab`, but the
-    // live buffer still holds the PREVIOUS file until the next render; only
-    // trust it when it really is this file. `[[Note#Heading]]` to an already
-    // open note used to search the wrong text and never jumped. NAV-12.
+    // During a tab switch, mode restoration can run after the active id
+    // changes but before commitLive. Read the incoming snapshot then.
+    // Never return the previous document for [[Note#Heading]]. NAV-12.
     return tab.id === activeTabIdRef.current && samePath(liveRef.current.filePath, tab.filePath)
       ? liveRef.current.content
       : tab.content;
   }, []);
+  // A snapshot is enough to navigate. A write needs the live document
+  // to agree too, including a disk Undo whose target is now open. GS-22.
+  const writableTab = useCallback((path: string) => {
+    const tab = findTabByPath(tabsRef.current, path);
+    if (!sessionMounted.current || !tab ||
+      (tab.id === activeTabIdRef.current && !samePath(liveRef.current.filePath, path))) return null;
+    return tab;
+  }, []);
+  const getOpenBufferOwner = useCallback((path: string): symbol | null => {
+    const tab = writableTab(path);
+    if (!tab) return null;
+    let owner = bufferOwners.current.get(tab.id);
+    if (!owner) {
+      owner = Symbol();
+      bufferOwners.current.set(tab.id, owner);
+    }
+    return owner;
+  }, [writableTab]);
   const setOpenBuffer = useCallback(
     (path: string, text: string): boolean => {
-      const tab = findTabByPath(tabsRef.current, path);
+      const tab = writableTab(path);
       if (!tab) return false;
       protectHistory(tab);
       if (tab.id === activeTabIdRef.current) {
@@ -2381,7 +2629,7 @@ export function useFileSession({
       }
       return true;
     },
-    [commitTabs, protectHistory, setContent],
+    [commitTabs, protectHistory, setContent, writableTab],
   );
 
   // The explorer renamed or trashed `oldPath` (a file, or a folder and
@@ -2410,16 +2658,15 @@ export function useFileSession({
         const currentPath = isActive ? liveRef.current.filePath : tab.filePath;
         const mapped = mapPath(currentPath);
         if (mapped === undefined) return tab;
+        if (mapped !== currentPath) bufferOwners.current.delete(tab.id);
         if (currentPath) {
           const key = pathKey(currentPath);
           const parked = parkedAutosavePathsRef.current.get(key);
           parkedAutosavePathsRef.current.delete(key);
           if (mapped && pathKey(mapped) !== key) {
             parkedAutosavePathsRef.current.delete(pathKey(mapped));
-            keepMineMtimelessRef.current.delete(pathKey(mapped));
           }
           if (parked !== undefined && mapped) parkedAutosavePathsRef.current.set(pathKey(mapped), parked);
-          if (keepMineMtimelessRef.current.delete(key) && mapped) keepMineMtimelessRef.current.add(pathKey(mapped));
         }
         const dirty = isActive
           ? liveRef.current.content !== liveRef.current.originalContent
@@ -2451,10 +2698,12 @@ export function useFileSession({
 
   return {
     getLiveNote,
+    getNavPosition,
     beginLink,
     revealNoteLine,
     retargetPaths,
     getOpenBuffer,
+    getOpenBufferOwner,
     setOpenBuffer,
     filePath,
     fileName,
@@ -2472,6 +2721,10 @@ export function useFileSession({
     hasFile,
     closeTabPrompt,
     cancelCloseTab,
+    windowClose,
+    setWindowClose,
+    hasPendingClose,
+    isHandingOff,
     conflictPrompt,
     handleConflictKeepMine,
     deferConflict,
@@ -2492,6 +2745,7 @@ export function useFileSession({
     activateTab,
     cycleTab,
     loadFile,
+    beginDocumentDrop,
     reopenClosedTab,
     gotoTabByIndex,
     closeTab,

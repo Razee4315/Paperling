@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { invoke } from "@tauri-apps/api/core";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import mascotMagnify from "../assets/mascot/mascot-magnify.png";
@@ -108,32 +109,33 @@ function BacklinksPanelImpl({
             inert={!isOpen}
             aria-hidden={!isOpen}
             aria-busy={isLoading}
+            data-note-sidebar="backlinks"
             data-panel={IS_MOBILE ? "left" : "right"}
             style={IS_MOBILE ? undefined : { width: "var(--sidebar-width)" }}
             className={`fixed ${IS_MOBILE ? "left-0 border-r" : "right-0 border-l"} top-12 bottom-7 w-72 bg-[var(--bg-secondary)] border-[var(--border)] z-50 shadow-2xl flex flex-col overflow-hidden transition-transform duration-200 ease-out ${isOpen ? "translate-x-0" : IS_MOBILE ? "-translate-x-full" : "translate-x-full"}`}
         >
-            <div className="h-10 shrink-0 px-4 flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-titlebar)]">
-                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)] no-select">
-                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">link</span>
-                    <span>{t("backlinks.title")}</span>
+            <div className="note-sidebar-heading">
+                <div className="backlinks-label flex min-w-0 items-center gap-2 ps-1.5 no-select">
+                    <span className="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">link</span>
+                    <span className="truncate" title={t("backlinks.title")}>{t("backlinks.title")}</span>
                     {!isLoading && !error && (
-                        <span className="text-[10px] text-[var(--text-muted)]">{matchCount}</span>
+                        <span className="backlinks-count shrink-0 text-xs tabular-nums text-[var(--text-secondary)]">{matchCount}</span>
                     )}
                 </div>
-                <div className="flex items-center gap-1">
+                <div className="flex shrink-0 items-center">
                     <button
                         onClick={() => void loadBacklinks()}
                         aria-label={t("backlinks.refresh")}
-                        className="btn-press flex items-center justify-center w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                        className="btn-press note-sidebar-tool"
                     >
                         <span className="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span>
                     </button>
                     <button
                         onClick={onClose}
                         aria-label={t("backlinks.close")}
-                        className="btn-press flex items-center justify-center w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                        className="panel-close btn-press size-8 rounded-lg text-[var(--text-secondary)] transition-colors"
                     >
-                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                        <CloseIcon />
                     </button>
                 </div>
             </div>
@@ -167,13 +169,13 @@ function BacklinksPanelImpl({
                                         <li key={`${result.path}:${match.line}`}>
                                             <button
                                                 onClick={() => handleResultClick(result.path, match.line)}
-                                                className="btn-press w-full px-4 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
+                                                className="btn-press flex w-full items-baseline gap-2 px-4 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors"
                                                 title={match.text}
-                                                aria-label={t("backlinks.openAtLine", { name: result.name, line: match.line })}
-                                                aria-description={match.text}
+                                                aria-label={`${match.line} ${match.text} — ${t("backlinks.openAtLine", { name: result.name, line: match.line })}`}
+                                                aria-description={result.path}
                                             >
-                                                <span className="mr-2 text-[10px] text-[var(--text-muted)]">{match.line}</span>
-                                                <span dir="auto" className="line-clamp-2 [overflow-wrap:anywhere]">{match.text}</span>
+                                                <span className="shrink-0 tabular-nums text-[10px] text-[var(--text-muted)]">{match.line}{" "}</span>
+                                                <span dir="auto" className="min-w-0 line-clamp-2 [overflow-wrap:anywhere]">{match.text}</span>
                                             </button>
                                         </li>
                                     ))}

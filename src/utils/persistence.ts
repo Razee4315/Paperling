@@ -10,6 +10,7 @@ import { normalizeAIEndpoint } from "./aiEndpoint";
 // has no Ctrl+B). Explicit stored choices always win over these defaults.
 import { IS_MOBILE } from "./platform";
 import { isTextDirection, type TextDirection } from "./textDirection";
+import { clampRatio } from "./splitRatio";
 
 // One-time migration from the app's pre-rename key prefix. The bundle
 // identifier (and therefore the WebView2 storage location) is unchanged, so
@@ -94,14 +95,49 @@ export function writeRawPreference(key: string, value: string): void {
 // Folders opened as a workspace, newest first. FILES-11.
 const KEY_RECENT_FOLDERS = "paperling:recentFolders";
 const MAX_RECENT_FOLDERS = 8;
-export const getRecentFolders = (): string[] => {
-    const list = safeGet<unknown>(KEY_RECENT_FOLDERS, []);
-    return Array.isArray(list) ? list.filter((p): p is string => typeof p === "string" && !!p).slice(0, MAX_RECENT_FOLDERS) : [];
-};
-export const addRecentFolder = (path: string): void =>
-    safeSet(KEY_RECENT_FOLDERS, [path, ...getRecentFolders().filter((p) => p !== path)].slice(0, MAX_RECENT_FOLDERS));
-export const removeRecentFolder = (path: string): void =>
-    safeSet(KEY_RECENT_FOLDERS, getRecentFolders().filter((p) => p !== path));
+// FILES-27. A missing key is an empty history. Never rewrite the list
+// from an empty fallback after a transient read failure.
+function readRecentFolders(): string[] | null {
+    try {
+        const raw = localStorage.getItem(KEY_RECENT_FOLDERS);
+        const list: unknown = raw === null ? [] : JSON.parse(raw);
+        return Array.isArray(list) ? list.filter((p): p is string => typeof p === "string" && !!p).slice(0, MAX_RECENT_FOLDERS) : null;
+    } catch { return null; }
+}
+export const getRecentFolders = (): string[] => readRecentFolders() ?? [];
+
+const FOLDERS_CHANGED = "paperling:recent-folders-changed";
+function changeRecentFolder(path: string, add: boolean): void {
+    const current = readRecentFolders();
+    if (current) {
+        const next = current.filter((item) => item !== path);
+        if (add) next.unshift(path);
+        const unchanged = next.length === current.length && (!add || current[0] === path);
+        if (unchanged || writeValue(KEY_RECENT_FOLDERS, next.slice(0, MAX_RECENT_FOLDERS))) {
+            if (typeof window !== "undefined") window.dispatchEvent(new Event(FOLDERS_CHANGED));
+            return;
+        }
+    }
+    notifyPreferenceFailure(add ? "settings.saveFailed" : "settings.clearFailed");
+}
+export const addRecentFolder = (path: string): void => changeRecentFolder(path, true);
+export const removeRecentFolder = (path: string): void => changeRecentFolder(path, false);
+
+export function subscribeRecentFolders(update: (folders: string[]) => void) {
+    const refresh = () => {
+        const latest = readRecentFolders();
+        if (latest) update(latest);
+    };
+    const fromStorage = (event: StorageEvent) => {
+        if (event.key === KEY_RECENT_FOLDERS || event.key === null) refresh();
+    };
+    window.addEventListener(FOLDERS_CHANGED, refresh);
+    window.addEventListener("storage", fromStorage);
+    return () => {
+        window.removeEventListener(FOLDERS_CHANGED, refresh);
+        window.removeEventListener("storage", fromStorage);
+    };
+}
 
 export interface RecentFile {
     path: string;
@@ -113,9 +149,15 @@ export interface RecentFile {
 
 // Raw stored order is "most-recently-opened first". Separate from getRecentFiles
 // so pinning logic operates on the persisted array, not the sorted view.
-const readRecentFiles = (): RecentFile[] => {
-    const list = safeGet<unknown>(KEY_RECENT_FILES, []);
-    if (!Array.isArray(list)) return [];
+const readRecentFiles = (): RecentFile[] | null => {
+    // Missing storage means an empty list (for example, cleared in another
+    // window). An unavailable or malformed list cannot safely be rewritten.
+    let list: unknown;
+    try {
+        const raw = localStorage.getItem(KEY_RECENT_FILES);
+        list = raw === null ? [] : JSON.parse(raw);
+    } catch { return null; }
+    if (!Array.isArray(list)) return null;
     // Defend against a malformed/hand-edited value (the sorted view below
     // would otherwise throw mid-`.filter` if an entry were null).
     return list.filter((entry): entry is RecentFile => !!entry && typeof entry.path === "string" && !!entry.path)
@@ -129,43 +171,53 @@ const readRecentFiles = (): RecentFile[] => {
         }));
 };
 
-export const getRecentFiles = (): RecentFile[] => {
+// Only the display order groups pins. Persisting that order moves older
+// files to the front permanently when a user later unpins them. PINS-01.
+const displayRecentFiles = (list: RecentFile[]): RecentFile[] =>
+    [...list.filter((f) => f.pinned), ...list.filter((f) => !f.pinned)];
+
+export const getRecentFiles = (fallback: RecentFile[] = []): RecentFile[] => {
     const list = readRecentFiles();
-    // Pinned entries always appear at the top; each group keeps its stored
-    // most-recent-first order. Unpinned files are untouched. PINS-01.
-    return [...list.filter((f) => f.pinned), ...list.filter((f) => !f.pinned)];
+    return list ? displayRecentFiles(list) : fallback;
 };
 
-export const addRecentFile = (path: string, name: string): RecentFile[] => {
+// Returning the original list means another window already made this change.
+// A failed mutation returns null so the current UI stays intact for retry.
+function changeRecentFiles(change: (list: RecentFile[]) => RecentFile[], failureKey = "settings.saveFailed"): RecentFile[] | null {
     const list = readRecentFiles();
+    if (list) {
+        const next = change(list);
+        if (next === list || writeValue(KEY_RECENT_FILES, next)) return displayRecentFiles(next);
+    }
+    notifyPreferenceFailure(failureKey);
+    return null;
+}
+
+export const addRecentFile = (path: string, name: string): RecentFile[] => changeRecentFiles((list) => {
     const existing = list.find((f) => f.path === path);
     const rest = list.filter((f) => f.path !== path);
     rest.unshift({ path, name, openedAt: Date.now(), pinned: existing?.pinned === true });
-    // Re-opening a pinned file must never drop it: only unpinned recents count
-    // toward the cap, so a pin survives however many other files get opened.
-    const pinned = rest.filter((f) => f.pinned);
-    const unpinned = rest.filter((f) => !f.pinned);
-    const trimmed = [...pinned, ...unpinned.slice(0, Math.max(0, MAX_RECENT - pinned.length))];
-    safeSet(KEY_RECENT_FILES, trimmed);
-    return trimmed;
+    // Reserve every pin's place before trimming the oldest unpinned files.
+    let remaining = MAX_RECENT - rest.filter((f) => f.pinned).length;
+    return rest.filter((file) => file.pinned || remaining-- > 0);
+}) ?? [];
+
+const setRecentPin = (path: string, pinned: boolean) => changeRecentFiles((list) => {
+    if (!list.some((f) => f.path === path && f.pinned !== pinned)) return list;
+    return list.map((f) => f.path === path ? { ...f, pinned } : f);
+});
+
+export const pinRecentFile = (path: string) => setRecentPin(path, true);
+export const unpinRecentFile = (path: string) => setRecentPin(path, false);
+
+export const removeRecentFile = (path: string) => changeRecentFiles((list) =>
+    list.some((f) => f.path === path) ? list.filter((f) => f.path !== path) : list, "settings.clearFailed");
+
+export const clearRecentFiles = (): boolean => {
+    if (writeValue(KEY_RECENT_FILES, [])) return true;
+    notifyPreferenceFailure("settings.clearFailed");
+    return false;
 };
-
-const setRecentPin = (path: string, pinned: boolean): RecentFile[] => {
-    const list = readRecentFiles().map((f) => (f.path === path ? { ...f, pinned } : f));
-    safeSet(KEY_RECENT_FILES, list);
-    return [...list.filter((f) => f.pinned), ...list.filter((f) => !f.pinned)];
-};
-
-export const pinRecentFile = (path: string): RecentFile[] => setRecentPin(path, true);
-export const unpinRecentFile = (path: string): RecentFile[] => setRecentPin(path, false);
-
-export const removeRecentFile = (path: string): RecentFile[] => {
-    const list = getRecentFiles().filter((f) => f.path !== path);
-    safeSet(KEY_RECENT_FILES, list);
-    return list;
-};
-
-export const clearRecentFiles = (): void => safeSet(KEY_RECENT_FILES, []);
 
 export const getLastFile = (): string | null => safeGet<string>(KEY_LAST_FILE, "") || null;
 export const setLastFile = (path: string | null): void => safeSet(KEY_LAST_FILE, path);
@@ -218,7 +270,9 @@ export const setSavedViewMode = (m: "preview" | "code" | "split"): void => safeS
 
 export const getSplitRatio = (): number => {
     const r = safeGet<number>(KEY_SPLIT_RATIO, 0.5);
-    return Number.isFinite(r) && r > 0.15 && r < 0.85 ? r : 0.5;
+    // Keep rejecting corrupt values. Bring valid legacy preferences into
+    // the current keyboard and pointer range before laying the panes out.
+    return Number.isFinite(r) && r > 0.15 && r < 0.85 ? clampRatio(r) : 0.5;
 };
 export const setSplitRatio = (r: number): void => safeSet(KEY_SPLIT_RATIO, r);
 
@@ -329,15 +383,51 @@ export const setOpenInReader = (v: boolean): void => safeSet(KEY_OPEN_IN_READER,
 export const getReopenSession = (): boolean => safeGet<boolean>("paperling:reopenSession", true);
 export const setReopenSession = (v: boolean): void => safeSet("paperling:reopenSession", v);
 
-export const getRemoteImages = (): boolean => {
-    // Preserve the established first-run preference. A corrupt or inaccessible
-    // opt-out must not silently enable network requests.
+const KEY_REMOTE_IMAGES = "paperling:remoteImages";
+// Keep the first-run default distinct from a malformed or inaccessible setting.
+function readRemoteImagePreference(): boolean | null | undefined {
     try {
-        const raw = localStorage.getItem("paperling:remoteImages");
-        return raw === null || JSON.parse(raw) === true;
-    } catch { return false; }
+        const raw = localStorage.getItem(KEY_REMOTE_IMAGES);
+        if (raw === null) return null;
+        const value: unknown = JSON.parse(raw);
+        return typeof value === "boolean" ? value : undefined;
+    } catch { return undefined; }
+}
+
+// A local failure can leave a stale opt-in on disk. Keep that window
+// blocked until its own user makes a verified choice. A cleared setting
+// in another window can be superseded by a fresh, verified opt-in there.
+let remoteImageBlock: "local" | "storage" | null = null;
+export const getRemoteImages = (): boolean => {
+    if (remoteImageBlock) return false;
+    const stored = readRemoteImagePreference();
+    return stored === null || stored === true;
 };
-export const setRemoteImages = (v: boolean): void => safeSet("paperling:remoteImages", v);
+export const setRemoteImages = (v: boolean): void => {
+    remoteImageBlock = writeValue(KEY_REMOTE_IMAGES, v) && readRemoteImagePreference() === v ? null : "local";
+    if (remoteImageBlock) notifyPreferenceFailure(v ? "settings.saveFailed" : "settings.remoteImagesSession");
+};
+
+// One listener per window keeps already-open documents and Settings in sync
+// with a change elsewhere. Clearing storage is not an explicit opt-in.
+export function syncRemoteImageStorage() {
+    const refresh = (event: StorageEvent) => {
+        if (event.key !== null && event.key !== KEY_REMOTE_IMAGES) return;
+        let allowed = false;
+        try {
+            if (event.storageArea && event.storageArea !== localStorage) return;
+            // A delayed event, a removed key or an unreadable value
+            // must never restore the first-run default in a live window.
+            allowed = event.key === KEY_REMOTE_IMAGES && event.newValue === "true" && readRemoteImagePreference() === true;
+        } catch { /* keep blocked */ }
+        if (remoteImageBlock !== "local") remoteImageBlock = allowed ? null : "storage";
+        window.dispatchEvent(new CustomEvent("paperling:remote-images-toggle", {
+            detail: { enabled: getRemoteImages() },
+        }));
+    };
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+}
 // READ-06: whether double-clicking rendered text edits it in place. On by
 // default: with it off the gesture did nothing at all, and the only way in was
 // a permanent "Edit Reader" strip across the top of every note.
@@ -436,7 +526,7 @@ export const getZenMode = (): boolean => safeGet<boolean>(KEY_ZEN_MODE, false);
 export const setZenMode = (v: boolean): void => safeSet(KEY_ZEN_MODE, v);
 
 // Master switch for every AI surface (title-bar button, side panel, toolbar
-// sparkle, Alt+J, command palette entry). OFF by default — AI needs an
+// button, Alt+J, command palette entry). OFF by default — AI needs an
 // endpoint the user has to configure anyway, and an enabled-by-default
 // feature that can't work yet is just noise in the UI (owner request).
 const KEY_AI_ENABLED = "paperling:aiEnabled";
@@ -483,10 +573,10 @@ export const getAIPanelWidth = (): number => {
 };
 export const setAIPanelWidth = (v: number): void => safeSet(KEY_AI_PANEL_WIDTH, clampPanelWidth(v));
 
-// The title-bar AI button's shimmering icon. On by default (unchanged look);
-// off renders it as plain text, which some users simply prefer. Issue #111.
+// A single emphasis on opening the AI panel. Preserve explicitly stored
+// choices, and keep the title bar still until a user opts in. Issue #111.
 const KEY_AI_ICON_ANIMATION = "paperling:aiIconAnimation";
-export const getAIIconAnimation = (): boolean => safeGet<boolean>(KEY_AI_ICON_ANIMATION, true);
+export const getAIIconAnimation = (): boolean => safeGet<boolean>(KEY_AI_ICON_ANIMATION, false);
 export const setAIIconAnimation = (v: boolean): void => safeSet(KEY_AI_ICON_ANIMATION, v);
 
 // AI-40: an empty display after a failed read cannot authorize replacing

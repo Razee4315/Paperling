@@ -5,7 +5,7 @@ import iconPencil from "../assets/mascot/icon-pencil.png";
 import iconCheck from "../assets/mascot/icon-check-badge.png";
 import iconSwatches from "../assets/mascot/icon-theme-swatches.png";
 import mascotRocket from "../assets/mascot/mascot-rocket.png";
-import { formatShortcut } from "../config/keybindings";
+import { formatShortcut, type BindingId } from "../config/keybindings";
 import { attachFocusTrap } from "../utils/focusTrap";
 import { getAutoSave } from "../utils/persistence";
 import { IS_MOBILE } from "../utils/platform";
@@ -30,6 +30,12 @@ interface Step {
     imageClass: string;
     title: string;
     body: string;
+}
+
+// A disabled binding contributes no parentheses or phantom shortcut.
+function shortcutHint(...ids: BindingId[]): string {
+    const label = ids.map(formatShortcut).filter(Boolean).join(" / ");
+    return label ? ` (${label})` : "";
 }
 
 // TOUR-02: the tour used to spend its three middle steps on Files, Outline
@@ -59,7 +65,7 @@ const buildSteps = (t: ReturnType<typeof useI18n>["t"]): Step[] => [
         title: t("tour.stepModeTitle"),
         body: IS_MOBILE
             ? t("tour.stepModeBodyMobile")
-            : t("tour.stepModeBodyDesktop", { shortcut: formatShortcut("toggleMode") }),
+            : t("tour.stepModeBodyDesktop", { shortcut: shortcutHint("toggleMode"), split: shortcutHint("toggleSplit") }),
     },
     {
         id: "save",
@@ -75,7 +81,7 @@ const buildSteps = (t: ReturnType<typeof useI18n>["t"]): Step[] => [
                 : t("tour.stepSaveBodyAutoDesktop")
             : IS_MOBILE
                 ? t("tour.stepSaveBodyManualMobile")
-                : t("tour.stepSaveBodyManualDesktop", { shortcut: formatShortcut("save") }),
+                : t("tour.stepSaveBodyManualDesktop", { shortcut: shortcutHint("save") }),
     },
     {
         id: "look",
@@ -87,7 +93,7 @@ const buildSteps = (t: ReturnType<typeof useI18n>["t"]): Step[] => [
         title: t("tour.stepLookTitle"),
         body: IS_MOBILE
             ? t("tour.stepLookBodyMobile")
-            : t("tour.stepLookBodyDesktop", { zoomIn: formatShortcut("zoomIn"), zoomOut: formatShortcut("zoomOut") }),
+            : t("tour.stepLookBodyDesktop", { zoom: shortcutHint("zoomIn", "zoomOut") }),
     },
     {
         id: "more",
@@ -98,7 +104,7 @@ const buildSteps = (t: ReturnType<typeof useI18n>["t"]): Step[] => [
         title: t("tour.stepMoreTitle"),
         body: IS_MOBILE
             ? t("tour.stepMoreBodyMobile")
-            : t("tour.stepMoreBodyDesktop", { shortcut: formatShortcut("palette") }),
+            : t("tour.stepMoreBodyDesktop", { shortcut: shortcutHint("palette") }),
     },
     {
         id: "done",
@@ -115,13 +121,13 @@ const SPOT_PAD = 8;   // breathing room around the spotlit element
 const CARD_GAP = 16;  // gap between card and spotlight
 const MARGIN = 16;    // minimum distance from the viewport edge
 
-const clamp = (v: number, min: number, max: number) => Math.min(Math.max(v, min), max);
+const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(v, max));
 
 interface SpotRect { left: number; top: number; width: number; height: number }
 
 export function Tour({ onClose, onOpenTutorial }: TourProps) {
-    const { t } = useI18n();
-    const STEPS = useMemo(() => buildSteps(t), [t]);
+    const { t, locale, revision } = useI18n();
+    const STEPS = useMemo(() => buildSteps(t), [t, locale, revision]);
     const [stepIndex, setStepIndex] = useState(0);
     const [rect, setRect] = useState<SpotRect | null>(null);
     const [cardPos, setCardPos] = useState<{ left: number; top: number } | null>(null);
@@ -154,11 +160,18 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
         });
     }, [step.target]);
 
-    // Measure after a frame so any pending layout changes have settled.
+    // A translated label can move the spotlight. Fonts or a wrapped button
+    // can also resize the card without a window resize.
     useLayoutEffect(() => {
         const raf = requestAnimationFrame(measure);
-        return () => cancelAnimationFrame(raf);
-    }, [measure]);
+        const card = cardRef.current;
+        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+        if (card) observer?.observe(card);
+        return () => {
+            cancelAnimationFrame(raf);
+            observer?.disconnect();
+        };
+    }, [measure, locale, revision]);
 
     useEffect(() => {
         window.addEventListener("resize", measure);
@@ -195,7 +208,7 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
             left: clamp(left, MARGIN, vw - cw - MARGIN),
             top: clamp(top, MARGIN, vh - ch - MARGIN),
         });
-    }, [rect, step.placement, stepIndex]);
+    }, [rect, step.placement, stepIndex, locale, revision]);
 
     // Final CTA: open the interactive guide, then close the tour. Enter/→ on the
     // last step run this too, so the keyboard path matches the primary button.
@@ -262,7 +275,7 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
         // In a short window the focused action can be below the text.
         const overflow = target.getBoundingClientRect().bottom - card.getBoundingClientRect().bottom;
         if (overflow > 0) card.scrollTop = overflow + 6;
-    }, [stepIndex]);
+    }, [stepIndex, locale, revision]);
 
     const centered = step.placement === "center" || !rect;
 
@@ -350,7 +363,7 @@ export function Tour({ onClose, onOpenTutorial }: TourProps) {
                             <button
                                 ref={nextRef}
                                 onClick={advance}
-                                className="btn-press max-w-full [@media(pointer:coarse)]:min-h-11 text-sm font-medium px-4 py-2 rounded-[var(--radius-md)] bg-[var(--accent)] hover:opacity-90 text-[var(--accent-text)] transition-all duration-200"
+                                className="btn-press max-w-full [@media(pointer:coarse)]:min-h-11 text-sm font-medium px-4 py-2 rounded-[var(--radius-md)] border border-transparent bg-[var(--accent)] hover:opacity-90 text-[var(--accent-text)] transition-all duration-200"
                             >
                                 {isLast ? t("tour.openGuide") : isFirst ? t("tour.showMeAround") : t("tour.next")}
                             </button>

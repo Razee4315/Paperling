@@ -4,10 +4,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { isPathWithin } from "../utils/documentPaths";
 import { FileExplorer, validEntryName } from "./FileExplorer";
+import { TableOfContents } from "./TableOfContents";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: vi.fn() }));
-const platform = vi.hoisted(() => ({ IS_MOBILE: false }));
+const platform = vi.hoisted(() => ({ IS_MOBILE: false, IS_TOUCH: false }));
 vi.mock("../utils/platform", () => platform);
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); platform.IS_MOBILE = false; });
@@ -102,6 +103,8 @@ it("offers a deleted note back until it is dismissed (FILES-13)", async () => {
     unmount();
     const { rerender } = render(<FileExplorer {...props} currentFilePath="C:/notes/a.md" />);
     const undo = await screen.findByRole("button", { name: "Undo" });
+    expect(undo).not.toHaveClass("panel-close");
+    expect(screen.getByRole("button", { name: "Dismiss" })).toHaveClass("panel-close");
     expect(onPathChanged).toHaveBeenCalledWith("C:/notes/a.md", null);
 
     // Its tab closed, and the note now on screen lives in another folder.
@@ -112,6 +115,57 @@ it("offers a deleted note back until it is dismissed (FILES-13)", async () => {
         expect(vi.mocked(invoke)).toHaveBeenCalledWith("restore_path", { trashed: "C:/notes/.trash/a.md", original: "C:/notes/a.md" }),
     );
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+});
+
+it.each(["touch", "keyboard"])("ignores a late Files hold click after Back, then accepts %s activation (FILES-31)", async (method) => {
+    platform.IS_MOBILE = true;
+    vi.mocked(invoke).mockResolvedValue(listings["C:/notes"]);
+    const onClose = vi.fn();
+    const onFileSelect = vi.fn();
+    render(<FileExplorer isOpen currentFilePath="C:/notes/a.md" onClose={onClose} onFileSelect={onFileSelect} />);
+    const row = await screen.findByRole("button", { name: "a.md" });
+    fireEvent.pointerDown(row, { pointerType: "touch" });
+    fireEvent.contextMenu(row);
+    expect(screen.getByRole("menuitem", { name: "Open" })).toHaveFocus();
+    expect(fireEvent(window, new Event("paperling:overlay-back", { cancelable: true }))).toBe(false);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(row).toHaveFocus();
+    fireEvent.pointerUp(row, { pointerType: "touch" });
+    expect(fireEvent.mouseDown(row, { button: 0, detail: 1 })).toBe(false);
+    expect(fireEvent.click(row, { detail: 1 })).toBe(false);
+    expect(onFileSelect).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    if (method === "touch") fireEvent.pointerDown(row, { pointerType: "touch" });
+    fireEvent.click(row, { detail: method === "touch" ? 1 : 0 });
+    expect(onFileSelect).toHaveBeenCalledOnce();
+    expect(onFileSelect).toHaveBeenCalledWith("C:/notes/a.md");
+    expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("consumes the original hold and returns to the mobile Files control after dismissing only its menu", async () => {
+    platform.IS_MOBILE = true;
+    vi.mocked(invoke).mockResolvedValue(listings["C:/notes"]);
+    const onClose = vi.fn();
+    const onFileSelect = vi.fn();
+    render(<FileExplorer isOpen currentFilePath="C:/notes/a.md" onClose={onClose} onFileSelect={onFileSelect} />);
+    const row = await screen.findByRole("button", { name: "a.md" });
+    fireEvent.contextMenu(row);
+    fireEvent.click(row, { detail: 1 });
+    expect(onFileSelect).not.toHaveBeenCalled();
+    expect(screen.getByRole("menuitem", { name: "Open" })).toHaveFocus();
+    fireEvent.click(document.querySelector("[data-context-backdrop]")!);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(row).toHaveFocus();
+
+    const trigger = screen.getByRole("button", { name: "More actions for a.md" });
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onFileSelect).not.toHaveBeenCalled();
 });
 
 it("offers Duplicate, Copy path, and Reveal in folder and duplicates files cleanly", async () => {
@@ -204,12 +258,47 @@ it("never creates a nested path or overwrites an existing note", async () => {
     expect(invoke).toHaveBeenCalledWith("save_file", expect.objectContaining({ path: "C:/notes/a.md", createOnly: true }));
 });
 
+it("retries the system picker independently of a failed Notes lookup", () => {
+    platform.IS_MOBILE = true;
+    const retryNotes = vi.fn();
+    const openDocument = vi.fn().mockImplementationOnce(() => { throw new Error("detached"); });
+    vi.stubGlobal("PaperlingAndroid", { openDocument });
+    try {
+        render(<FileExplorer isOpen currentFilePath={null} notesUnavailable onRetryNotes={retryNotes}
+            onFileSelect={vi.fn()} onClose={vi.fn()} />);
+        const picker = screen.getByRole("button", { name: /Open from device/ });
+        fireEvent.click(picker);
+        expect(picker).toHaveAccessibleDescription("System file picker isn't available in this build");
+        expect(picker).toHaveTextContent("Try Again");
+        expect(screen.getByText("Could not open the notes folder")).toBeInTheDocument();
+        fireEvent.click(picker);
+        expect(openDocument).toHaveBeenCalledTimes(2);
+        expect(picker).not.toHaveAttribute("aria-describedby");
+        expect(retryNotes).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+        expect(retryNotes).toHaveBeenCalledOnce();
+        expect(invoke).not.toHaveBeenCalledWith("list_directory_files", expect.anything());
+    } finally {
+        vi.unstubAllGlobals();
+    }
+});
+
 it("does not expose the system document cache while waiting for the mobile notes root", async () => {
     platform.IS_MOBILE = true;
     vi.mocked(invoke).mockResolvedValue([]);
     const props = { isOpen: true, currentFilePath: "/data/cache/open/2/doc.md", onFileSelect: vi.fn(), onClose: vi.fn() };
     const { rerender } = render(<FileExplorer {...props} />);
     expect(screen.getByRole("button", { name: "New note in this folder" })).toBeDisabled();
+    expect(invoke).not.toHaveBeenCalledWith("list_directory_files", expect.anything());
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.queryByText("Folder is empty")).toBeNull();
+    const retry = vi.fn();
+    rerender(<FileExplorer {...props} notesUnavailable />);
+    expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
+    rerender(<FileExplorer {...props} notesUnavailable onRetryNotes={retry} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not open the notes folder");
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    expect(retry).toHaveBeenCalledOnce();
     expect(invoke).not.toHaveBeenCalledWith("list_directory_files", expect.anything());
     rerender(<FileExplorer {...props} rootDirectory="/data/notes" />);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("list_directory_files", { directory: "/data/notes" }));
@@ -350,7 +439,7 @@ describe("Explorer path ownership (FILES-17/18)", () => {
 });
 
 describe("Explorer creation and navigation (FILES-19)", () => {
-    it.each(["file click", "tab switch"])("keeps the newer selection when creation on blur finishes after a %s", async (action) => {
+    it.each(["file click", "tab switch", "menu button", "context menu", "keyboard menu"])("keeps the newer selection when creation on blur finishes after a %s", async (action) => {
         let finish!: (value: number) => void;
         const gate = new Promise<number>((resolve) => { finish = resolve; });
         vi.mocked(invoke).mockImplementation(async (cmd) => cmd === "save_file" ? gate : listings["C:/notes"]);
@@ -365,10 +454,14 @@ describe("Explorer creation and navigation (FILES-19)", () => {
         await waitFor(() => expect(invoke).toHaveBeenCalledWith("save_file",
             expect.objectContaining({ path: "C:/notes/new.md", createOnly: true })));
         if (action === "file click") fireEvent.click(row);
+        else if (action === "menu button") fireEvent.click(screen.getByRole("button", { name: "More actions for a.md" }));
+        else if (action === "context menu") fireEvent.contextMenu(row, { clientX: 20, clientY: 30 });
+        else if (action === "keyboard menu") fireEvent.keyDown(row, { key: "F10", shiftKey: true });
         else rerender(<FileExplorer {...props} currentFilePath="C:/notes/other.md" />);
         await act(async () => { finish(1234); await gate; });
         await waitFor(() => expect(screen.queryByRole("textbox", { name: "Note name" })).toBeNull());
         expect(onFileSelect.mock.calls).toEqual(action === "file click" ? [["C:/notes/a.md"]] : []);
+        if (action.includes("menu")) expect(screen.getByRole("menu", { name: "More actions for a.md" })).toBeInTheDocument();
     });
 
     it("does not navigate during a blur into a file row, even before click dispatch", async () => {
@@ -383,6 +476,415 @@ describe("Explorer creation and navigation (FILES-19)", () => {
         fireEvent.blur(input, { relatedTarget: row });
         await waitFor(() => expect(screen.queryByRole("textbox", { name: "Note name" })).toBeNull());
         expect(onFileSelect).not.toHaveBeenCalled();
+    });
+});
+
+function panelBack(blur?: HTMLElement) {
+    const event = new CustomEvent("paperling:panel-back", { cancelable: true });
+    act(() => {
+        window.dispatchEvent(event);
+        if (blur) fireEvent.blur(blur);
+    });
+    return event.defaultPrevented;
+}
+
+describe("Android Files navigation", () => {
+    const many = Array.from({ length: 9 }, (_, n) => ({
+        name: `note-${n}.md`, path: `/notes/sub/note-${n}.md`, is_dir: false,
+    }));
+    const root = [{ name: "sub", path: "/notes/sub", is_dir: true }];
+    const mount = () => {
+        platform.IS_MOBILE = true;
+        const props = { isOpen: true, currentFilePath: null, rootDirectory: "/notes", onClose: vi.fn(), onFileSelect: vi.fn() };
+        return { ...render(<FileExplorer {...props} />), props };
+    };
+
+    it("cancels editing before blur, clears the filter, returns Up, then lets the shell close Files", async () => {
+        vi.mocked(invoke).mockImplementation(async (_cmd, args) =>
+            (args as { directory: string }).directory === "/notes" ? root : many);
+        const { props, rerender } = mount();
+        fireEvent.click(await screen.findByRole("button", { name: "sub" }));
+        const filter = await screen.findByRole("textbox", { name: "Filter files in this folder" });
+        fireEvent.change(filter, { target: { value: "note-3" } });
+        const add = screen.getByRole("button", { name: "New note in this folder" });
+        fireEvent.click(add);
+        const input = screen.getByRole("textbox", { name: "Note name" });
+        fireEvent.change(input, { target: { value: "unwanted" } });
+        expect(panelBack(input)).toBe(true);
+        expect(add).toHaveFocus();
+        const row = screen.getByRole("button", { name: "note-3.md" });
+        fireEvent.keyDown(row, { key: "F2" });
+        const name = screen.getByRole("textbox", { name: "New name" });
+        fireEvent.change(name, { target: { value: "cancelled" } });
+        expect(panelBack(name)).toBe(true);
+        expect(screen.getByRole("button", { name: "note-3.md" })).toHaveFocus();
+        expect(filter).toHaveValue("note-3");
+        expect(panelBack()).toBe(true);
+        expect(filter).toHaveValue("");
+        expect(screen.getByRole("button", { name: "note-4.md" })).toBeInTheDocument();
+        expect(panelBack()).toBe(true);
+        expect(await screen.findByRole("button", { name: "sub" })).toHaveFocus();
+        expect(panelBack()).toBe(false);
+        expect(props.onClose).not.toHaveBeenCalled();
+        expect(props.onFileSelect).not.toHaveBeenCalled();
+        for (const [command, args] of vi.mocked(invoke).mock.calls) {
+            expect(command).toBe("list_directory_files");
+            expect(["/notes", "/notes/sub"]).toContain((args as { directory: string }).directory);
+        }
+        fireEvent.click(add);
+        rerender(<FileExplorer {...props} isOpen={false} />);
+        expect(panelBack()).toBe(false);
+    });
+
+    it("keeps Undo for a trashed child after Back returns to the root", async () => {
+        vi.mocked(ask).mockResolvedValueOnce(true);
+        vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+            if (cmd === "trash_path") return "/notes/.trash/note-0.md";
+            if (cmd === "restore_path") return null;
+            return (args as { directory: string }).directory === "/notes" ? root : many;
+        });
+        mount();
+        fireEvent.click(await screen.findByRole("button", { name: "sub" }));
+        fireEvent.keyDown(await screen.findByRole("button", { name: "note-0.md" }), { key: "Delete" });
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith("trash_path", { path: many[0].path }));
+        await screen.findByRole("button", { name: "Undo" });
+        expect(panelBack()).toBe(true);
+        await screen.findByRole("button", { name: "sub" });
+        fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith("restore_path", {
+            original: many[0].path, trashed: "/notes/.trash/note-0.md",
+        }));
+    });
+
+    it.each(["blur", "pending save"])("leaves the filter usable after a new note's %s", async (mode) => {
+        let finish!: (mtime: number) => void;
+        const pending = new Promise<number>((resolve) => { finish = resolve; });
+        vi.mocked(invoke).mockImplementation(async (cmd, args) => cmd === "save_file" ? pending :
+            (args as { directory: string }).directory === "/notes" ? root : many);
+        const { props } = mount();
+        fireEvent.click(await screen.findByRole("button", { name: "sub" }));
+        const filter = await screen.findByRole("textbox", { name: "Filter files in this folder" });
+        fireEvent.click(screen.getByRole("button", { name: "New note in this folder" }));
+        const name = screen.getByRole("textbox", { name: "Note name" });
+        fireEvent.change(name, { target: { value: "keep" } });
+        if (mode === "blur") fireEvent.blur(name, { relatedTarget: filter });
+        else fireEvent.keyDown(name, { key: "Enter" });
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith("save_file",
+            expect.objectContaining({ path: "/notes/sub/keep.md", createOnly: true })));
+        if (mode === "pending save") filter.focus();
+        await act(async () => { finish(1234); await pending; });
+        await waitFor(() => expect(screen.queryByRole("textbox", { name: "Note name" })).toBeNull());
+        expect(props.onFileSelect).not.toHaveBeenCalled();
+        expect(props.onClose).not.toHaveBeenCalled();
+    });
+});
+
+describe("Explorer location and keyboard controls (FILES-23)", () => {
+    const browse = () => vi.mocked(invoke).mockImplementation(async (_command, args) =>
+        listings[(args as { directory: string }).directory] ?? []);
+
+    it("returns to a reselected root and clears its filter only after a confirmed visit", async () => {
+        const root = "C:/notes";
+        const rows = Array.from({ length: 8 }, (_, i) => ({
+            name: `note-${i}.md`, path: `${root}/note-${i}.md`, is_dir: false,
+        }));
+        vi.mocked(invoke).mockImplementation(async (_cmd, args) => {
+            const { directory } = args as { directory: string };
+            return directory === root ? [...listings[root], ...rows] : listings[directory];
+        });
+        const props = { isOpen: true, rootDirectory: root, currentFilePath: null, onOpenFolder: vi.fn(), onClose: vi.fn(), onFileSelect: vi.fn() };
+        const { rerender } = render(<FileExplorer {...props} rootVisit={1} />);
+        fireEvent.click(await screen.findByRole("button", { name: "sub" }));
+        await screen.findByRole("button", { name: "b.md" });
+        fireEvent.click(screen.getByRole("button", { name: "Open folder…" }));
+        rerender(<FileExplorer {...props} rootVisit={1} />);
+        expect(screen.getByRole("button", { name: "b.md" })).toBeInTheDocument();
+        rerender(<FileExplorer {...props} rootVisit={2} />);
+        const field = await screen.findByRole("textbox", { name: "Filter files in this folder" });
+        expect(screen.getByRole("button", { name: "Go up one folder" })).toBeDisabled();
+        fireEvent.change(field, { target: { value: "note-1" } });
+        expect(screen.queryByRole("button", { name: "a.md" })).toBeNull();
+        rerender(<FileExplorer {...props} rootVisit={3} />);
+        expect(field).toHaveValue("");
+        expect(screen.getByRole("button", { name: "a.md" })).toBeInTheDocument();
+        expect(props.onFileSelect).not.toHaveBeenCalled();
+    });
+
+    it("reveals a hidden current note inside the workspace and returns Up to its folder", async () => {
+        browse();
+        const props = { isOpen: true, rootDirectory: "C:/notes", onOpenFolder: vi.fn(), onClose: vi.fn(), onFileSelect: vi.fn() };
+        const { rerender } = render(<FileExplorer {...props} currentFilePath="C:/notes/sub/b.md" />);
+        await screen.findByRole("button", { name: "sub" });
+        expect(screen.getByRole("button", { name: "Close file explorer" })).toHaveClass("panel-close");
+        const open = screen.getByRole("button", { name: "Open folder…" });
+        expect(open).toHaveTextContent("folder_open");
+        fireEvent.click(open);
+        expect(props.onOpenFolder).toHaveBeenCalledOnce();
+        const reveal = screen.getByRole("button", { name: /Reveal in folder.*b\.md/ });
+        reveal.focus();
+        fireEvent.click(reveal);
+        const active = await screen.findByRole("button", { name: "b.md" });
+        expect(active).toHaveFocus();
+        expect(active).toHaveAttribute("aria-current", "page");
+        expect(panelBack()).toBe(false);
+        expect(screen.getByTitle("C:/notes/sub")).toHaveTextContent("notes");
+        expect(screen.getByTitle("C:/notes/sub")).toHaveTextContent("sub");
+        const up = screen.getByRole("button", { name: "Go up one folder" });
+        up.focus();
+        fireEvent.click(up);
+        expect(await screen.findByRole("button", { name: "sub" })).toHaveFocus();
+        expect(up).toBeDisabled();
+        rerender(<FileExplorer {...props} currentFilePath="C:/other/b.md" />);
+        expect(screen.queryByRole("button", { name: /Reveal in folder/ })).toBeNull();
+        expect(props.onFileSelect).not.toHaveBeenCalled();
+        expect(invoke).not.toHaveBeenCalledWith("list_directory_files", { directory: "C:/other" });
+    });
+
+    it("keeps the current note and its separate actions reachable four levels down on a phone", async () => {
+        platform.IS_MOBILE = true;
+        const folders = ["One", "Two", "Three", "Four"];
+        vi.mocked(invoke).mockImplementation(async (_cmd, args) => {
+            const { directory } = args as { directory: string };
+            const child = folders[directory.split("/").length - 2];
+            const name = child ?? "Meeting notes.md";
+            return [{ name, path: directory + "/" + name, is_dir: !!child }];
+        });
+        const onFileSelect = vi.fn(), onClose = vi.fn();
+        render(<FileExplorer isOpen rootDirectory="/notes" currentFilePath="/notes/One/Two/Three/Four/Meeting notes.md"
+            onFileSelect={onFileSelect} onClose={onClose} />);
+        for (const folder of folders) fireEvent.click(await screen.findByRole("button", { name: "Expand " + folder }));
+        const note = await screen.findByRole("button", { name: "Meeting notes.md" });
+        expect(note).toHaveAttribute("aria-current", "page");
+        expect(screen.queryByRole("button", { name: /Reveal in folder/ })).toBeNull();
+        const name = "More actions for Meeting notes.md";
+        fireEvent.click(screen.getByRole("button", { name }));
+        expect(screen.getByRole("menu", { name })).toBeInTheDocument();
+        expect(onFileSelect).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("keeps expansion, entry navigation and the row menu independent", async () => {
+        browse();
+        const onClose = vi.fn();
+        render(<FileExplorer isOpen currentFilePath="C:/notes/a.md" onFileSelect={vi.fn()} onClose={onClose} />);
+        const parent = await screen.findByRole("button", { name: "sub" });
+        expect(parent).toHaveAccessibleDescription("C:/notes/sub");
+        parent.focus();
+        fireEvent.keyDown(parent, { key: "ArrowRight" });
+        const child = await screen.findByRole("button", { name: "b.md" });
+        fireEvent.keyDown(parent, { key: "ArrowRight" });
+        expect(child).toHaveFocus();
+        fireEvent.keyDown(child, { key: "ArrowLeft" });
+        expect(parent).toHaveFocus();
+        const more = screen.getByRole("button", { name: "More actions for sub" });
+        expect(more).toHaveAttribute("aria-haspopup", "menu");
+        fireEvent.keyDown(parent, { key: "F10", shiftKey: true });
+        expect(screen.getByRole("menu", { name: "More actions for sub" })).toBeInTheDocument();
+        expect(more).toHaveAttribute("aria-expanded", "true");
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(more).toHaveAttribute("aria-expanded", "false");
+        expect(parent).toHaveFocus();
+        expect(onClose).not.toHaveBeenCalled();
+        fireEvent.keyDown(parent, { key: "ArrowLeft" });
+        expect(child).not.toBeInTheDocument();
+        fireEvent.click(parent);
+        expect(await screen.findByRole("button", { name: "b.md" })).toHaveFocus();
+    });
+
+    it("reveals the current note through a filter without relisting or opening it", async () => {
+        const rows = Array.from({ length: 8 }, (_, i) => ({ name: i + ".md", path: "C:/notes/" + i + ".md", is_dir: false }));
+        vi.mocked(invoke).mockResolvedValue(rows);
+        const onFileSelect = vi.fn();
+        render(<FileExplorer isOpen currentFilePath={rows[7].path} onFileSelect={onFileSelect} onClose={vi.fn()} />);
+        const field = await screen.findByRole("textbox", { name: "Filter files in this folder" });
+        field.focus();
+        fireEvent.change(field, { target: { value: "2.md" } });
+        fireEvent.keyDown(field, { key: "ArrowDown", shiftKey: true });
+        expect(field).toHaveFocus();
+        fireEvent.keyDown(field, { key: "ArrowDown" });
+        expect(screen.getByRole("button", { name: "2.md" })).toHaveFocus();
+        fireEvent.click(screen.getByRole("button", { name: /Reveal in folder.*7\.md/ }));
+        expect(field).toHaveValue("");
+        expect(screen.getByRole("button", { name: "7.md" })).toHaveFocus();
+        expect(screen.queryByRole("button", { name: /Reveal in folder/ })).toBeNull();
+        expect(onFileSelect).not.toHaveBeenCalled();
+        expect(invoke).toHaveBeenCalledOnce();
+    });
+
+    it("does not take focus back from the editor after a delayed listing", async () => {
+        let release!: () => void;
+        const delayed = new Promise<void>((resolve) => { release = resolve; });
+        vi.mocked(invoke).mockImplementation(async (_command, args) => {
+            const { directory } = args as { directory: string };
+            if (directory === "C:/notes/sub") await delayed;
+            return listings[directory] ?? [];
+        });
+        render(<><button>Editor</button><FileExplorer isOpen currentFilePath="C:/notes/a.md" onFileSelect={vi.fn()} onClose={vi.fn()} /></>);
+        const parent = await screen.findByRole("button", { name: "sub" });
+        parent.focus();
+        fireEvent.click(parent);
+        const editor = screen.getByRole("button", { name: "Editor" });
+        editor.focus();
+        await act(async () => { release(); await delayed; });
+        await screen.findByRole("button", { name: "b.md" });
+        expect(editor).toHaveFocus();
+    });
+});
+
+describe("Outline location and keyboard controls (TOC-08)", () => {
+    const content = "# One\n## Two\n### Three\n#### Four\n##### Five\n###### Six";
+
+    it.each([false, true])("shows all heading levels and jumps by source line (mobile=%s)", (mobile) => {
+        platform.IS_MOBILE = mobile;
+        const onClose = vi.fn();
+        const navigate = vi.fn();
+        window.addEventListener("paperling:goto-line", navigate);
+        try {
+            render(<TableOfContents isOpen content={content} activeLine={6} onClose={onClose} />);
+            expect(screen.getByRole("button", { name: "Close outline" })).toHaveClass("panel-close");
+            for (const [index, name] of ["One", "Two", "Three", "Four", "Five", "Six"].entries()) {
+                const row = screen.getByRole("button", { name });
+                expect(row).toHaveTextContent("H" + (index + 1));
+                expect(row).toHaveAttribute("aria-description", "Go to line " + (index + 1));
+                if (index < 5) expect(row).not.toHaveAttribute("aria-current");
+            }
+            const last = screen.getByRole("button", { name: "Six" });
+            expect(last).toHaveAttribute("aria-current", "location");
+            fireEvent.click(last);
+            expect(navigate.mock.calls[0][0].detail).toEqual({ line: 6, focus: !mobile });
+            expect(onClose).toHaveBeenCalledTimes(mobile ? 1 : 0);
+        } finally {
+            window.removeEventListener("paperling:goto-line", navigate);
+        }
+    });
+
+    it("clears a phone Outline filter on Back only when the sheet is on top", () => {
+        platform.IS_MOBILE = true;
+        const onClose = vi.fn();
+        const { container } = render(<TableOfContents isOpen content={content} activeLine={4} onClose={onClose} />);
+        const field = screen.getByRole("textbox", { name: "Filter headings" });
+        field.focus();
+        fireEvent.change(field, { target: { value: "four" } });
+        expect(screen.queryByRole("button", { name: "One" })).toBeNull();
+        container.setAttribute("inert", "");
+        expect(panelBack()).toBe(false);
+        expect(field).toHaveValue("four");
+        container.removeAttribute("inert");
+        field.focus();
+        expect(panelBack()).toBe(true);
+        expect(field).toHaveValue("");
+        expect(field).toHaveFocus();
+        expect(screen.getByRole("button", { name: "One" })).toBeInTheDocument();
+        expect(panelBack()).toBe(false);
+        expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("leaves IME and modified keys alone, then clears the filter before closing", () => {
+        const onClose = vi.fn();
+        render(<TableOfContents isOpen content={content} activeLine={4} onClose={onClose} />);
+        const field = screen.getByRole("textbox", { name: "Filter headings" });
+        field.focus();
+        fireEvent.change(field, { target: { value: "four" } });
+        expect(screen.getByRole("button", { name: "Four" })).toHaveAttribute("aria-current", "location");
+        fireEvent.keyDown(field, { key: "Escape", keyCode: 229 });
+        fireEvent.keyDown(field, { key: "Escape", isComposing: true });
+        expect(field).toHaveValue("four");
+        expect(fireEvent.keyDown(field, { key: "Enter", keyCode: 229 })).toBe(true);
+        fireEvent.keyDown(field, { key: "ArrowDown", ctrlKey: true });
+        expect(field).toHaveFocus();
+        fireEvent.keyDown(field, { key: "Escape" });
+        expect(field).toHaveValue("");
+        expect(onClose).not.toHaveBeenCalled();
+        fireEvent.keyDown(field, { key: "ArrowDown" });
+        const first = screen.getByRole("button", { name: "One" });
+        expect(first).toHaveFocus();
+        fireEvent.keyDown(first, { key: "End", shiftKey: true });
+        expect(first).toHaveFocus();
+        fireEvent.keyDown(first, { key: "End" });
+        const last = screen.getByRole("button", { name: "Six" });
+        expect(last).toHaveFocus();
+        fireEvent.keyDown(last, { key: "Escape" });
+        expect(onClose).toHaveBeenCalledOnce();
+    });
+});
+
+describe("Explorer recovery (FILES-24/25)", () => {
+    it.each(["retry B", "dismiss B"])("respects the newest Undo when restores finish out of order (%s)", async (outcome) => {
+        const rows = ["a.md", "b.md"].map((name) => ({ name, path: "C:/notes/" + name, is_dir: false }));
+        const deleted = new Set<string>();
+        let finishA!: () => void, finishB!: () => void, bAttempts = 0;
+        const first = new Promise<void>((resolve) => { finishA = resolve; });
+        const second = new Promise<void>((resolve) => { finishB = resolve; });
+        vi.mocked(ask).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+        vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+            if (cmd === "trash_path") {
+                const { path } = args as { path: string };
+                deleted.add(path);
+                return path.replace("/notes/", "/notes/.trash/");
+            }
+            if (cmd === "restore_path") {
+                const { original } = args as { original: string };
+                if (original === rows[0].path) {
+                    await first;
+                    if (outcome === "dismiss B") throw new Error("already exists");
+                } else if (++bAttempts === 1) {
+                    await second;
+                    throw new Error("already exists");
+                }
+                deleted.delete(original);
+                return null;
+            }
+            return rows.filter((row) => !deleted.has(row.path));
+        });
+        const onNotify = vi.fn();
+        render(<FileExplorer isOpen rootDirectory="C:/notes" currentFilePath={null}
+            onClose={vi.fn()} onFileSelect={vi.fn()} onNotify={onNotify} />);
+        const trash = async (name: string) => {
+            const row = await screen.findByRole("button", { name });
+            fireEvent.keyDown(row, { key: "Delete" });
+            await waitFor(() => expect(row).not.toBeInTheDocument());
+            return screen.getByRole("button", { name: "Undo" });
+        };
+        fireEvent.click(await trash("a.md"));
+        const undoB = await trash("b.md");
+        if (outcome === "dismiss B") {
+            fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+            await act(async () => { finishA(); await first; });
+            await waitFor(() => expect(onNotify).toHaveBeenCalledWith(expect.any(String), "error"));
+            expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+            return;
+        }
+        fireEvent.click(undoB);
+        await act(async () => { finishA(); await first; });
+        await screen.findByRole("button", { name: "a.md" });
+        expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+        await act(async () => { finishB(); await second; });
+        const retry = await screen.findByRole("button", { name: "Undo" });
+        expect(screen.getByRole("status")).toHaveTextContent("b.md");
+        fireEvent.click(retry);
+        await screen.findByRole("button", { name: "b.md" });
+        expect(bAttempts).toBe(2);
+        expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    });
+
+    it("keeps Escape in the panel as Retry disappears, then focuses the recovered list", async () => {
+        let finish!: () => void;
+        const gate = new Promise<void>((resolve) => { finish = resolve; });
+        vi.mocked(invoke).mockImplementation(async () => {
+            await gate;
+            return listings["C:/notes"];
+        }).mockRejectedValueOnce(new Error("offline"));
+        const onClose = vi.fn();
+        render(<FileExplorer isOpen currentFilePath="C:/notes/a.md" onFileSelect={vi.fn()} onClose={onClose} />);
+        const retry = await screen.findByRole("button", { name: "Try Again" });
+        retry.focus();
+        fireEvent.click(retry);
+        expect(retry).not.toBeInTheDocument();
+        expect(screen.getByRole("navigation", { name: "File explorer" })).toHaveFocus();
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(onClose).toHaveBeenCalledOnce();
+        await act(async () => { finish(); await gate; });
+        expect(await screen.findByRole("button", { name: "sub" })).toHaveFocus();
     });
 });
 

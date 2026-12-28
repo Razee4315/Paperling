@@ -181,12 +181,33 @@ export function findReusableUntitledTab(tabs: TabState[]): TabState | undefined 
   return tabs.find((t) => t.filePath === null && t.content === "" && t.originalContent === "");
 }
 
-/** Folder segments of a path in natural (root → parent) order. `a/b/c/x.md` →
- *  ["a","b","c"]. Handles both `/` and `\` separators. Null → []. */
-function parentSegments(filePath: string | null): string[] {
+/** Folder segments in natural order. Backslashes remain part of POSIX names.
+ * A folder is itself the last segment. A document contributes only its parents. */
+function parentSegments(filePath: string | null, kind: "file" | "folder"): string[] {
   if (!filePath) return [];
   const parts = pathSeparators(filePath).split("/").filter(Boolean);
-  return parts.slice(0, -1); // drop the file name itself
+  return kind === "folder" ? parts : parts.slice(0, -1);
+}
+
+/** Expand a parent suffix only while another file has the same label.
+ * Pass files grouped by name or the list of visible recent folders. */
+export function parentLabels(
+  entries: Array<{ id: string; filePath: string | null }>,
+  minDepth = 1,
+  kind: "file" | "folder" = "file",
+): Map<string, string> {
+  const paths = entries.map((e) => ({ id: e.id, segs: parentSegments(e.filePath, kind) }));
+  const labels = new Map<string, string>();
+  for (const { id, segs } of paths) {
+    let depth = minDepth;
+    let suffix = segs.slice(-depth).join("/");
+    while (depth < segs.length && paths.some((p) => p.id !== id && p.segs.slice(-depth).join("/") === suffix)) {
+      depth++;
+      suffix = segs.slice(-depth).join("/");
+    }
+    labels.set(id, suffix);
+  }
+  return labels;
 }
 
 /**
@@ -209,17 +230,8 @@ export function computeTabLabels(
       labels.set(group[0].id, name);
       continue;
     }
-    const withSegs = group.map((t) => ({ id: t.id, segs: parentSegments(t.filePath) }));
-    const maxDepth = Math.max(1, ...withSegs.map((g) => g.segs.length));
-    for (const g of withSegs) {
-      let suffix = "";
-      for (let d = 1; d <= maxDepth; d++) {
-        const mine = g.segs.slice(-d).join("/");
-        const collision = withSegs.some((o) => o.id !== g.id && o.segs.slice(-d).join("/") === mine);
-        suffix = mine;
-        if (!collision) break;
-      }
-      labels.set(g.id, suffix ? `${name} — ${suffix}` : name);
+    for (const [id, suffix] of parentLabels(group)) {
+      labels.set(id, suffix ? `${name} — ${suffix}` : name);
     }
   }
   return labels;

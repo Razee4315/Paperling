@@ -68,6 +68,23 @@ it("does not hijack modified or composing editor keys, and dismisses on plain Es
     expect(onClose).toHaveBeenCalledOnce();
 });
 
+it("leaves Back and Escape alone for an empty result and respects an already handled Back", () => {
+    const onClose = vi.fn();
+    const back = () => new Event("paperling:overlay-back", { cancelable: true });
+    open("zzzz_no_match", vi.fn(), onClose);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(fireEvent(window, back())).toBe(true);
+    expect(fireEvent.keyDown(screen.getByTestId("editor"), { key: "Escape" })).toBe(true);
+    cleanup();
+    open("heading", vi.fn(), onClose);
+    const handled = back();
+    handled.preventDefault();
+    fireEvent(window, handled);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(fireEvent(window, back())).toBe(false);
+    expect(onClose).toHaveBeenCalledOnce();
+});
+
 it("keeps the list within the available viewport and closes on pointer input elsewhere", () => {
     const onClose = vi.fn();
     render(<SlashMenu ownerRef={{ current: null }} isOpen position={{ x: 3000, y: 3000 }} query="heading" onSelect={vi.fn()} onClose={onClose} />);

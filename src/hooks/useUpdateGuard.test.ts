@@ -1,6 +1,17 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useUpdateGuard } from "./useUpdateGuard";
+import { requiresManualUpdate, useUpdateGuard } from "./useUpdateGuard";
+
+describe("bundle identification", () => {
+  it.each([[null, true], [undefined, true], ["", true], ["nsis", false], ["msi", false]] as const)(
+    "uses a manual download for an unidentified bundle (%s)", async (value, expected) => {
+      expect(await requiresManualUpdate(async () => value)).toBe(expected);
+    },
+  );
+  it("does not offer the installer when native bundle lookup fails", async () => {
+    expect(await requiresManualUpdate(async () => { throw new Error("lookup failed"); })).toBe(true);
+  });
+});
 
 afterEach(cleanup);
 

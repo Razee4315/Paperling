@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { buildAgentMessages, buildAskMessages, maskKeyLikeStrings, omitEmbeddedImages, parseEdits, prepareChatContext, MAX_CONTEXT_CHARS, streamChat, type ChatMessage } from "./aiChat";
+import { buildAgentMessages, buildAskMessages, maskKeyLikeStrings, omitEmbeddedImages, overlapsEmbeddedImage, parseEdits, prepareChatContext, MAX_CONTEXT_CHARS, streamChat, type ChatMessage } from "./aiChat";
 import { aiFetch } from "./aiTransport";
 import type { AIConfig } from "./aiAssist";
 
@@ -581,6 +581,71 @@ describe("buildAskMessages", () => {
         expect(omitEmbeddedImages(note)).toBe("![](image-omitted) after");
         expect(prepareChatContext(note, "DD").selection?.supplied).toEqual([]);
         expect(omitEmbeddedImages("![](data:image/svg+xml,A&#32;B) after")).toBe("![](image-omitted) after");
+    });
+
+    it.each([
+        "data&#00000058;image/png;base64,",
+        "d&#x000000061;ta&#58image/png;base64,",
+        "data&Tab;:image/png;base64,",
+        "da&#x00000009;ta:image&NewLine;/png;base64,",
+        "data:image/p\r\nng;base64,",
+        "da\tta:image/png;ba\nse64,",
+    ])("omits normalized HTML image URLs and keeps the original selection offsets for %s", (header) => {
+        const before = 'One &Tab; <img src="', after = '"> &NewLine; two';
+        const note = before + header + "QUJD" + after;
+        const start = note.indexOf("QUJD");
+        expect(omitEmbeddedImages(note)).toBe(before + "image-omitted" + after);
+        expect(overlapsEmbeddedImage(note, start, start + 4)).toBe(true);
+        const context = prepareChatContext(note, "QUJD", start);
+        expect(context.selection?.supplied).toEqual([]);
+        expect(context.document.supplied).toEqual([[0, before.length], [note.length - after.length, note.length]]);
+        for (const build of [buildAskMessages, buildAgentMessages]) {
+            expect(JSON.stringify(build([], context, "explain"))).not.toContain("QUJD");
+        }
+    });
+
+    it.each(["&#32", "&#012", "&#X20", "&#xc", "&#000032;", "&#x0000C;"])(
+        "keeps %s within an unquoted Base64 payload", async (space) => {
+            const before = "<img src=", after = " alt=logo>";
+            const note = before + "data:image/png;base64,QUJD" + space + "REVG" + after;
+            const start = note.indexOf("REVG");
+            const ctx = prepareChatContext(note, "REVG", start);
+            expect(omitEmbeddedImages(note)).toBe(before + "image-omitted" + after);
+            expect(overlapsEmbeddedImage(note, start, start + 4)).toBe(true);
+            expect(ctx.selection?.supplied).toEqual([]);
+            expect(ctx.document.supplied).toEqual([[0, before.length], [note.length - after.length, note.length]]);
+            for (const build of [buildAskMessages, buildAgentMessages]) {
+                expect(JSON.stringify(build([], ctx, "explain"))).not.toContain("REVG");
+            }
+            streamResponse(200, ['{"choices":[{"message":{"content":"ok"}}]}']);
+            await streamChat([{ role: "user", content: note }], cfg);
+            expect(mockAiFetch.mock.calls[0][2]).not.toContain("REVG");
+        },
+    );
+
+    it("folds a quoted header after encoded spaces while keeping prose and longer numeric runs", () => {
+        const before = '<img src=" &#32;\n&#x0c; ';
+        const after = '"> after';
+        const note = before + "da\nta:image/p;ba\tse64,QUJD" + after;
+        expect(omitEmbeddedImages(note)).toBe(before + "image-omitted" + after);
+        const prose = 'hint = "data:image/png is a MIME type,\nnot an image"';
+        expect(omitEmbeddedImages(prose)).toBe(prose);
+        const longer = "data:image/png;base64,AAAA&#329REVG";
+        expect(omitEmbeddedImages(longer)).toBe("image-omitted&#329REVG");
+    });
+
+    it.each(["&#32;", "&#12", "&#x20", "&#xC;"])("ends a bare payload before a literal separator following %s", (space) => {
+        const image = "data:image/png;base64,QUJD" + space;
+        expect(omitEmbeddedImages(image + "\n\nNext paragraph")).toBe("image-omitted\n\nNext paragraph");
+        expect(omitEmbeddedImages("<img src=" + image + " alt=logo>")).toBe("<img src=image-omitted alt=logo>");
+        expect(omitEmbeddedImages(image + "\n\ndata:image/png;base64,REVG")).toBe("image-omitted\n\nimage-omitted");
+    });
+
+    it("keeps whitespace by an image and never joins ordinary lines to make one", () => {
+        const prose = "da\nta:image/png;base64,ABCD";
+        expect(omitEmbeddedImages(prose)).toBe(prose);
+        const doc = "a&Tab;data:image/png;base64,QUJD&NewLine; after";
+        expect(omitEmbeddedImages(doc)).toBe("a&Tab;image-omitted&NewLine; after");
     });
 
     it("skips a long incomplete parameter list without losing the next image", () => {

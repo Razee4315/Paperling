@@ -122,6 +122,25 @@ describe("pinned recent files", () => {
         expect(getRecentFiles()[0].pinned).toBe(true);
     });
 
+    it("retains opening order across a pin, a new note, a removal and an unpin", () => {
+        addRecentFile("/old.md", "old");
+        addRecentFile("/middle.md", "middle");
+        addRecentFile("/new.md", "new");
+        pinRecentFile("/old.md");
+        addRecentFile("/latest.md", "latest");
+        expect(removeRecentFile("/middle.md")?.map((file) => file.name)).toEqual(["old", "latest", "new"]);
+        unpinRecentFile("/old.md");
+        expect(getRecentFiles().map((file) => file.name)).toEqual(["latest", "new", "old"]);
+    });
+
+    it.each(["{invalid", "null", "{}"])("does not overwrite unreadable recent files (%s)", (raw) => {
+        localStorage.setItem("paperling:recentFiles", raw);
+        expect(removeRecentFile("/a.md")).toBeNull();
+        expect(pinRecentFile("/a.md")).toBeNull();
+        addRecentFile("/new.md", "new");
+        expect(localStorage.getItem("paperling:recentFiles")).toBe(raw);
+    });
+
     it("removeRecentFile drops a pinned entry too", () => {
         addRecentFile("/a.md", "a");
         pinRecentFile("/a.md");
@@ -186,6 +205,12 @@ describe("split ratio", () => {
     it("defaults to 0.5", () => {
         expect(getSplitRatio()).toBe(0.5);
     });
+    it.each([[0.16, 0.2], [0.2, 0.2], [0.75, 0.75], [0.8, 0.8], [0.84, 0.8]])(
+        "uses the divider limits for a saved ratio of %s", (saved, expected) => {
+            localStorage.setItem("paperling:splitRatio", JSON.stringify(saved));
+            expect(getSplitRatio()).toBe(expected);
+        },
+    );
     it("persists a valid value and rejects out-of-range", () => {
         setSplitRatio(0.3);
         expect(getSplitRatio()).toBe(0.3);

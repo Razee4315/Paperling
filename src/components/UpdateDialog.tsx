@@ -345,7 +345,7 @@ function UpdateOffer({ update, portable = false, hidden = false, onDismiss, read
                     {notes && phase === "available" && (
                         <div className="mt-4">
                             <div className="flex items-center gap-1.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                <span className="material-symbols-outlined text-[14px] text-[var(--accent-ink)]" aria-hidden="true">auto_awesome</span>
+                                <span className="material-symbols-outlined text-[14px] text-[var(--accent-ink)]" aria-hidden="true">description</span>
                                 {t("dialog.whatsNew")}
                             </div>
                             <div tabIndex={0} role="region" aria-label={t("dialog.whatsNew")} className="max-h-52 overflow-y-auto pr-1 -mr-1">
@@ -404,7 +404,7 @@ function UpdateOffer({ update, portable = false, hidden = false, onDismiss, read
                 </div>
 
                 {(!busy || cancellable) && (
-                <div className="flex flex-wrap items-center justify-end gap-2 px-5 py-3 bg-[var(--bg-secondary)] border-t border-[var(--border)]">
+                <div className="flex flex-wrap items-center justify-end gap-2 [&>button]:min-h-[34px] px-5 py-3 bg-[var(--bg-secondary)] border-t border-[var(--border)]">
                     {phase === "restartFailed" && (
                         <button type="button" onClick={dismiss} className="px-3 py-1.5 text-sm rounded-md bg-[var(--accent)] text-[var(--accent-text)]">
                             {t("common.close")}

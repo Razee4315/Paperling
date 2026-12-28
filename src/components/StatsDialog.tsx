@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { useMemo, useRef } from "react";
 import { computeStats } from "../utils/documentStats";
 import { Modal } from "./Modal";
@@ -46,12 +47,13 @@ export function StatsDialog({ isOpen, content, onClose }: StatsDialogProps) {
             isOpen={isOpen}
             onClose={onClose}
             labelledBy="stats-title"
+            describedBy="stats-footnote"
             initialFocusRef={closeButtonRef}
             panelClassName="w-[420px] max-w-[92vw] overscroll-contain"
         >
-            <div className="sticky top-0 bg-[var(--bg-primary)] flex items-center justify-between px-5 py-3 border-b border-[var(--border)]">
-                <div className="flex items-center gap-3">
-                    <img src={iconClock} alt="" aria-hidden="true" draggable={false} className="w-8 h-8 object-contain select-none" />
+            <div className="stats-heading sticky top-0 bg-[var(--bg-primary)] flex items-center justify-between px-5 py-3 border-b border-[var(--border)]">
+                <div className="flex min-w-0 items-center gap-3">
+                    <img src={iconClock} alt="" aria-hidden="true" draggable={false} className="w-8 h-8 shrink-0 object-contain select-none" />
                     <h2 id="stats-title" className="text-base font-semibold text-[var(--text-primary)]">{t("stats.title")}</h2>
                 </div>
                 <button
@@ -59,12 +61,12 @@ export function StatsDialog({ isOpen, content, onClose }: StatsDialogProps) {
                     type="button"
                     onClick={onClose}
                     aria-label={t("stats.close")}
-                    className="shrink-0 w-7 h-7 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:h-11 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
+                    className="panel-close shrink-0 w-7 h-7 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:h-11 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors"
                 >
-                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                    <CloseIcon />
                 </button>
             </div>
-            <dl className="px-5 py-4 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+            <dl className="stats-counts px-5 py-4 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                 {rows.map(([label, value]) => (
                     <div key={label} className="contents">
                         <dt className="text-[var(--text-secondary)]">{label}</dt>
@@ -72,7 +74,7 @@ export function StatsDialog({ isOpen, content, onClose }: StatsDialogProps) {
                     </div>
                 ))}
             </dl>
-            <footer className="px-5 py-2 text-[11px] text-[var(--text-muted)] border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
+            <footer id="stats-footnote" className="px-5 py-2 text-[11px] text-[var(--text-muted)] border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
                 {t("stats.footnote")}
             </footer>
         </Modal>

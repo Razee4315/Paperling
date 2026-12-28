@@ -5,7 +5,26 @@ import { MobileMenu, MobileTopBar, WorkspaceContent } from "./MobileTopBar";
 import { TabContextMenu } from "./TabContextMenu";
 import { MobileBottomNav } from "./MobileBottomNav";
 
+vi.mock("../utils/platform", () => ({ IS_MOBILE: true, IS_TOUCH: true }));
+
 afterEach(cleanup);
+
+it("keeps the phone history destination separate from the action and releases Menu before going back", () => {
+    const seen: boolean[] = [];
+    function Shell() {
+        const [open, setOpen] = useState(true);
+        return <MobileMenu open={open} onClose={() => setOpen(false)} items={[{
+            id: "back", icon: "arrow_back", label: "Go back", target: "Draft.md:8",
+            onSelect: () => seen.push(!!screen.queryByRole("menu")),
+        }]} />;
+    }
+    render(<Shell />);
+    const item = screen.getByRole("menuitem", { name: "Go back" });
+    expect(item).toHaveAccessibleDescription("Draft.md:8");
+    expect(item).toHaveTextContent("Draft.md:8");
+    fireEvent.click(item);
+    expect(seen).toEqual([false]);
+});
 
 it("the menu trigger toggles exactly once, including when mousedown precedes click", () => {
     function Shell() {
@@ -29,26 +48,47 @@ it("the menu trigger toggles exactly once, including when mousedown precedes cli
     expect(trigger).toHaveFocus();
 });
 
-it("opens active-tab actions without a long press and suppresses the dismissing tap", () => {
-    const onOpenTabActions = vi.fn();
-    const bar = (open: boolean) => <MobileTopBar fileName="note.md" isDirty onOpenMenu={vi.fn()}
-        onOpenPalette={vi.fn()} onOpenTabActions={onOpenTabActions} tabActionsOpen={open} />;
-    const { rerender } = render(bar(false));
+it("opens active-tab actions and dismisses only on a completed tap on the phone backdrop", () => {
+    const opened = vi.fn();
+    const action = vi.fn();
+    function Shell() {
+        const [open, setOpen] = useState(false);
+        return <>
+            <MobileTopBar fileName="note.md" isDirty onOpenMenu={vi.fn()} onOpenPalette={vi.fn()}
+                onOpenTabActions={(x, y) => { opened(x, y); setOpen(true); }}
+                onCloseTabActions={() => setOpen(false)} tabActionsOpen={open} />
+            {open && <TabContextMenu x={58} y={79} onClose={() => setOpen(false)}
+                actions={[{ label: "Close", icon: "close", onClick: action }]} />}
+        </>;
+    }
+    render(<Shell />);
     const title = screen.getByRole("button", { name: "More actions for note.md" });
     expect(title).toHaveAttribute("aria-haspopup", "menu");
     title.getBoundingClientRect = () => ({ left: 58, bottom: 79 } as DOMRect);
+    title.focus();
     fireEvent.click(title);
-    expect(onOpenTabActions).toHaveBeenCalledExactlyOnceWith(58, 79);
-    rerender(bar(true));
+    expect(opened).toHaveBeenCalledExactlyOnceWith(58, 79);
     expect(title).toHaveAttribute("aria-expanded", "true");
-    fireEvent.mouseDown(title);
-    // TabContextMenu closes on document mousedown, before click.
-    rerender(bar(false));
+    const outside = document.querySelector("[data-context-backdrop]")!;
+    const pointer = { pointerType: "touch", pointerId: 1 };
+    fireEvent.pointerDown(outside, pointer);
+    fireEvent.pointerCancel(outside, pointer);
+    fireEvent.click(outside, { detail: 1 });
+    expect(screen.getByRole("menuitem")).toHaveFocus();
+    fireEvent.pointerDown(outside, pointer);
+    fireEvent.pointerUp(outside, pointer);
+    fireEvent.mouseDown(outside);
+    expect(title).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(outside, { detail: 1 });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(title).toHaveAttribute("aria-expanded", "false");
+    expect(title).toHaveFocus();
+    expect(opened).toHaveBeenCalledOnce();
+    expect(action).not.toHaveBeenCalled();
+    fireEvent.pointerDown(title, pointer);
+    fireEvent.pointerUp(title, pointer);
     fireEvent.click(title, { detail: 1 });
-    expect(onOpenTabActions).toHaveBeenCalledOnce();
-    fireEvent.mouseDown(title);
-    fireEvent.click(title);
-    expect(onOpenTabActions).toHaveBeenCalledTimes(2);
+    expect(opened).toHaveBeenCalledTimes(2);
 });
 
 it("a cancelled dismissing press cannot swallow another pointer or assistive action", () => {
@@ -147,6 +187,21 @@ it("releases the old focus trap and inert editor before running a menu command",
     fireEvent.click(edit);
     expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.getByLabelText("Edit here")).toHaveFocus();
+});
+
+it("offers one search action, switches to Find in a note and isolates it under Menu", () => {
+    const props = { isDirty: false, onOpenMenu: vi.fn(), onOpenPalette: vi.fn(), onFind: vi.fn() };
+    const { rerender } = render(<MobileTopBar {...props} fileName={null} />);
+    fireEvent.click(screen.getByRole("button", { name: "Search commands and notes" }));
+    expect(props.onOpenPalette).toHaveBeenCalledOnce();
+    rerender(<MobileTopBar {...props} fileName="Draft.md" />);
+    const find = screen.getByRole("button", { name: "Find" });
+    expect(screen.queryByRole("button", { name: "Search commands and notes" })).toBeNull();
+    fireEvent.click(find);
+    expect(props.onFind).toHaveBeenCalledOnce();
+    expect(props.onOpenPalette).toHaveBeenCalledOnce();
+    rerender(<MobileTopBar {...props} fileName="Draft.md" menuOpen />);
+    expect(find).toHaveAttribute("inert");
 });
 
 it("offers a first save, announces later changes and keeps the button focused on success", () => {

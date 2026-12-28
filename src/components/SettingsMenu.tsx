@@ -1,10 +1,12 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { flushSync } from 'react-dom';
 import { getInstalledFontFamilies } from '../utils/fontDiscovery';
 import { useTheme, Theme, FontFamily, FontSize } from '../context/ThemeContext';
 import { useDropdownKeyboard } from '../hooks/useDropdownKeyboard';
 import { dismissOnEscape } from '../utils/focusTrap';
 import { formatZoom, ZOOM_LEVELS } from '../utils/zoom';
-import { formatShortcut } from '../config/keybindings';
+import { useShortcutLabel } from '../hooks/useGlobalShortcuts';
+import { isOverridden, isTextTarget, matchesBinding } from '../config/keybindings';
 import { useI18n, type TKey } from '../i18n';
 
 // Theme and size names come from the dictionary (I18N-01), the same entries
@@ -61,6 +63,64 @@ function Swatch({ name, colors, selected, onSelect, title }: { name: string; col
     );
 }
 
+// SET-16. Dialogs block global shortcuts. Handle only actions displayed
+// in this surface. A remapped command must not steal field editing keys.
+const appearanceKeys = ["settings", "zoomIn", "zoomOut", "zoomReset"] as const;
+export function useAppearanceKeys(openSettings?: () => void) {
+    const { zoomBy, resetZoom } = useTheme();
+    return (event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
+        const id = appearanceKeys.find((key) => matchesBinding(event.nativeEvent, key));
+        if (!id || (id === "settings" && !openSettings) ||
+            (isOverridden(id) && isTextTarget(event.target))) return;
+        event.preventDefault();
+        if (id === "settings") {
+            if (!event.repeat) openSettings?.();
+        } else if (id === "zoomReset") resetZoom();
+        else zoomBy(id === "zoomIn" ? 1 : -1);
+    };
+}
+
+/** Shared by Quick appearance and the full settings window. */
+export function ZoomButtons() {
+    const { zoom, zoomBy, resetZoom } = useTheme();
+    const { t } = useI18n();
+    const zoomOut = useShortcutLabel("zoomOut");
+    const zoomIn = useShortcutLabel("zoomIn");
+    const zoomReset = useShortcutLabel("zoomReset");
+    const hint = (label: string, binding: string) => binding ? `${label} (${binding})` : label;
+    return (
+        <div className="zoom-buttons">
+            <button
+                onClick={() => zoomBy(-1)}
+                disabled={zoom <= ZOOM_LEVELS[0]}
+                aria-label={t("shortcuts.item.zoomOut")}
+                title={hint(t("shortcuts.item.zoomOut"), zoomOut)}
+                className="w-7 h-7 flex items-center justify-center disabled:opacity-40"
+            >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">remove</span>
+            </button>
+            <button
+                onClick={resetZoom}
+                aria-label={t("settingsMenu.zoomResetAria", { zoom: formatZoom(zoom) })}
+                title={hint(t("shortcuts.item.zoomReset"), zoomReset)}
+                className="min-w-[3.25rem] h-7 px-1.5 text-sm tabular-nums !text-[var(--text-primary)]"
+            >
+                {formatZoom(zoom)}
+            </button>
+            <button
+                onClick={() => zoomBy(1)}
+                disabled={zoom >= ZOOM_LEVELS[ZOOM_LEVELS.length - 1]}
+                aria-label={t("shortcuts.item.zoomIn")}
+                title={hint(t("shortcuts.item.zoomIn"), zoomIn)}
+                className="w-7 h-7 flex items-center justify-center disabled:opacity-40"
+            >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
+            </button>
+        </div>
+    );
+}
+
 /**
  * The quick appearance menu behind the gear. SET-05: it had grown into a long
  * column (a 4x2 grid of boxed theme tiles, a six-row font list with a text
@@ -71,10 +131,11 @@ function Swatch({ name, colors, selected, onSelect, title }: { name: string; col
 export function SettingsMenu() {
     const { t } = useI18n();
     const [isOpen, setIsOpen] = useState(false);
-    const { theme, setTheme, followSystem, setFollowSystem, zoom, zoomBy, resetZoom, font, setFont, customFont, setCustomFont, fontSize, setFontSize } = useTheme();
+    const { theme, setTheme, followSystem, setFollowSystem, font, setFont, customFont, setCustomFont, fontSize, setFontSize } = useTheme();
+    const shortcut = useShortcutLabel("settings");
     // Lazily-discovered installed font families for the custom-font input
-    // (SET-03): probed on first focus, cached per session, filtered natively
-    // by the datalist.
+    // (SET-03). A font permission request needs deliberate interaction.
+    // Tab focus alone should never prompt for device access.
     const [fontSuggestions, setFontSuggestions] = useState<string[]>([]);
     const hydrateFontSuggestions = useCallback(() => {
         void getInstalledFontFamilies().then(setFontSuggestions);
@@ -82,6 +143,16 @@ export function SettingsMenu() {
     const menuRef = useRef<HTMLDivElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
     const onMenuKeyDown = useDropdownKeyboard(isOpen, panelRef, () => setIsOpen(false));
+    const openSettings = () => {
+        // Restore the gear before the full dialog captures its return target.
+        flushSync(() => setIsOpen(false));
+        window.dispatchEvent(new CustomEvent("paperling:open-settings"));
+    };
+    const onShortcut = useAppearanceKeys(openSettings);
+    const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+        onShortcut(event);
+        onMenuKeyDown(event);
+    };
 
     // Close menu when clicking outside or pressing Escape
     useEffect(() => {
@@ -109,7 +180,17 @@ export function SettingsMenu() {
         <div ref={menuRef} className="relative no-drag">
             {/* Settings Button */}
             <button
-                onClick={() => setIsOpen(!isOpen)}
+                type="button"
+                onClick={(event) => {
+                    if (!isOpen) event.currentTarget.focus({ preventScroll: true });
+                    setIsOpen(!isOpen);
+                }}
+                onKeyDown={(event) => {
+                    if (event.key !== "ArrowDown" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
+                        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+                    event.preventDefault();
+                    setIsOpen(true);
+                }}
                 aria-label={t("settings.title")}
                 data-tour="settings"
                 aria-expanded={isOpen}
@@ -125,7 +206,22 @@ export function SettingsMenu() {
                 ties); the max-height lets the menu scroll on short screens
                 instead of running underneath it. */}
             {isOpen && (
-                <div ref={panelRef} onKeyDown={onMenuKeyDown} role="dialog" aria-label={t("settings.title")} className="absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-1rem)] bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl shadow-2xl overflow-y-auto max-h-[calc(100dvh-5rem)] z-[70] animate-fade-in-down">
+                <div ref={panelRef} onKeyDown={handleKeyDown} role="dialog" aria-label={t("settings.title")} className="quick-appearance absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-1rem)] bg-[var(--bg-secondary)] border border-[var(--border)] rounded-xl shadow-2xl overflow-y-auto max-h-[calc(100dvh-5rem)] z-[70] animate-fade-in-down">
+                    {/* Full settings should be reachable before scrolling or tabbing past every swatch. */}
+                    <div className="quick-heading">
+                        <span>{t("settings.sectionAppearance")}</span>
+                        <button
+                            type="button"
+                            aria-haspopup="dialog"
+                            aria-label={t("settingsMenu.allSettings")}
+                            aria-description={shortcut || undefined}
+                            onClick={openSettings}
+                        >
+                            <span>{t("settingsMenu.allSettings")}</span>
+                            {shortcut && <kbd aria-hidden="true" data-shortcut={shortcut} />}
+                            <span className="material-symbols-outlined" aria-hidden="true">chevron_right</span>
+                        </button>
+                    </div>
                     {/* Theme */}
                     <div className="px-4 pt-4 pb-3">
                         <div className={`${sectionTitle} mb-2`}>{t("settings.theme")}</div>
@@ -187,7 +283,7 @@ export function SettingsMenu() {
                                     key={s.id}
                                     onClick={() => setFontSize(s.id)}
                                     aria-pressed={fontSize === s.id}
-                                    aria-label={t(s.labelKey)}
+                                    aria-label={`${s.name} — ${t(s.labelKey)}`}
                                     title={t(s.labelKey)}
                                     className={`flex-1 h-7 rounded-md text-xs transition-colors ${fontSize === s.id
                                         ? 'bg-[var(--accent)] text-[var(--accent-text)] font-semibold shadow-sm'
@@ -201,46 +297,10 @@ export function SettingsMenu() {
                         {/* Zoom (ZOOM-01): the mouse path for Ctrl +/-. Multiplies the size above. */}
                         <div className="flex items-center mt-2.5">
                             <span className="text-sm text-[var(--text-secondary)] flex-1">{t("settingsMenu.zoom")}</span>
-                            <button
-                                onClick={() => zoomBy(-1)}
-                                disabled={zoom <= ZOOM_LEVELS[0]}
-                                aria-label={t("shortcuts.item.zoomOut")}
-                                title={`${t("shortcuts.item.zoomOut")} (${formatShortcut('zoomOut')})`}
-                                className="chrome-btn w-7 h-7 flex items-center justify-center disabled:opacity-40"
-                            >
-                                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">remove</span>
-                            </button>
-                            <button
-                                onClick={resetZoom}
-                                aria-label={t("settingsMenu.zoomResetAria", { zoom: formatZoom(zoom) })}
-                                title={`${t("shortcuts.item.zoomReset")} (${formatShortcut('zoomReset')})`}
-                                className="chrome-btn min-w-[3.25rem] h-7 px-1.5 text-sm tabular-nums !text-[var(--text-primary)]"
-                            >
-                                {formatZoom(zoom)}
-                            </button>
-                            <button
-                                onClick={() => zoomBy(1)}
-                                disabled={zoom >= ZOOM_LEVELS[ZOOM_LEVELS.length - 1]}
-                                aria-label={t("shortcuts.item.zoomIn")}
-                                title={`${t("shortcuts.item.zoomIn")} (${formatShortcut('zoomIn')})`}
-                                className="chrome-btn w-7 h-7 flex items-center justify-center disabled:opacity-40"
-                            >
-                                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>
-                            </button>
+                            <ZoomButtons />
                         </div>
                     </div>
 
-                    {/* All settings — opens the full settings window (editor, shortcuts, AI, about). */}
-                    <div className="p-1.5 border-t border-[var(--border)]">
-                        <button
-                            onClick={() => { setIsOpen(false); window.dispatchEvent(new CustomEvent("paperling:open-settings")); }}
-                            className="w-full flex items-center gap-2 px-2.5 h-9 rounded-lg text-sm text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-                        >
-                            <span className="material-symbols-outlined text-[18px] text-[var(--text-secondary)]" aria-hidden="true">tune</span>
-                            <span className="flex-1 text-left">{t("settingsMenu.allSettings")}</span>
-                            <kbd className="text-[11px] font-mono text-[var(--text-muted)]">{formatShortcut('settings')}</kbd>
-                        </button>
-                    </div>
                 </div>
             )}
         </div>

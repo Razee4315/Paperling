@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { memo, useMemo, useEffect, useRef, useState } from "react";
 import { useSidePanel } from "../hooks/useSidePanel";
 import { extractHeadings } from "../utils/outline";
@@ -65,7 +66,17 @@ function TableOfContentsImpl({
         el?.scrollIntoView?.({ block: "nearest" });
     }, [activeHeadingIdx, filter]);
 
-    // Escape / focus behaviour for a docked, non-modal panel. PANEL-01.
+    // The phone's Back gesture clears a filter before dismissing Outline.
+    useEffect(() => {
+        if (!IS_MOBILE || !isOpen || !filter) return;
+        const clear = (event: Event) => {
+            if (event.defaultPrevented || panelRef.current?.closest("[inert]")) return;
+            event.preventDefault();
+            setFilter("");
+        };
+        window.addEventListener("paperling:panel-back", clear);
+        return () => window.removeEventListener("paperling:panel-back", clear);
+    }, [filter, isOpen]);
     useSidePanel(panelRef, isOpen, onClose);
 
     // Jump by SOURCE LINE, not heading text (NAV-01). The editor and the
@@ -83,15 +94,6 @@ function TableOfContentsImpl({
         if (IS_MOBILE) onClose();
     };
 
-    const getIndent = (level: number): string => {
-        const indents = ["", "pl-4", "pl-8", "pl-12", "pl-16", "pl-20"];
-        return indents[level - 1] || "";
-    };
-
-    const getIcon = (level: number): string => {
-        return level === 1 ? "title" : `format_h${level}`;
-    };
-
     return (
         <nav
             ref={panelRef}
@@ -100,11 +102,19 @@ function TableOfContentsImpl({
             inert={!isOpen}
             aria-hidden={!isOpen}
             onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing) return;
+                // TOC-08. Candidate selection, native text navigation and
+                // modified shortcuts belong to the platform. Keep an IME
+                // Escape away from the document-level panel listener too.
+                if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
+                    event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+                    if (event.key === "Escape") event.stopPropagation();
+                    return;
+                }
                 const target = event.target as HTMLElement;
                 const filterField = target.tagName === "INPUT";
                 if (event.key === "Escape" && filter && filterField) {
                     event.preventDefault();
+                    event.stopPropagation();
                     setFilter("");
                     return;
                 }
@@ -124,36 +134,39 @@ function TableOfContentsImpl({
                 event.preventDefault();
                 rows[next].focus();
             }}
+            data-note-sidebar="outline"
             data-panel={IS_MOBILE ? "left" : "right"}
             style={IS_MOBILE ? undefined : { width: "var(--sidebar-width)" }}
             className={`fixed ${IS_MOBILE ? "left-0 border-r" : "right-0 border-l"} top-12 bottom-7 w-72 bg-[var(--bg-secondary)] border-[var(--border)] z-50 shadow-2xl flex flex-col overflow-hidden transition-transform duration-200 ease-out ${isOpen ? "translate-x-0" : IS_MOBILE ? "-translate-x-full" : "translate-x-full"
                 }`}
         >
             {/* Header */}
-            <div className="h-10 shrink-0 px-4 flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-titlebar)]">
-                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)] no-select">
-                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">format_list_bulleted</span>
-                    <span>{t("toc.title")}</span>
+            <div className="note-sidebar-heading">
+                <div className="flex min-w-0 items-center gap-2 px-1.5">
+                    <span className="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">format_list_bulleted</span>
+                    <span className="truncate" title={t("toc.title")}>{t("toc.title")}</span>
+                    {headings.length > 0 && (
+                        <span className="outline-count" aria-hidden="true">{filter.trim() ? visible.length + "/" : ""}{headings.length}</span>
+                    )}
                 </div>
-                <button
-                    onClick={onClose}
-                    aria-label={t("toc.close")}
-                    className="btn-press flex items-center justify-center w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                <button type="button" onClick={onClose} aria-label={t("toc.close")} title={t("toc.close")}
+                    className="panel-close btn-press shrink-0 flex items-center justify-center size-8 rounded-lg text-[var(--text-secondary)] transition-colors"
                 >
-                    <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                    <CloseIcon />
                 </button>
             </div>
 
             {/* Filter (only shown when there are >5 headings to keep it clean) */}
             {(headings.length > 5 || filter) && (
-                <div className="px-3 py-2 shrink-0 border-b border-[var(--border-subtle)]">
-                    <input
+                <div className="note-sidebar-filter">
+                    <span aria-hidden="true" className="material-symbols-outlined text-[16px]">filter_list</span>
+                    <input autoComplete="off"
                         type="text"
                         value={filter}
                         onChange={(e) => setFilter(e.target.value)}
                         placeholder={t("toc.filterPlaceholder")}
                         aria-label={t("toc.filterAria")}
-                        className="w-full px-2 py-1 text-xs bg-[var(--bg-input)] border border-[var(--border)] rounded-[var(--radius-sm)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                        className="w-full min-w-0 text-sm"
                     />
                 </div>
             )}
@@ -172,28 +185,28 @@ function TableOfContentsImpl({
                         <span>{t("toc.noMatches")}</span>
                     </div>
                 ) : (
-                    <ul className="py-2">
+                    <ul className="note-sidebar-list">
                         {visible.map(({ h: heading, i: index }) => {
                             const isActive = index === activeHeadingIdx;
+                            const destination = t("palette.gotoLine", { line: heading.line });
                             return (
-                            <li key={`${heading.id}-${index}`} data-toc-idx={index}>
-                                <button
-                                    onClick={() => handleHeadingClick(heading.line)}
-                                    aria-current={isActive ? "location" : undefined}
-                                    title={heading.text}
-                                    className={`btn-press w-full px-4 py-1.5 text-left text-sm flex items-center gap-2 transition-colors ${getIndent(heading.level)} ${isActive
-                                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)] border-l-2 border-[var(--accent)] -ml-px"
-                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                        }`}
-                                >
-                                    <span aria-hidden="true" className={`material-symbols-outlined text-[18px] ${heading.level === 1 ? "text-[var(--text-primary)]" : "opacity-60"}`}>
-                                        {getIcon(heading.level)}
-                                    </span>
-                                    <span dir="auto" className={`line-clamp-2 [overflow-wrap:anywhere] ${heading.level === 1 ? "font-semibold" : heading.level === 2 ? "font-medium" : ""}`}>
-                                        {heading.text}
-                                    </span>
-                                </button>
-                            </li>
+                                <li key={heading.id} data-toc-idx={index}>
+                                    <button type="button"
+                                        onClick={() => handleHeadingClick(heading.line)}
+                                        aria-current={isActive ? "location" : undefined}
+                                        aria-description={destination}
+                                        title={heading.text + " · " + destination}
+                                        className="outline-entry btn-press w-full text-start text-sm flex items-center gap-2"
+                                        style={{ paddingInlineStart: `min(${8 + (heading.level - 1) * 10}px, ${5 + (heading.level - 1) * 3}%)` }}
+                                    >
+                                        {/* The subset font has no format_h4 through format_h6. */}
+                                        <span aria-hidden="true" className="outline-level">H{heading.level}</span>
+                                        <span dir="auto" className={`min-w-0 line-clamp-2 [overflow-wrap:anywhere] ${heading.level === 1 ? "font-semibold" : heading.level === 2 ? "font-medium" : ""}`}>
+                                            {heading.text}
+                                        </span>
+                                        <span className="outline-line" aria-hidden="true">{heading.line}</span>
+                                    </button>
+                                </li>
                             );
                         })}
                     </ul>

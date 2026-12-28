@@ -11,6 +11,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 import { ask, save } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { exportToHTML, exportToDocx, exportToPDF, embedKatexFonts, generateHTML, prepareDocxHtml, prepareExportHtml, printHtmlDocument } from "./exportUtils";
+import { exportPreview } from "./exportPreview";
 import { describeExportError, ReadyMadeError } from "./fileErrors";
 import { setRemoteImages } from "./persistence";
 import { t } from "../i18n";
@@ -26,7 +27,7 @@ describe("embedded math fonts (EXPORT-07)", () => {
     const plain = '<span class="katex">x</span>';
     const italic = "<span class='katex'><span class='mathnormal'>E</span></span>";
 
-    it("retains descriptors after src, including when two exports finish out of order", () => {
+    it("retains descriptors after src and selects a fresh font subset for each export", () => {
         const full = embedKatexFonts(css, italic, fonts);
         expect(full).toContain("AAAA");
         expect(full).toContain("BBBB");
@@ -110,6 +111,21 @@ describe("generateHTML", () => {
     });
 });
 
+// jsdom does not load pixels. Simulate the browser's decoder explicitly
+// so a fixture can declare success, rejection or a delayed answer.
+const pixel = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+function stubImageDecoding(probe: () => Promise<void>, detach = vi.fn()) {
+    const probes: string[] = [];
+    vi.stubGlobal("Image", class {
+        complete = true;
+        naturalWidth = 10;
+        set src(value: string) { probes.push(value); }
+        decode = probe;
+        removeAttribute = detach;
+    });
+    return probes;
+}
+
 describe("prepareExportHtml", () => {
     it("strips leaked UI chrome (buttons and icon ligatures)", async () => {
         const html = '<p>Body</p><button>Copy</button><span class="material-symbols-outlined">link</span>';
@@ -126,11 +142,15 @@ describe("prepareExportHtml", () => {
         expect(out).not.toContain("<a");
     });
 
-    it("leaves ordinary links and non-blob images intact", async () => {
-        const html = '<a href="https://example.com">site</a><img src="data:image/png;base64,AAAA">';
-        const out = await prepareExportHtml(html);
-        expect(out).toContain('href="https://example.com"');
-        expect(out).toContain('src="data:image/png;base64,AAAA"');
+    it("keeps ordinary links and decodable inline images intact", async () => {
+        const probes = stubImageDecoding(async () => {});
+        try {
+            const html = `<a href="https://example.com">site</a><img src="${pixel}">`;
+            const out = await prepareExportHtml(html);
+            expect(out).toContain('href="https://example.com"');
+            expect(out).toContain(`src="${pixel}"`);
+            expect(probes).toEqual([pixel]);
+        } finally { vi.unstubAllGlobals(); }
     });
 
     // Relative .md links keep their real href in exports (sibling-file
@@ -166,14 +186,13 @@ describe("prepareDocxHtml & print contrast", () => {
         expect(out).toContain("☐ Todo");
     });
 
-    it("includes white-paper print ink overrides and exports printHtmlDocument", () => {
+    it("prints headings and bold text in dark ink on white paper", () => {
         const html = generateHTML("<p>x</p>", "t", "dark", "inter", "medium");
-        expect(html).toContain("h1, h2, h3, h4, h5, h6, strong, b {");
-        expect(html).toContain("color: #111111;");
-        expect(typeof printHtmlDocument).toBe("function");
+        const print = html.slice(html.lastIndexOf("@media print"));
+        expect(print).toMatch(/h1, h2, h3, h4, h5, h6, strong, b\s*\{[^}]*\scolor:\s*#111111;/);
     });
 
-    it("folds DOCX transforms into prepareExportHtml in a single pass and loads KaTeX CSS on demand", async () => {
+    it("applies DOCX transforms and includes supplied KaTeX CSS only for math", async () => {
         const raw =
             '<button>Copy</button><p><span class="katex"><annotation encoding="application/x-tex">a^2+b^2</annotation></span></p>' +
             '<ul><li><input type="checkbox" checked="">Done</li></ul>';
@@ -224,7 +243,7 @@ describe("exportToDocx", () => {
         expect(invokeMock).not.toHaveBeenCalled();
     });
 
-    it("converts the HTML and writes a valid OOXML .docx to the chosen path", async () => {
+    it("writes a ZIP containing the Word document and content types to the chosen path", async () => {
         (save as Mock).mockResolvedValueOnce("C:/tmp/out.docx");
         (ask as Mock).mockResolvedValueOnce(true);
         invokeMock.mockReset().mockResolvedValueOnce({ revision: "one" });
@@ -243,10 +262,13 @@ describe("exportToDocx", () => {
         expect(expectedRevision).toBe("one");
         expect(path).toBe("C:/tmp/out.docx");
         expect(data).toBeInstanceOf(Array);
-        // A .docx is a ZIP archive — it must start with the local-file-header
-        // magic bytes "PK\x03\x04". This proves we wrote a real Office document,
-        // not an HTML blob with a .docx extension.
         expect(data.slice(0, 4)).toEqual([0x50, 0x4b, 0x03, 0x04]);
+        // ZIP filenames remain visible even for compressed entries. The browser
+        // smoke test also opens the archive and checks the document XML.
+        const archive = new TextDecoder().decode(Uint8Array.from(data));
+        for (const part of ["[Content_Types].xml", "word/document.xml"]) {
+            expect(archive.includes(part), part).toBe(true);
+        }
     }, 20000);
 
     // NOTE (EXPORT-05): the webview provides no Node globals, and the
@@ -261,6 +283,8 @@ describe("exportToDocx", () => {
 describe("export readiness and portability (EXPORT-13)", () => {
     it("fails if the capture still has placeholders or a stale local image", async () => {
         await expect(prepareExportHtml('<span data-pending="">Loading</span>')).rejects.toThrow();
+        await expect(prepareExportHtml('<span data-export-error="local-image">Missing</span>'))
+            .rejects.toThrow(t("toast.exportIncomplete"));
         vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("expired"); }));
         try {
             await expect(prepareExportHtml('<img src="blob:expired">')).rejects.toThrow();
@@ -269,9 +293,10 @@ describe("export readiness and portability (EXPORT-13)", () => {
 
     it("removes Reader interaction and diagrams' viewport UI but keeps the drawing", async () => {
         const html = '<div class="md-whole"><p role="textbox" tabindex="0" contenteditable="true" data-placeholder="Type" aria-multiline="true">Text</p>' +
-            '<img role="button" alt="Photo" src="data:image/png,abc" tabindex="0" aria-haspopup="dialog">' +
+            `<img role="button" alt="Photo" src="${pixel}" tabindex="0" aria-haspopup="dialog">` +
             '<div data-diagram-view=""><div data-copy-exclude="">100%</div><div style="width:4000px"><div class="mermaid-rendered"><svg><text>Plot</text></svg></div></div></div></div>';
-        const out = await prepareExportHtml(html);
+        stubImageDecoding(async () => {});
+        const out = await prepareExportHtml(html).finally(() => vi.unstubAllGlobals());
         expect(out).toContain("Plot");
         expect(out).toContain('alt="Photo"');
         expect(out).not.toMatch(/md-whole|data-placeholder|textbox|tabindex|contenteditable|aria-multiline|aria-haspopup|role="button"|100%|4000px/);
@@ -279,8 +304,11 @@ describe("export readiness and portability (EXPORT-13)", () => {
 
     it("places print rules after dark code colors and wraps lines on paper", () => {
         const html = generateHTML("<p>text</p>", "Doc", "dark", "inter", "medium");
-        expect(html.lastIndexOf("@media print")).toBeGreaterThan(html.lastIndexOf(".hljs-keyword"));
-        expect(html).toContain("white-space: pre-wrap");
+        const keywords = html.lastIndexOf(".hljs-keyword");
+        const print = html.lastIndexOf("@media print");
+        expect(keywords).toBeGreaterThanOrEqual(0);
+        expect(print).toBeGreaterThan(keywords);
+        expect(html.slice(print)).toMatch(/pre, pre code\s*\{[^}]*white-space:\s*pre-wrap;[^}]*overflow-wrap:\s*anywhere;/);
     });
 
     it("rejects a print frame that never becomes ready and cleans it up", async () => {
@@ -296,7 +324,7 @@ describe("export readiness and portability (EXPORT-13)", () => {
 
 describe("export hand-off (EXPORT-15)", () => {
     const drawing = '<div class="mermaid-rendered" data-mermaid-source="graph TD; A-->B"><svg>screen</svg></div>';
-    const inline = "data:image/png;base64,AAAA";
+    const inline = pixel;
     const remote = '<img src="https://example.test/photo.png">';
     const pdf = (html: string) => exportToPDF(html, "out.md", "dark", "inter", "medium");
 
@@ -316,15 +344,211 @@ describe("export hand-off (EXPORT-15)", () => {
             return stage === "fetch" ? stall() : Promise.resolve({ ok: true, blob: stall });
         }));
         const run = (html: string) => exportToHTML(html, "out.md", "light", "inter", "medium");
-        const pending = expect(run('<img src="blob:slow">')).rejects.toThrow(t("toast.exportIncomplete"));
+        const pending = expect(run('<img src="blob:slow"><img src="blob:slow">')).rejects.toThrow(t("toast.exportIncomplete"));
         await vi.advanceTimersByTimeAsync(15_000);
         await pending;
         expect(request?.aborted).toBe(true);
+        expect(fetch).toHaveBeenCalledOnce();
         expect(save).not.toHaveBeenCalled();
         expect(invokeMock).not.toHaveBeenCalled();
         (save as Mock).mockResolvedValueOnce(null);
         await expect(run("<p>retry</p>")).resolves.toBe(false);
         expect(save).toHaveBeenCalledOnce();
+    });
+
+    function localBlob(probe: () => Promise<void>) {
+        vi.stubGlobal("fetch", vi.fn(async () => ({
+            ok: true, blob: async () => new window.Blob(["abc"], { type: "image/png" }),
+        })));
+        return stubImageDecoding(probe);
+    }
+
+    it.each(["html", "docx", "copy", "print"])("rejects corrupt lazy inline data before %s", async (format) => {
+        const invalid = "data:image/png;base64,AAAA";
+        const probes = stubImageDecoding(async () => { throw new Error("broken"); });
+        const fetch = vi.fn();
+        vi.stubGlobal("fetch", fetch);
+        vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Linux");
+        (save as Mock).mockReset();
+        invokeMock.mockReset();
+        const raw = `<a data-wikilink="Hidden" href="#"><img loading="lazy" src="${invalid}"></a>`;
+        const run = format === "docx" ? exportToDocx : exportToHTML;
+        const result = format === "copy" ? prepareExportHtml(raw)
+            : format === "print" ? pdf(raw) : run(raw, "note.md", "light", "inter", "medium");
+        await expect(result).rejects.toThrow(t("toast.exportIncomplete"));
+        expect(probes).toEqual([invalid]);
+        expect(fetch).not.toHaveBeenCalled();
+        expect(save).not.toHaveBeenCalled();
+        expect(invokeMock).not.toHaveBeenCalled();
+        expect(document.getElementById("__paperling_print_frame")).toBeNull();
+    });
+
+    it.each([false, true])("keeps formatted wikilink labels and validates their pictures without leaking the target (DOCX=%s)", async (forDocx) => {
+        const probes = localBlob(async () => {});
+        const raw = '<a data-wikilink="Private" href="#" title="Open Private"><strong>Map</strong>' +
+            '<img alt="Area" src="blob:map"></a>' +
+            `<a href="wikilink:Private"><img alt="Key" src="${pixel}"></a>` +
+            `<svg><image href="${pixel}"/></svg>`;
+        const result = await prepareExportHtml(raw, { forDocx });
+        expect(result).toContain("<strong>Map</strong>");
+        expect(result).toContain('<img alt="Area" src="data:image/png;base64,YWJj">');
+        expect(result).toContain(`<img alt="Key" src="${pixel}">`);
+        expect(result).not.toMatch(/Private|wikilink|<a\b|blob:/);
+        expect(probes).toEqual(["data:image/png;base64,YWJj", pixel]);
+    });
+
+    it.each(["html", "docx", "copy"])("rejects a readable but undecodable local blob before %s", async (format) => {
+        const probes = localBlob(async () => { throw new Error("bad pixels"); });
+        (save as Mock).mockReset();
+        invokeMock.mockReset();
+        const raw = '<img loading="lazy" src="blob:still-loading">';
+        const run = format === "docx" ? exportToDocx : exportToHTML;
+        const result = format === "copy" ? prepareExportHtml(raw) : run(raw, "note.md", "light", "inter", "medium");
+        await expect(result).rejects.toThrow(t("toast.exportIncomplete"));
+        expect(probes).toEqual(["data:image/png;base64,YWJj"]);
+        expect(save).not.toHaveBeenCalled();
+        expect(invokeMock).not.toHaveBeenCalled();
+    });
+
+    it.each(["valid", "corrupt"])("checks %s bytes after capture even if a lazy image never fires load or error", async (state) => {
+        const body = document.createElement("div");
+        body.innerHTML = '<img loading="lazy" src="blob:offscreen">';
+        const image = body.querySelector("img")!;
+        Object.defineProperties(image, { complete: { value: false }, naturalWidth: { value: 0 } });
+        const capture = await exportPreview(() => body, () => true, () => true, 1_000);
+        if ("error" in capture) throw new Error(capture.error);
+        let finish!: () => void;
+        const probes = localBlob(() => new Promise<void>((resolve, reject) => {
+            finish = state === "valid" ? resolve : () => reject(new Error("corrupt"));
+        }));
+        const publish = vi.fn((html: string) => html);
+        const result = prepareExportHtml(capture.html).then(publish);
+        await vi.waitFor(() => expect(probes).toHaveLength(1));
+        expect(publish).not.toHaveBeenCalled();
+        finish();
+        if (state === "valid") {
+            await expect(result).resolves.toContain("data:image/png;base64,YWJj");
+            expect(publish).toHaveBeenCalledOnce();
+        } else {
+            await expect(result).rejects.toThrow(t("toast.exportIncomplete"));
+            expect(publish).not.toHaveBeenCalled();
+        }
+        expect(image).toHaveAttribute("loading", "lazy");
+        expect(image).toHaveAttribute("src", "blob:offscreen");
+    });
+
+    it("fetches and converts a repeated blob once per export while preserving every occurrence", async () => {
+        const probes = localBlob(async () => {});
+        const convert = vi.spyOn(FileReader.prototype, "readAsDataURL");
+        // More copies than worker slots, each with a distinct label.
+        const raw = Array.from({ length: 8 }, (_, i) => `<img alt="Chart ${i}" src="blob:chart">`).join("");
+        const expected = raw.replace(/blob:chart/g, "data:image/png;base64,YWJj");
+        for (const count of [1, 2]) {
+            await expect(prepareExportHtml(raw)).resolves.toBe(expected);
+            expect(fetch).toHaveBeenCalledTimes(count);
+            expect(convert).toHaveBeenCalledTimes(count);
+            expect(probes).toHaveLength(count);
+        }
+    });
+
+    it("shares one local blob across HTML and both SVG image attributes without loading alternatives", async () => {
+        setRemoteImages(false);
+        const probes = localBlob(async () => {});
+        const raw = '<picture><source srcset="https://example.test/other"><img src="  BLOB:Chart  "></picture>' +
+            '<svg><image href="blob:Chart"/><image xlink:href=" blob:Chart "/>' +
+            '<image href="blob:Chart" xlink:href="https://example.test/other"/></svg>';
+        const html = await prepareExportHtml(raw);
+        expect(fetch).toHaveBeenCalledExactlyOnceWith("blob:Chart", expect.anything());
+        const embedded = "data:image/png;base64,YWJj";
+        expect(probes).toEqual([embedded]);
+        expect(html).not.toMatch(/blob:|example\.test|srcset/i);
+        const template = document.createElement("template");
+        template.innerHTML = html;
+        expect(template.content.querySelector("img")?.getAttribute("src")).toBe(embedded);
+        const [modern, legacy, both] = template.content.querySelectorAll("image");
+        const xlink = "http://www.w3.org/1999/xlink";
+        expect(modern.getAttribute("href")).toBe(embedded);
+        expect(legacy.getAttributeNS(xlink, "href")).toBe(embedded);
+        expect(both.getAttribute("href")).toBe(embedded);
+        expect(both.getAttributeNS(xlink, "href")).toBe(embedded);
+    });
+
+    it("ignores an expired SVG fallback and still checks the active image against remote permissions", async () => {
+        setRemoteImages(false);
+        const probes = stubImageDecoding(async () => {});
+        const fetch = vi.fn();
+        vi.stubGlobal("fetch", fetch);
+        const svg = (href: string, fallback = "blob:expired") =>
+            '<svg><image href="' + href + '" xlink:href="' + fallback + '"/></svg>';
+        const html = await prepareExportHtml(svg(pixel) + svg(pixel, "https://example.test/other"));
+        expect(html).toContain('href="' + pixel + '"');
+        expect(html).not.toMatch(/blob:|example\.test/);
+        expect(probes).toEqual([pixel]);
+        await expect(prepareExportHtml(svg("https://example.test/other"))).rejects.toThrow(t("toast.exportIncomplete"));
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("rejects a stale SVG blob from a light diagram before it reaches the document", async () => {
+        const fetch = vi.fn().mockRejectedValue(new Error("revoked"));
+        vi.stubGlobal("fetch", fetch);
+        const renderMermaid = async () => '<svg><image xlink:href="blob:missing"/></svg>';
+        await expect(prepareExportHtml(drawing, { lightDiagrams: true, renderMermaid }))
+            .rejects.toThrow(t("toast.exportIncomplete"));
+        expect(fetch).toHaveBeenCalledExactlyOnceWith("blob:missing", expect.anything());
+    });
+
+    it("aborts sibling blob reads, clears their deadlines and leaves queued images alone on failure", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const timers = vi.getTimerCount();
+        const signals: AbortSignal[] = [];
+        let finish!: () => void;
+        const late = new Promise<void>((resolve) => { finish = resolve; });
+        const body = vi.fn(async () => new window.Blob(["abc"], { type: "image/png" }));
+        const fetch = vi.fn(async (url: string, { signal }: { signal: AbortSignal }) => {
+            signals.push(signal);
+            if (url === "blob:0") throw new Error("revoked");
+            await late; // Even a response that ignores abort must not start reading its body.
+            return { ok: true, blob: body };
+        });
+        vi.stubGlobal("fetch", fetch);
+        const raw = Array.from({ length: 9 }, (_, i) => '<img src="blob:' + i + '">').join("");
+        const pending = exportToHTML(raw, "out.md", "light", "inter", "medium");
+        await expect(pending).rejects.toThrow(t("toast.exportIncomplete"));
+        expect(signals).toHaveLength(6);
+        expect(signals.every((signal) => signal.aborted)).toBe(true);
+        expect(vi.getTimerCount()).toBe(timers);
+        finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(body).not.toHaveBeenCalled();
+        expect(fetch).toHaveBeenCalledTimes(6);
+        expect(save).not.toHaveBeenCalled();
+        expect(invokeMock).not.toHaveBeenCalled();
+    });
+
+    it("rejects the whole export on a shared blob failure and reads it again on retry", async () => {
+        const probes = localBlob(async () => {});
+        vi.mocked(fetch).mockRejectedValueOnce(new Error("unavailable"));
+        const raw = '<img src="blob:map"><img src="blob:map">';
+        await expect(prepareExportHtml(raw)).rejects.toThrow(t("toast.exportIncomplete"));
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(probes).toHaveLength(0);
+        await expect(prepareExportHtml(raw)).resolves.toBe('<img src="data:image/png;base64,YWJj">'.repeat(2));
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(probes).toHaveLength(1);
+    });
+
+    it("decodes shared local pixels once without probing a remote image", async () => {
+        setRemoteImages(true);
+        const probes = localBlob(async () => {});
+        const raw = '<img src="blob:one"><img src="blob:two">' + remote;
+        const result = await prepareExportHtml(raw);
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(fetch).toHaveBeenCalledWith("blob:one", expect.anything());
+        expect(fetch).toHaveBeenCalledWith("blob:two", expect.anything());
+        expect(probes).toEqual(["data:image/png;base64,YWJj"]);
+        expect(result).not.toContain("blob:");
+        expect(result).toContain(remote);
+        expect(result.split(probes[0])).toHaveLength(3);
     });
 
     it("reports a translated failure instead of saving the screen drawing on a light render error", async () => {
@@ -365,18 +589,11 @@ describe("export hand-off (EXPORT-15)", () => {
         expect(invokeMock.mock.calls.map(([cmd]) => cmd)).not.toContain("write_export_file");
     });
 
-    function nativePdf(decodeProbe: () => Promise<void>) {
+    function nativePdf(decodeProbe: () => Promise<void>, detach = vi.fn()) {
         vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows");
         (save as Mock).mockResolvedValueOnce("C:/tmp/out.pdf");
         invokeMock.mockReset().mockRejectedValueOnce("File not found: out.pdf");
-        const probes: string[] = [];
-        vi.stubGlobal("Image", class {
-            complete = true;
-            naturalWidth = 10;
-            set src(value: string) { probes.push(value); }
-            decode = decodeProbe;
-        });
-        return probes;
+        return stubImageDecoding(decodeProbe, detach);
     }
 
     it("checks inline fallback pixels once without probing remote or responsive candidates", async () => {
@@ -412,12 +629,34 @@ describe("export hand-off (EXPORT-15)", () => {
     it("times out an unresponsive decode without any late native hand-off", async () => {
         vi.useFakeTimers();
         let finish!: () => void;
-        nativePdf(() => new Promise<void>((resolve) => { finish = resolve; }));
+        const detach = vi.fn();
+        nativePdf(() => new Promise<void>((resolve) => { finish = resolve; }), detach);
         const rejection = expect(pdf('<img src="' + inline + '">')).rejects.toThrow(t("toast.exportIncomplete"));
         await vi.advanceTimersByTimeAsync(15001);
         await rejection;
+        expect(detach).toHaveBeenCalledExactlyOnceWith("src");
         finish();
         await vi.advanceTimersByTimeAsync(1);
+        expect(invokeMock.mock.calls.map(([cmd]) => cmd)).toEqual(["get_file_info"]);
+    });
+
+    it("removes both fallback listeners and the pending source after a decode timeout", async () => {
+        vi.useFakeTimers();
+        nativePdf(async () => {});
+        const detach = vi.fn();
+        class Probe extends EventTarget {
+            complete = false;
+            naturalWidth = 0;
+            src = "";
+            removeAttribute = detach;
+        }
+        const off = vi.spyOn(Probe.prototype, "removeEventListener");
+        vi.stubGlobal("Image", Probe);
+        const rejection = expect(pdf('<img src="' + inline + '">')).rejects.toThrow(t("toast.exportIncomplete"));
+        await vi.advanceTimersByTimeAsync(15_001);
+        await rejection;
+        expect(off.mock.calls.map(([name]) => name)).toEqual(["load", "error"]);
+        expect(detach).toHaveBeenCalledExactlyOnceWith("src");
         expect(invokeMock.mock.calls.map(([cmd]) => cmd)).toEqual(["get_file_info"]);
     });
 

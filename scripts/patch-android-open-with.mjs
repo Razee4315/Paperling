@@ -23,10 +23,9 @@
  *
  * 3. System back (gesture / button) that behaves like an app. The template's
  *    default finishes the activity outright, so back with Settings open killed
- *    the whole editor. The patch routes back presses to the web app: the IME
- *    hides first, then the frontend's window.__paperlingBack() closes its
- *    topmost surface (menu, palette, settings, find bar, panels...) and reports
- *    `true`; only `false` (nothing left to close) finishes the activity.
+ *    the whole editor. Hide the IME first, then let window.__paperlingBack()
+ *    close the topmost surface or start a guarded exit. On the app page
+ *    only the one-use finishApp confirmation can finish the activity.
  *
  * 4. Launcher icon safe zone. `tauri icon` ships a foreground that fills the
  *    whole 108dp adaptive-icon canvas, so launcher masks can clip the logo's
@@ -132,15 +131,13 @@ const ACTIVITY_BODY = `\
     }
   }
 
-  // System back, app-style. The default (finish the activity) made back with
-  // Settings open close the whole editor. Order of precedence, matching how
-  // Android apps behave:
-  //   1. keyboard up  -> hide the IME (standard behaviour, never the app)
-  //   2. web app says it closed its topmost surface (__paperlingBack() === true)
-  //   3. otherwise the default: finish the activity (leave the app)
+  // ANDR-19. A delayed or missing WebView result cannot approve an exit.
+  // Back dismisses the IME first. The editor owns all app close decisions,
+  // including a clean exit through the one-use finishApp handshake.
   private fun setupBackHandler() {
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
+        if (isDestroyed || isFinishing) return
         val decor = window.decorView
         val insets = ViewCompat.getRootWindowInsets(decor)
         if (insets != null && insets.isVisible(WindowInsetsCompat.Type.ime())) {
@@ -148,22 +145,39 @@ const ACTIVITY_BODY = `\
           return
         }
         val web = findWebView(decor)
-        if (web == null) {
-          finish()
+        val url = web?.url
+        if (web == null || url.isNullOrBlank() || url == "about:blank") {
+          moveTaskToBack(false)
           return
         }
-        // A non-app page must never have app JS evaluated over it — and none
-        // of the app's surfaces exist there anyway — so back simply leaves.
+        // Leave a foreign page without evaluating any app code there.
         if (!isAppOrigin(web)) {
           finish()
           return
         }
-        web.evaluateJavascript(
-          "(function(){try{if(window.__paperlingBack&&window.__paperlingBack()===true){return '1'}}catch(e){}return '0'})()"
-        ) { result ->
-          if (result?.trim('"') != "1") {
-            finish()
+        // Check again inside the queued script in case navigation started.
+        // The first app page may still be waiting for its bridge reload.
+        val backScript = """
+          (function() {
+            try {
+              var origin = window.location.origin;
+              if (origin !== 'https://tauri.localhost' && origin !== 'http://tauri.localhost') return;
+              if (typeof window.__paperlingConfirmFinish === 'function') return;
+              // Let the UI dismiss sheets even if the file bridge detached.
+              // Only an unhandled press asks to background this task.
+              return typeof window.__paperlingBack !== 'function' || window.__paperlingBack(true) === false;
+            } catch (_) { return false; }
+          })()
+        """.trimIndent()
+        try {
+          web.evaluateJavascript(backScript) { background ->
+            if (background == "true" && isAppOrigin(web) && web === findWebView(window.decorView)) {
+              moveTaskToBack(false)
+            }
           }
+        } catch (_: RuntimeException) {
+          // A detached renderer never authorizes finishing the activity.
+          if (!isDestroyed && !isFinishing) moveTaskToBack(false)
         }
       }
     })
@@ -297,10 +311,15 @@ const ACTIVITY_BODY = `\
         runOnUiThread {
           val web = findWebView(window.decorView) ?: return@runOnUiThread
           if (!isAppOrigin(web)) return@runOnUiThread
-          val js = "typeof window.__paperlingConfirmFinish === 'function' && " +
+          val js = "(window.location.origin === 'https://tauri.localhost' || window.location.origin === 'http://tauri.localhost') && " +
+            "typeof window.__paperlingConfirmFinish === 'function' && " +
             "window.__paperlingConfirmFinish(" + JSONObject.quote(token) + ") === true"
-          web.evaluateJavascript(js) { result ->
-            if (result == "true" && isAppOrigin(web) && web === findWebView(window.decorView)) finish()
+          try {
+            web.evaluateJavascript(js) { result ->
+              if (result == "true" && isAppOrigin(web) && web === findWebView(window.decorView)) finish()
+            }
+          } catch (_: RuntimeException) {
+            // A failed dispatch leaves the token to expire and the app to recover.
           }
         }
       }

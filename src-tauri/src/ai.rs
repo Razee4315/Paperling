@@ -313,6 +313,9 @@ mod tests {
         requests.cancel(7);
         assert!(first.try_recv().is_ok());
         assert!(second.try_recv().is_err());
+        // A dropped sender also returns an error. Request 8 must still be cancellable.
+        requests.cancel(8);
+        assert!(second.try_recv().is_ok());
         assert!(requests.register(7).is_err());
         assert!(requests.early.is_empty());
         requests.active.remove(&7);

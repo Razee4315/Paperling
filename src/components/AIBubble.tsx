@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { runAIAction, type AIAction, type AIConfig } from "../utils/aiAssist";
 import { overlapsEmbeddedImage } from "../utils/aiChat";
@@ -7,6 +8,7 @@ import { aiDestination } from "../utils/aiConfig";
 import { attachFocusTrap, dismissOnEscape } from "../utils/focusTrap";
 import { AISetupError } from "../utils/aiErrors";
 import { useI18n, type TKey } from "../i18n";
+import { IS_MOBILE } from "../utils/platform";
 
 interface AIBubbleProps {
     /** Anchor pixel position (top-left of selection or caret). Null hides bubble. */
@@ -24,7 +26,7 @@ interface AIBubbleProps {
 }
 
 const ACTIONS: Array<{ id: AIAction; labelKey: TKey; icon: string; needsSelection: boolean }> = [
-    { id: "rewrite", labelKey: "aiBubble.rewrite", icon: "auto_fix_high", needsSelection: true },
+    { id: "rewrite", labelKey: "aiBubble.rewrite", icon: "edit", needsSelection: true },
     { id: "shorten", labelKey: "aiBubble.shorten", icon: "compress", needsSelection: true },
     { id: "expand", labelKey: "aiBubble.expand", icon: "expand", needsSelection: true },
     { id: "translate", labelKey: "aiBubble.translate", icon: "translate", needsSelection: true },
@@ -95,6 +97,10 @@ export function AIBubble({ anchor, selectedText, getSelectionContext, config, on
         if (!visible || !placed) return;
         const el = bubbleRef.current;
         if (!el) return;
+        // Do not remember a typing field as the Back target on a phone.
+        // Restoring it on dismissal would reopen the keyboard immediately.
+        const active = document.activeElement;
+        if (IS_MOBILE && active instanceof HTMLElement && active.matches('input, textarea, .cm-content, [contenteditable="true"]')) active.blur();
         const detachTrap = attachFocusTrap(el);
         const firstBtn = el.querySelector<HTMLButtonElement>("button:not([disabled])");
         firstBtn?.focus();
@@ -116,9 +122,16 @@ export function AIBubble({ anchor, selectedText, getSelectionContext, config, on
         const onPointerDown = (e: PointerEvent) => {
             if (!el.contains(e.target as Node)) onCloseRef.current();
         };
+        const onBack = (event: Event) => {
+            if (event.defaultPrevented || !bubbleRef.current) return;
+            event.preventDefault();
+            onCloseRef.current();
+        };
+        window.addEventListener("paperling:overlay-back", onBack, true);
         document.addEventListener("keydown", onKeyDown);
         document.addEventListener("pointerdown", onPointerDown, true);
         return () => {
+            window.removeEventListener("paperling:overlay-back", onBack, true);
             detachTrap();
             document.removeEventListener("keydown", onKeyDown);
             document.removeEventListener("pointerdown", onPointerDown, true);
@@ -129,30 +142,32 @@ export function AIBubble({ anchor, selectedText, getSelectionContext, config, on
     useLayoutEffect(() => {
         if (!anchor || !bubbleRef.current) return;
         const bubble = bubbleRef.current;
+        const viewport = window.visualViewport;
         const place = () => {
-            const margin = 8;
+            const x = (viewport?.offsetLeft ?? 0) + 8;
+            const y = (viewport?.offsetTop ?? 0) + 8;
+            const width = Math.max(0, (viewport?.width ?? window.innerWidth) - 16);
+            const height = Math.max(0, (viewport?.height ?? window.innerHeight) - 16);
+            bubble.style.maxWidth = `${Math.min(440, width)}px`;
+            bubble.style.maxHeight = `${height}px`;
             const rect = bubble.getBoundingClientRect();
-            const vw = window.innerWidth;
-            const vh = window.innerHeight;
-            let left = anchor.x;
-            let top = anchor.y;
-            if (left + rect.width + margin > vw) left = Math.max(margin, vw - rect.width - margin);
-            if (left < margin) left = margin;
-            if (top + rect.height + margin > vh) {
-                // Flip above the anchor when there's no room below.
-                const flipped = anchor.y - rect.height - 24;
-                top = flipped > margin ? flipped : Math.max(margin, vh - rect.height - margin);
-            }
-            if (top < margin) top = margin;
+            const left = Math.max(x, Math.min(anchor.x, x + width - rect.width));
+            const above = anchor.y - rect.height - 24;
+            const flip = anchor.y + rect.height > y + height && above >= y;
+            const top = Math.max(y, Math.min(flip ? above : anchor.y, y + height - rect.height));
             setAdjusted((old) => old?.left === left && old.top === top ? old : { left, top });
         };
         place();
         const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
         observer?.observe(bubble);
         window.addEventListener("resize", place);
+        viewport?.addEventListener("resize", place);
+        viewport?.addEventListener("scroll", place);
         return () => {
             observer?.disconnect();
             window.removeEventListener("resize", place);
+            viewport?.removeEventListener("resize", place);
+            viewport?.removeEventListener("scroll", place);
         };
     }, [anchor]);
 
@@ -263,8 +278,6 @@ export function AIBubble({ anchor, selectedText, getSelectionContext, config, on
             style={{
                 left: adjusted?.left ?? anchor.x,
                 top: adjusted?.top ?? anchor.y,
-                maxWidth: "min(440px, calc(100vw - 16px))",
-                maxHeight: "calc(100dvh - 16px)",
                 overflowY: "auto",
                 overflowWrap: "anywhere",
                 // Hide flicker on first measure: if we haven't adjusted yet,
@@ -297,7 +310,7 @@ export function AIBubble({ anchor, selectedText, getSelectionContext, config, on
                         onChange={(e) => setTargetLang(e.target.value)}
                         disabled={busy !== null}
                         aria-label={t("aiBubble.translateTarget")}
-                        className="px-1.5 py-0.5 text-xs rounded-[var(--radius-sm)] bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[var(--text-secondary)] outline-none focus:border-[var(--accent)] disabled:opacity-50"
+                        className={`${IS_MOBILE ? "min-h-11" : ""} px-1.5 py-0.5 text-xs rounded-[var(--radius-sm)] bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[var(--text-secondary)] outline-none focus:border-[var(--accent)] disabled:opacity-50`}
                     >
                         {TRANSLATE_LANGUAGES.map((lang) => (
                             <option key={lang} value={lang}>
@@ -309,9 +322,9 @@ export function AIBubble({ anchor, selectedText, getSelectionContext, config, on
                 <button
                     onClick={onClose}
                     aria-label={t("aiBubble.close")}
-                    className="ml-auto w-6 h-6 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center"
+                    className="panel-close ml-auto w-6 h-6 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] flex items-center justify-center"
                 >
-                    <span className="material-symbols-outlined text-[14px]" aria-hidden="true">close</span>
+                    <CloseIcon size={16} />
                 </button>
             </div>
 

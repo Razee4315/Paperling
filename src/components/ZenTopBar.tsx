@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { memo, useCallback, useEffect, useState } from "react";
 import type { MouseEvent } from "react";
 import { WindowSizeIcon } from "./WindowSizeIcon";
@@ -7,7 +8,7 @@ import { Window } from "@tauri-apps/api/window";
 // the system status bar). Desktop keeps the hover-reveal overlay with the
 // window controls and the frameless-window drag handle. ZEN-02 / MOBILE-ZEN.
 import { IS_MOBILE, IS_TOUCH, MAC_LIGHTS_INSET, MAC_WINDOW } from "../utils/platform";
-import { formatShortcut } from "../config/keybindings";
+import { useShortcutLabel } from "../hooks/useGlobalShortcuts";
 import { useI18n } from "../i18n";
 import { useWindowMaximized } from "../hooks/useFullscreen";
 
@@ -99,8 +100,11 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
         } catch {/* browser dev mode */}
     }, [handleMaximize]);
 
-    const zenShortcut = formatShortcut("zenMode");
-    const tocShortcut = formatShortcut("toggleTOC");
+    const zenShortcut = useShortcutLabel("zenMode");
+    const tocShortcut = useShortcutLabel("toggleTOC");
+    const newShortcut = useShortcutLabel("newFile");
+    const openShortcut = useShortcutLabel("openFile");
+    const fullscreenShortcut = useShortcutLabel("fullscreen");
 
     return (
         <div
@@ -122,6 +126,7 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                 safe-area inset is honoured like the mobile top bar's. */}
             <div
                 role="toolbar"
+                data-zen-toolbar=""
                 aria-label={t("zen.bar")}
                 // macOS keeps its window buttons at the top left even in zen;
                 // the bar's own controls start clear of them. CHROME-05.
@@ -130,18 +135,18 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                     ...(MAC_WINDOW && !isFullscreen ? { paddingLeft: MAC_LIGHTS_INSET } : {}),
                 }}
                 className={IS_TOUCH
-                    ? "relative min-h-[calc(44px+var(--safe-area-top,0px))] flex items-center justify-between pl-3 pr-2 bg-[var(--bg-titlebar)] border-b border-[var(--border)]"
-                    : `absolute top-0 inset-x-0 h-11 flex items-center justify-between pl-3 pr-2 bg-[var(--bg-titlebar)]/95 backdrop-blur-sm border-b border-[var(--border)] transition-all duration-150 delay-150 group-hover/zenbar:delay-0 ${peeking ? "visible opacity-100 translate-y-0 pointer-events-auto" : "opacity-0 -translate-y-1 pointer-events-none"} group-hover/zenbar:opacity-100 group-hover/zenbar:translate-y-0 group-hover/zenbar:pointer-events-auto group-focus-within/zenbar:transition-none group-focus-within/zenbar:delay-0 group-focus-within/zenbar:opacity-100 group-focus-within/zenbar:translate-y-0 group-focus-within/zenbar:pointer-events-auto`}
+                    ? "relative min-h-[calc(44px+var(--safe-area-top,0px))] flex items-center justify-between pl-3 pr-2 bg-[var(--bg-titlebar)]"
+                    : `absolute top-0 inset-x-0 min-h-[calc(44px+var(--safe-area-top,0px))] flex items-center justify-between pl-3 pr-2 bg-[var(--bg-titlebar)]/95 backdrop-blur-sm transition-all duration-150 delay-150 group-hover/zenbar:delay-0 ${peeking ? "visible opacity-100 translate-y-0 pointer-events-auto" : "opacity-0 -translate-y-1 pointer-events-none"} group-hover/zenbar:opacity-100 group-hover/zenbar:translate-y-0 group-hover/zenbar:pointer-events-auto group-focus-within/zenbar:transition-none group-focus-within/zenbar:delay-0 group-focus-within/zenbar:opacity-100 group-focus-within/zenbar:translate-y-0 group-focus-within/zenbar:pointer-events-auto`}
             >
-                <div className="flex items-center gap-1">
+                <div className="min-w-0 flex items-center gap-1">
                     <button
                         onClick={onExitZen}
                         aria-label={t("zen.exitZen")}
                         title={zenShortcut ? t("zen.normalTitle", { shortcut: zenShortcut }) : t("zen.exitZen")}
-                        className="flex items-center gap-1 px-2 py-1 [@media(pointer:coarse)]:min-h-11 rounded-[var(--radius-md)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors text-xs"
+                        className="chrome-btn zen-exit min-w-0 flex items-center justify-center gap-1 px-2 text-xs"
                     >
                         <span className="material-symbols-outlined text-[16px]" aria-hidden="true">web_asset</span>
-                        <span>{t("zen.normal")}</span>
+                        <span className="truncate">{t("zen.exitZen")}</span>
                     </button>
                     {/* Zen still needs the everyday file actions: jump around the
                         document via the outline, and start/open a file — without
@@ -150,11 +155,9 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                         <button
                             onClick={onToggleOutline}
                             aria-label={outlineOpen ? t("zen.outlineClose") : t("zen.outlineOpen")}
-                            aria-pressed={outlineOpen}
+                            aria-expanded={!!outlineOpen}
                             title={tocShortcut ? t("zen.outlineTitle", { shortcut: tocShortcut }) : t("toc.title")}
-                            className={`flex items-center justify-center w-8 h-8 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:h-11 rounded-lg transition-colors ${outlineOpen
-                                ? "bg-[var(--accent)] text-[var(--accent-text)]"
-                                : "hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}
+                            className={`chrome-btn flex items-center justify-center w-8 h-8${outlineOpen ? " chrome-btn-on" : ""}`}
                         >
                             <span className="material-symbols-outlined text-[18px]" aria-hidden="true">format_list_bulleted</span>
                         </button>
@@ -163,8 +166,8 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                         <button
                             onClick={onNewFile}
                             aria-label={t("titleBar.newFile")}
-                            title={formatShortcut("newFile") ? t("titleBar.newFileTitle", { shortcut: formatShortcut("newFile") }) : t("titleBar.newFile")}
-                            className="flex items-center justify-center w-8 h-8 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:h-11 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                            title={newShortcut ? t("titleBar.newFileTitle", { shortcut: newShortcut }) : t("titleBar.newFile")}
+                            className="chrome-btn flex items-center justify-center w-8 h-8"
                         >
                             <span className="material-symbols-outlined text-[18px]" aria-hidden="true">edit_note</span>
                         </button>
@@ -173,8 +176,8 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                         <button
                             onClick={onOpenFile}
                             aria-label={t("titleBar.openFile")}
-                            title={formatShortcut("openFile") ? t("titleBar.openFileTitle", { shortcut: formatShortcut("openFile") }) : t("titleBar.openFile")}
-                            className="flex items-center justify-center w-8 h-8 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:h-11 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                            title={openShortcut ? t("titleBar.openFileTitle", { shortcut: openShortcut }) : t("titleBar.openFile")}
+                            className="chrome-btn flex items-center justify-center w-8 h-8"
                         >
                             <span className="material-symbols-outlined text-[18px]" aria-hidden="true">folder_open</span>
                         </button>
@@ -186,24 +189,24 @@ function ZenTopBarImpl({ isFullscreen, onToggleFullscreen, onExitZen, outlineOpe
                         <button
                             onClick={handleMinimize}
                             aria-label={t("titleBar.minimize")}
-                            className="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                            className="chrome-btn flex items-center justify-center w-8 h-8"
                         >
-                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">remove</span>
+                            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8h10" stroke="currentColor" strokeWidth="1.25" /></svg>
                         </button>
                         <button
                             onClick={handleMaximize}
                             aria-label={isFullscreen ? t("titleBar.exitFullscreen") : sizeAction}
-                            title={isFullscreen ? (formatShortcut("fullscreen") ? t("titleBar.exitFullscreenTitle", { shortcut: formatShortcut("fullscreen") }) : t("titleBar.exitFullscreen")) : sizeAction}
-                            className="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                            title={isFullscreen ? (fullscreenShortcut ? t("titleBar.exitFullscreenTitle", { shortcut: fullscreenShortcut }) : t("titleBar.exitFullscreen")) : sizeAction}
+                            className="chrome-btn flex items-center justify-center w-8 h-8"
                         >
                             <WindowSizeIcon fullscreen={!!isFullscreen} maximized={maximized} />
                         </button>
                         <button
                             onClick={handleClose}
                             aria-label={t("titleBar.close")}
-                            className="flex items-center justify-center w-8 h-8 rounded-lg hover:bg-[var(--danger)] text-[var(--text-secondary)] hover:text-[var(--accent-text)] transition-colors"
+                            className="chrome-btn chrome-btn-danger flex items-center justify-center w-8 h-8"
                         >
-                            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                            <CloseIcon size={16} />
                         </button>
                     </div>
                 )}

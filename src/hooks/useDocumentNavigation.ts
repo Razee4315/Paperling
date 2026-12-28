@@ -124,5 +124,6 @@ export function useDocumentNavigation(
     };
   }, [deliver, deliverFocus]);
 
-  return { docSwapId, bumpDocSwap, currentLineRef, requestLine, requestDocumentFocus };
+  const getDocSwapId = useCallback(() => generation.current, []);
+  return { docSwapId, getDocSwapId, bumpDocSwap, currentLineRef, requestLine, requestDocumentFocus };
 }

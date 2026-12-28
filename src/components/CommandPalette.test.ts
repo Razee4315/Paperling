@@ -63,10 +63,11 @@ describe("Go to line in the command palette", () => {
         const { CommandPalette } = await import("./CommandPalette");
         const lines: number[] = [];
         let closed = 0;
-        const go = (e: Event) => { lines.push((e as CustomEvent).detail.line); };
-        window.addEventListener("paperling:goto-line", go);
+        const go = (line: number) => { expect(closed).toBe(1); lines.push(line); };
         try {
-            render(createElement(CommandPalette, { isOpen: true, items: [], initialQuery: ":", lineCount: 9, onClose: () => closed++ }));
+            render(createElement(CommandPalette, {
+                isOpen: true, items: [], initialQuery: ":", lineCount: 9, onGoToLine: go, onClose: () => closed++,
+            }));
             const input = screen.getByRole("combobox");
             for (const value of [":", ":0", ":-3", ":3.4", ":3abc", ":1e3", ":9007199254740992"]) {
                 fireEvent.change(input, { target: { value } });
@@ -82,7 +83,21 @@ describe("Go to line in the command palette", () => {
             expect(closed).toBe(1);
             expect(lines).toEqual([9]);
         } finally {
-            window.removeEventListener("paperling:goto-line", go);
+            cleanup();
+        }
+    });
+
+    it("leaves a line jump disabled without an open note", async () => {
+        const { createElement } = await import("react");
+        const { render, screen, fireEvent, cleanup } = await import("@testing-library/react");
+        const { CommandPalette } = await import("./CommandPalette");
+        let closed = false;
+        try {
+            render(createElement(CommandPalette, { isOpen: true, items: [], initialQuery: ":1", onClose: () => { closed = true; } }));
+            expect(screen.getByRole("option").getAttribute("aria-disabled")).toBe("true");
+            fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+            expect(closed).toBe(false);
+        } finally {
             cleanup();
         }
     });
@@ -118,16 +133,19 @@ describe("palette focus hand-off (PAL-08)", () => {
         let visibleAtRun = false;
         function Shell() {
             const [open, setOpen] = useState(false);
+            const [covered, setCovered] = useState(true);
             const run = () => {
-                visibleAtRun = !!screen.queryByRole("dialog");
+                visibleAtRun = !!screen.queryByRole("dialog") || !!screen.queryByText("Files");
                 screen.getByLabelText("Destination").focus();
             };
             return createElement("div", null,
                 createElement("button", { onClick: () => setOpen(true) }, "Commands"),
+                covered && createElement("aside", null, "Files"),
                 createElement("input", { "aria-label": "Destination" }),
                 open && createElement(CommandPalette, {
                     isOpen: true, items: [{ id: "jump", label: "Jump", section: "Notes", run }],
                     onClose: () => setOpen(false),
+                    onBeforeRun: (id: string) => { if (id === "jump") setCovered(false); },
                 }),
             );
         }
@@ -138,6 +156,7 @@ describe("palette focus hand-off (PAL-08)", () => {
             fireEvent.click(trigger);
             fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
             expect(trigger).toHaveFocus();
+            expect(screen.getByText("Files")).toBeInTheDocument();
             fireEvent.click(trigger);
             if (mode === "keyboard") fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
             else fireEvent.click(screen.getByRole("option", { name: "Jump" }));
@@ -150,6 +169,26 @@ describe("palette focus hand-off (PAL-08)", () => {
 });
 
 describe("palette identity across translations and loading (PAL-06/07)", () => {
+    it("updates open command labels once the active dictionary arrives", async () => {
+        const { createElement } = await import("react");
+        const { act, cleanup, render, screen } = await import("@testing-library/react");
+        const { changeLocale, DICTS, ensureLocaleLoaded } = await import("../i18n");
+        const { CommandPalette } = await import("./CommandPalette");
+        changeLocale("en");
+        delete DICTS.de;
+        const items = [{ id: "file.history", label: "File history", section: "File", run: () => {} }];
+        try {
+            render(createElement(CommandPalette, { isOpen: true, items, onClose: () => {} }));
+            expect(screen.getByRole("option")).toHaveTextContent("File history");
+            act(() => { changeLocale("de"); });
+            await act(async () => { await ensureLocaleLoaded("de"); });
+            expect(screen.getByRole("option")).toHaveTextContent("Dateiverlauf");
+        } finally {
+            cleanup();
+            changeLocale("system");
+        }
+    });
+
     it("ranks the English sort direction correctly in a translated palette", async () => {
         const { createElement } = await import("react");
         const { render, screen, fireEvent, cleanup } = await import("@testing-library/react");

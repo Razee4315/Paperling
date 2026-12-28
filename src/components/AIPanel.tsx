@@ -1,3 +1,4 @@
+import { CloseIcon } from "./CloseIcon";
 import { Fragment, memo, useMemo, useLayoutEffect, useState, useRef, useEffect, useCallback } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -286,7 +287,10 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
     const stickToBottomRef = useRef(true);
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const stopButtonRef = useRef<HTMLButtonElement>(null);
-    const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+    const [copyFeedback, setCopyFeedback] = useState<{
+        index: number;
+        state: "pending" | "copied" | "failed";
+    } | null>(null);
     const [editingIndex, setEditingIndex] = useState<number | null>(initial.edit?.index ?? null);
     const savedDraftRef = useRef(initial.draft);
     const [replyReview, setReplyReview] = useState<{ index: number; text: string; note: string; docKey: string | null | undefined; partial: boolean } | null>(null);
@@ -321,9 +325,13 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
     const resizeComposer = useCallback(() => {
         const el = inputRef.current;
         if (!el) return;
+        // AI-42. Measure once at the full width, without a scrollbar left
+        // from a long draft. CSS supplies the same minimum as Send/Stop.
         el.style.height = "auto";
-        el.style.height = Math.min(el.scrollHeight, AI_INPUT_MAX_PX) + "px";
-        el.style.overflowY = el.scrollHeight > AI_INPUT_MAX_PX ? "auto" : "hidden";
+        el.style.overflowY = "hidden";
+        const height = el.scrollHeight;
+        if (height > 0) el.style.height = Math.min(height, AI_INPUT_MAX_PX) + "px";
+        if (height > AI_INPUT_MAX_PX) el.style.overflowY = "auto";
     }, []);
 
     // On open, the textarea has just remounted (closing renders null): restore
@@ -345,7 +353,7 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
         // The error comes after the last message. Without it here, a long chat
         // hid the reason an answer stopped below the edge. AI-18.
     }, [messages, error]);
-    useEffect(() => { resizeComposer(); }, [input, resizeComposer]);
+    useEffect(() => { resizeComposer(); }, [input, width, maxWidth, resizeComposer]);
 
     const storeSession = useCallback((session: ChatSession) => {
         if (!fitsChatHistory(session)) {
@@ -433,6 +441,7 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
         inputRef.current?.focus();
         setError(null);
         setSetupError(null);
+        setCopyFeedback(null);
         setReplyReady(false);
         // The textarea is uncontrolled (see below) — clear the DOM value directly
         // and keep the state mirror in sync for the send button / auto-grow.
@@ -664,12 +673,20 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
         }
     };
 
-    const copyReply = useCallback((idx: number, content: string) => {
-        if (!navigator.clipboard?.writeText) { setError(t("mermaid.copyFailed")); return; }
-        void navigator.clipboard.writeText(content).then(() => {
-            setCopiedIdx(idx);
-            window.setTimeout(() => setCopiedIdx((c) => (c === idx ? null : c)), 1400);
-        }).catch(() => setError(t("mermaid.copyFailed")));
+    const copyReply = useCallback(async (index: number, content: string) => {
+        // AI-41. Only the latest attempt owns feedback for the reply.
+        // Keep clipboard errors separate from warnings about the chat.
+        const pending = { index, state: "pending" } as const;
+        setCopyFeedback(pending);
+        try {
+            await navigator.clipboard.writeText(content);
+        } catch {
+            setCopyFeedback(current => current === pending ? { index, state: "failed" } : current);
+            return;
+        }
+        const copied = { index, state: "copied" } as const;
+        setCopyFeedback(current => current === pending ? copied : current);
+        window.setTimeout(() => setCopyFeedback(current => current === copied ? null : current), 1400);
     }, []);
 
     // Save the active chat once it settles. Gated on `busy` so a streaming reply
@@ -687,7 +704,7 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
         setInput(edit?.text ?? value);
         inputDraftRef.current = edit?.text ?? value;
         savedDraftRef.current = value;
-        setCopiedIdx(null);
+        setCopyFeedback(null);
         setSetupError(null);
         setError(null);
         setReplyReady(false);
@@ -943,8 +960,8 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
                             <span className="material-symbols-outlined text-[18px]" aria-hidden="true">add_comment</span>
                         </button>
                     )}
-                    <button onClick={onClose} title={t("common.close")} aria-label={t("aiPanel.close")} className="w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors">
-                        <span className="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+                    <button onClick={onClose} title={t("common.close")} aria-label={t("aiPanel.close")} className="panel-close w-7 h-7 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-colors">
+                        <CloseIcon />
                     </button>
                 </div>
             </div>
@@ -1025,13 +1042,16 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
                                 busy={busy || (m.role === "user" && (editingIndex !== null || proposalBlocked))}
                                 readOnly={readOnly || !configured}
                                 streaming={archived || (busy && i === messages.length - 1)}
-                                copied={copiedIdx === i}
+                                copied={copyFeedback?.index === i && copyFeedback.state === "copied"}
                                 regenerateHint={i === lastUserIdx ? retryHint : undefined}
                                 retryHistory={i === lastUserIdx ? priorLabel(i) : undefined}
                                 onEdit={editMessage}
                                 onRegenerate={handleRegenerate}
                                 onCopy={copyReply}
                             />
+                            {copyFeedback?.index === i && copyFeedback.state === "failed" && (
+                                <p role="alert" className="px-3 py-1 text-xs text-[var(--danger)]">{t("mermaid.copyFailed")}</p>
+                            )}
                             {!busy && replyReview?.index === i && (
                                 <div className="px-3 py-2 text-xs text-[var(--text-secondary)] bg-[var(--bg-input)] rounded-[var(--radius-sm)]">
                                     <p role="status">{t(replyReview.partial ? "aiPanel.noEditsPartial" : "aiPanel.noEdits")}</p>
@@ -1102,14 +1122,14 @@ function AIPanelImpl({ scope, isOpen, onClose, note, getNote, fileName, filePath
                             rows={1}
                             aria-label={mode === "agent" ? t("aiPanel.placeholderAgent") : t("aiPanel.placeholderAsk")}
                             placeholder={mode === "agent" ? t("aiPanel.placeholderAgent") : t("aiPanel.placeholderAsk")}
-                            className="flex-1 block w-full bg-transparent text-sm leading-relaxed text-[var(--text-primary)] outline-none focus:outline-none focus-visible:outline-none resize-none placeholder:text-[var(--text-muted)] py-0.5"
+                            className="flex-1 min-w-0 block w-full bg-transparent text-sm text-[var(--text-primary)] outline-none focus:outline-none focus-visible:outline-none resize-none placeholder:text-[var(--text-muted)]"
                         />
                         {busy ? (
-                            <button ref={stopButtonRef} onClick={stop} title={t("aiBubble.stop")} aria-label={t("aiBubble.stop")} className="shrink-0 w-8 h-8 rounded-[var(--radius-md)] bg-[var(--bg-hover)] text-[var(--text-primary)] flex items-center justify-center hover:bg-[var(--border)] transition-colors">
+                            <button ref={stopButtonRef} onClick={stop} title={t("aiBubble.stop")} aria-label={t("aiBubble.stop")} className="ai-composer-action shrink-0 rounded-[var(--radius-md)] bg-[var(--bg-hover)] text-[var(--text-primary)] flex items-center justify-center hover:bg-[var(--border)] transition-colors">
                                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">stop</span>
                             </button>
                         ) : (
-                            <button aria-describedby="ai-destination" onClick={() => void send()} disabled={proposalBlocked || !input.trim()} title={t(proposalBlocked ? "toast.reviewAiFirst" : "aiPanel.sendTitle")} aria-label={t("aiPanel.send")} className="shrink-0 w-8 h-8 rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-text)] flex items-center justify-center enabled:hover:opacity-90 enabled:active:scale-95 transition-all disabled:opacity-30 disabled:cursor-not-allowed">
+                            <button aria-describedby="ai-destination" onClick={() => void send()} disabled={proposalBlocked || !input.trim()} title={t(proposalBlocked ? "toast.reviewAiFirst" : "aiPanel.sendTitle")} aria-label={t("aiPanel.send")} className="ai-composer-action shrink-0 rounded-[var(--radius-md)] bg-[var(--accent)] text-[var(--accent-text)] flex items-center justify-center enabled:hover:opacity-90 enabled:active:scale-95 transition-all disabled:opacity-30 disabled:cursor-not-allowed">
                                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_upward</span>
                             </button>
                         )}

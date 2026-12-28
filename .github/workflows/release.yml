@@ -302,11 +302,8 @@ jobs:
   # ─── Job 3: Android APK ─────────────────────────────────────
   # Launch build for the Android port (arm64-v8a). The draft already exists,
   # so this runs alongside the desktop builds.
-  # Same recipe as android-build.yml, with one difference: the APK is signed
-  # with the release keystore from repo secrets (ANDROID_KEYSTORE_BASE64 /
-  # ANDROID_KEYSTORE_PASSWORD) instead of the debug key, and its signature is
-  # checked against the pinned certificate before upload, so every release
-  # APK updates in place over the previous one. See ANDR-SIGN-01/02 below.
+  # Use the release keystore and verify the staged APK and pinned signer.
+  # In-place upgrades also depend on the package ID and version code.
   android:
     needs: check-and-bump
     if: needs.check-and-bump.outputs.should_release == 'true'
@@ -426,26 +423,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p dist-apk
-          APK="$(find src-tauri/gen/android/app/build/outputs/apk -name "*release*.apk" | head -1)"
-          if [ -z "$APK" ]; then
-            echo "::error::Build succeeded but no release APK was found"
-            find src-tauri/gen/android/app/build/outputs/apk -name "*.apk"
-            exit 1
-          fi
-          # ANDR-SIGN-02: never publish an APK signed with any other key. The
-          # expected value is the public certificate's SHA-256 (not a secret).
-          EXPECTED="3ad2ec64ee2a6d395919732b45d34ff070aeadf7238ebf15b0835e52f1cb3737"
-          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          APKSIGNER="$(ls -d "$SDK"/build-tools/*/ | sort -V | tail -1)apksigner"
-          "$APKSIGNER" verify --verbose "$APK" | head -5
-          DIGEST="$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 'certificate SHA-256 digest' | awk '{print $NF}')"
-          if [ "$DIGEST" != "$EXPECTED" ]; then
-            echo "::error::APK is signed with $DIGEST, expected $EXPECTED. Not publishing."
-            exit 1
-          fi
-          echo "APK signature verified: $DIGEST"
-          cp "$APK" "dist-apk/Paperling_${VERSION}_aarch64.apk"
+          # ANDR-SIGN-03 checks the exact staged bytes and the pinned public
+          # certificate. Any SDK or verifier failure must stop this upload.
+          env -u GH_TOKEN python3 -I scripts/android/verify.py release || exit 1
           gh release upload "v${VERSION}" "dist-apk/Paperling_${VERSION}_aarch64.apk" --clobber
 
   # ─── Job 4: Check the draft ─────────────────────────────────

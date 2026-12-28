@@ -62,7 +62,7 @@ export const MobileBottomNav = memo(function MobileBottomNav({ hasFile, mode, on
             // StatusBar it replaces) — content never hides behind it, and the
             // kb-open display:none simply reflows the editor taller.
             className="mobile-bottomnav shrink-0 flex bg-[var(--bg-titlebar)] border-t border-[var(--border)] no-select"
-            style={{ paddingBottom: "max(env(safe-area-inset-bottom, 0px), 4px)" }}
+            style={{ paddingBottom: "max(var(--safe-area-bottom), 4px)" }}
         >
             {buttons.map((b) => (
                 <button
