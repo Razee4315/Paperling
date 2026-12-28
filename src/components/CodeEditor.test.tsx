@@ -15,6 +15,7 @@ import { TableToolbar } from "./TableToolbar";
 import * as smartPaste from "../utils/smartPaste";
 import { EditorView } from "@codemirror/view";
 import { CodeEditor } from "./CodeEditor";
+import { changeLocale, ensureLocaleLoaded, getLocalePreference } from "../i18n";
 import { MobileTopBar } from "./MobileTopBar";
 import { installCodeMirrorDomPolyfills } from "../test/codemirrorDom";
 import * as emoji from "../utils/emoji";
@@ -455,6 +456,39 @@ describe("AI review editing boundaries", () => {
         act(() => { expect(redo(view)).toBe(true); });
         expect(view.state.doc.toString()).toBe(accepted);
         expect(props.onChange.mock.calls).toEqual([[accepted], [original], [accepted]]);
+    });
+
+    it("translates a focused change in place during a partial review (AI-45)", async () => {
+        const { undo } = await import("@codemirror/commands");
+        const previous = getLocalePreference();
+        const middle = "unchanged\n".repeat(6);
+        const original = "old one\n" + middle + "old two\n";
+        const accepted = "new one\n" + middle + "old two\n";
+        const props = { reviewDoc: "new one\n" + middle + "new two\n", onChange: vi.fn(), onReviewResolve: vi.fn() };
+        const { container, rerender } = render(<CodeEditor content={original} {...props} />);
+        const view = mountedEditor(container);
+        fireEvent.click((await screen.findAllByRole("button", { name: "Accept" }))[0]);
+        expect(props.onChange).toHaveBeenCalledExactlyOnceWith(accepted);
+        rerender(<CodeEditor content={accepted} {...props} />);
+        const accept = screen.getByRole("button", { name: "Accept" });
+        const reject = screen.getByRole("button", { name: "Reject" });
+        act(() => { reject.focus(); });
+        try {
+            act(() => { changeLocale("es"); });
+            await act(async () => { await ensureLocaleLoaded("es"); });
+            expect(screen.getByRole("button", { name: "Aceptar" })).toBe(accept);
+            expect(screen.getByRole("button", { name: "Rechazar" })).toBe(reject);
+            expect(reject).toHaveFocus();
+            expect(view.contentDOM).toHaveAccessibleName("Texto Markdown");
+            expect(props.onReviewResolve).not.toHaveBeenCalled();
+            fireEvent.click(reject);
+            await waitFor(() => expect(props.onReviewResolve).toHaveBeenCalledExactlyOnceWith(accepted));
+            expect(props.onChange).toHaveBeenCalledExactlyOnceWith(accepted);
+            act(() => { expect(undo(view)).toBe(true); });
+            expect(view.state.doc.toString()).toBe(original);
+        } finally {
+            act(() => { changeLocale(previous); });
+        }
     });
 
     it("keeps the first accepted chunk when rejecting the remaining changes", async () => {

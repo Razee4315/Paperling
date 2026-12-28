@@ -243,7 +243,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
-            rpm rpm2cpio cpio desktop-file-utils file
+            rpm libarchive-tools desktop-file-utils file
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -261,7 +261,7 @@ jobs:
       - name: Verify Linux package architectures, executables and file handlers
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           version="$(jq -er .version src-tauri/tauri.conf.json)"
           bundle="$PWD/src-tauri/target/release/bundle"
           deb="$bundle/deb/Paperling_${version}_amd64.deb"
@@ -272,7 +272,11 @@ jobs:
           test "$(rpm -qp --queryformat '%{ARCH}' "$rpm")" = x86_64
           dpkg-deb --extract "$deb" deb
           mkdir rpm
-          rpm2cpio "$rpm" | (cd rpm && cpio --extract --make-directories --no-absolute-filenames --quiet)
+          # INST-05. Ubuntu's rpm2cpio can exit 1 after copying a payload
+          # whose archive size tag is absent. Check digests with RPM and
+          # read the package directly with libarchive. Both must succeed.
+          rpm --checksig --nosignature "$rpm"
+          bsdtar -xf "$rpm" -C rpm
           "$image" --appimage-extract > /dev/null
           test -x squashfs-root/AppRun
           for root in deb rpm squashfs-root; do

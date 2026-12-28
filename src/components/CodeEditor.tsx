@@ -372,7 +372,18 @@ interface CachedEditorState {
     settings: AppliedCompSettings;
 }
 
-type ReviewBase = Omit<CachedEditorState, "text"> & { original?: CMEditorState["doc"] };
+// AI-45. CodeMirror caches the DOM of offscreen changes. Keep their labels
+// current without retaining discarded widgets on WebViews with WeakRef.
+type ReviewButtonRef = { deref(): HTMLButtonElement | undefined };
+const WeakButtonRef = (globalThis as unknown as { WeakRef?: new (button: HTMLButtonElement) => ReviewButtonRef }).WeakRef;
+type ReviewBase = Omit<CachedEditorState, "text"> & {
+    original?: CMEditorState["doc"];
+    buttons: ReviewButtonRef[];
+};
+
+function nameReviewButton(button: HTMLButtonElement) {
+    button.textContent = tr(button.name === "accept" ? "editor.acceptChange" : "editor.rejectChange");
+}
 
 // The live view contains the entire proposal and is read-only. When leaving
 // during review, rebuild the accepted version on the detached original state.
@@ -515,7 +526,7 @@ function CodeEditorImpl({
     const htmlRef = useRef(isHtmlDoc);
     htmlRef.current = isHtmlDoc;
     // Re-renders on a language switch; strings come from the module-level `tr`.
-    const { locale } = useI18n();
+    const { locale, revision: dictRevision } = useI18n();
     const containerRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<EditorView | null>(null);
 
@@ -1117,13 +1128,23 @@ function CodeEditorImpl({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    // An empty transaction makes the view read its translated name again.
-    const namedInRef = useRef(locale);
+    // A lazy dictionary can arrive after the language switch. Refresh the
+    // existing controls in place so focus and partially reviewed changes survive.
+    const namedInRef = useRef({ locale, dictRevision });
     useEffect(() => {
-        if (namedInRef.current === locale) return;
-        namedInRef.current = locale;
-        viewRef.current?.dispatch({});
-    }, [locale]);
+        const view = viewRef.current;
+        if (!view || (namedInRef.current.locale === locale && namedInRef.current.dictRevision === dictRevision)) return;
+        namedInRef.current = { locale, dictRevision };
+        const review = reviewBaseRef.current;
+        if (review) {
+            for (const ref of review.buttons) {
+                const button = ref.deref();
+                if (button) nameReviewButton(button);
+            }
+            view.requestMeasure();
+        }
+        view.dispatch({}); // Re-read the editor's translated accessible name.
+    }, [locale, dictRevision]);
 
     // Helper used by the editing keymap: run a (tested) editorActions function and
     // apply its result, or fall through to CodeMirror's default if it returns null.
@@ -1705,11 +1726,12 @@ function CodeEditorImpl({
         }
         if (reviewDoc == null) return;
         closeCompletion(view);
-        const base = {
+        const base: ReviewBase = {
             state: view.state,
             scroll: view.scrollSnapshot(),
             settingsVersion: settingsVersionRef.current,
             settings: { ...appliedCompsRef.current },
+            buttons: [],
         };
         reviewBaseRef.current = base;
         reviewingRef.current = true;
@@ -1747,7 +1769,8 @@ function CodeEditorImpl({
                             const button = document.createElement("button");
                             button.type = "button";
                             button.name = kind;
-                            button.textContent = tr(kind === "accept" ? "editor.acceptChange" : "editor.rejectChange");
+                            nameReviewButton(button);
+                            base.buttons.push(WeakButtonRef ? new WeakButtonRef(button) : { deref: () => button });
                             button.onmousedown = (event) => { if (event.button === 0) event.preventDefault(); };
                             button.onclick = (event) => {
                                 if (event.button !== 0 || !current() || !view.dom.contains(button)) return;

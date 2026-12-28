@@ -35,6 +35,26 @@ export function readerCue(range: Range, text: string, endLine: number): ReaderSe
     return { run, offset: from + selected.length - selected.trimStart().length, endLine };
 }
 
+// MODE-09. A ")" can close a nested part of a URL or be literal text
+// inside a quoted title. Trust a later label only after the outer link
+// closes. Escapes are rejected by readerRange before this scan.
+function insideLinkTarget(before: string): boolean {
+    const first = before.indexOf("](");
+    if (first < 0) return false;
+    let depth = 0;
+    for (let i = first + 1; i < before.length; i++) {
+        const ch = before[i];
+        if (ch === "(" && (depth || before[i - 1] === "]")) depth++;
+        else if (depth && ch === ")") depth--;
+        else if (depth && ch === "<") return true; // Angle destinations can contain unbalanced parentheses.
+        else if (depth === 1 && (ch === '"' || ch === "'") && /\s/.test(before[i - 1])) {
+            i = before.indexOf(ch, i + 1);
+            if (i < 0) return true;
+        }
+    }
+    return depth > 0;
+}
+
 /** A source selection can be replaced by the next keystroke or AI action.
  * Only one literal match for the entire run in its own block is safe.
  * For transformed or ambiguous text, move a caret and clear any old range. */
@@ -51,10 +71,26 @@ export function readerRange(block: string, text: string, cue: ReaderSelection["c
     }
     const { run, offset } = cue;
     if (!run || !Number.isInteger(offset) || offset < 0 || run.slice(offset, offset + text.length) !== text) return start;
+    // An inline code span can itself look like an entire link after
+    // whitespace folding. Its only literal match may include hidden syntax.
+    if (/\[\[|!\[|\]\(|\]\[/.test(run)) return start;
     const at = block.indexOf(run);
     if (at < 0 || block.lastIndexOf(run) !== at) return start;
     const before = block.slice(0, at);
-    if (before.lastIndexOf("[[") > before.lastIndexOf("]]") || before.lastIndexOf("](") > before.lastIndexOf(")")) return start;
+    if (before.lastIndexOf("[[") > before.lastIndexOf("]]") || insideLinkTarget(before)) return start;
+    // MODE-09. A code span folds line breaks to spaces. Its only literal
+    // match may be a hidden reference ID or image description. Track
+    // nested brackets in alt text, without excluding nearby visible labels.
+    if (before.includes("][") || before.includes("![")) {
+        let depth = 0;
+        for (let i = 1; i < before.length; i++) {
+            if (before[i] === "[" && (depth || before[i - 1] === "!" || before[i - 1] === "]")) depth++;
+            else if (depth && before[i] === "]") depth--;
+            // A code span in a label can contain a literal closing bracket.
+            else if (depth && before[i] === "`") return start;
+        }
+        if (depth) return start;
+    }
     const from = at + offset;
     return { from, to: from + text.length };
 }

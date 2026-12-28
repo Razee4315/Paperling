@@ -435,7 +435,7 @@ export const FindBar = memo(function FindBar({ isOpen, initialMode = "find", con
             )}
 
             {controller.supportsReplace && showReplace && (
-                <div className={`flex flex-wrap items-center gap-y-1 ${IS_MOBILE ? "pl-[calc(44px+0.5rem)] gap-x-1" : "pl-8 gap-x-2"}`}>
+                <div className={`find-replacement flex flex-wrap items-center gap-y-1 ${IS_MOBILE ? "pl-[calc(44px+0.5rem)] gap-x-1" : "pl-8 gap-x-2"}`}>
                     <input
                         ref={replacementRef}
                         type="text"

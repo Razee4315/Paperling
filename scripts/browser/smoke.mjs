@@ -1137,33 +1137,55 @@ async function phoneLayers(page) {
         root.style.setProperty("--keyboard-inset", pixels + "px");
         root.classList.toggle("kb-open", pixels > 0);
     }, height);
-    const visible = { left: 22, top: 12 + 48, right: 630, bottom: 140 };
-    await overlay(220);
-    const hit = button(sheet, "Section 12");
-    await hit.scrollIntoViewIfNeeded();
-    await bounds(hit, { parent: visible, minimum: 44 });
-    await capture(page, "phone-landscape-outline");
-    await overlay(0);
+    // IME-06. Scrolling to one result hid the focused field. Measure
+    // every target together with an overlay IME and a resized WebView.
+    const landscape = async (kind, field, controls, status) => {
+        const { width } = page.viewportSize();
+        const parent = { left: 22, top: 12, right: width - 10, bottom: 140 };
+        const actions = [menu, button(bar, "More actions for " + name), button(bar, "File saved"), button(bar, "Find")];
+        const check = async (suffix) => {
+            await focused(field);
+            for (const control of controls) assert.ok(await control.isEnabled(), control.toString());
+            const boxes = await Promise.all([...actions, field, ...controls].map((node) =>
+                bounds(node, { parent, minimum: 44 })));
+            if (status) await bounds(status, { parent });
+            await capture(page, "phone-landscape-" + kind + suffix, { boxes });
+        };
+        await overlay(220);
+        await check("");
+        await overlay(0);
+        await page.setViewportSize({ width, height: 140 });
+        await page.waitForFunction(() => document.documentElement.classList.contains("kb-open") &&
+            getComputedStyle(document.documentElement).getPropertyValue("--keyboard-inset").trim() === "0px");
+        await check("-resized");
+        await page.setViewportSize({ width, height: 360 });
+        await page.waitForFunction(() => !document.documentElement.classList.contains("kb-open"));
+        const normal = await bounds(bar, { hit: false });
+        for (const action of actions) await bounds(action, { parent: normal, minimum: 44 });
+    };
+    await landscape("outline", headings, [button(sheet, "Close outline"), button(sheet, "Section 12")]);
     await back();
     await button(sheet, "Section 4").waitFor();
     assert.equal(await headings.inputValue(), "");
     await back();
     await absent(sheet);
 
+    // With both side insets this leaves 534px for the second row.
+    await page.setViewportSize({ width: 600, height: 360 });
     await command("Find and Replace");
     // CodeMirror renders a viewport. Find must reveal the far heading
     // before checking its text after Back closes the entire dialog.
     const sourceFind = page.getByRole("dialog", { name: "Find and replace", exact: true });
-    await sourceFind.getByRole("textbox", { name: "Find text" }).fill("Section 12");
-    await sourceFind.getByRole("status").filter({ hasText: /^1 of 1$/ }).waitFor();
+    const queryField = sourceFind.getByRole("textbox", { name: "Find text" });
+    await queryField.fill("Section 12");
+    const count = sourceFind.getByRole("status").filter({ hasText: /^1 of 1$/ });
+    await count.waitFor();
     const replacement = text("Replace with");
     await replacement.fill("Updated");
-    await overlay(220);
-    await replacement.scrollIntoViewIfNeeded();
-    await bounds(replacement, { parent: visible, minimum: 44 });
-    await focused(replacement);
-    await capture(page, "phone-landscape-replace");
-    await overlay(0);
+    await landscape("replace", replacement, [
+        queryField, ...["Hide replace", "Close find", "Previous match", "Next match", "Match case (Aa)",
+            "Regex", "Replace", "Replace All"].map((label) => button(sourceFind, label)),
+    ], count);
     await back();
     await absent(sourceFind);
     await button(bar, "File saved").waitFor();
@@ -1428,6 +1450,9 @@ async function reviewAI(page, split = false) {
     const acceptOne = button(group, "Accept");
     const rejectOne = button(group, "Reject");
     const paneBox = await bounds(pane, { hit: false });
+    const lineNumbers = pane.locator(".cm-gutters .cm-lineNumbers");
+    assert.equal(await lineNumbers.count(), 1);
+    assert.equal(await lineNumbers.isVisible(), !split, "Only collapse numbers in a very narrow pane");
     const acceptChange = await bounds(acceptOne, { minimum: 24, parent: paneBox });
     const rejectChange = await bounds(rejectOne, { minimum: 24, parent: paneBox });
     assert.ok(rejectChange.left >= acceptChange.right || rejectChange.top >= acceptChange.bottom,
@@ -1481,6 +1506,12 @@ async function reviewAI(page, split = false) {
         assert.ok(!(await editor.innerText()).includes(proposal));
         await verifyDisk(page, ideas, original);
     }
+    const divider = page.locator('main [role="separator"]');
+    assert.equal(await divider.getAttribute("aria-valuenow"), "20");
+    await divider.press("End");
+    await lineNumbers.waitFor();
+    await divider.press("Home");
+    await lineNumbers.waitFor({ state: "hidden" });
 }
 
 async function center(locator) {
@@ -1549,11 +1580,15 @@ async function site(page, phone) {
     }
     await capture(page, prefix);
     const themes = page.locator("#themes button");
-    await center(page.locator("#themes"));
+    // Keep the phone swatches below the sticky header in the same
+    // viewport as the mode buttons, including in the screenshot.
+    const positionDemo = () => phone
+        ? page.locator("#themes").evaluate((el) => el.scrollIntoView({ block: "start", behavior: "instant" }))
+        : center(demo);
+    await positionDemo();
     assert.equal(await themes.count(), 7);
     const swatches = [];
     for (const swatch of await themes.all()) swatches.push(await bounds(swatch, { minimum: 44 }));
-    await center(demo);
     const container = await bounds(demo);
     const modes = {};
     for (const mode of ["Reader", "Split", "Edit"]) {
@@ -1619,7 +1654,7 @@ async function site(page, phone) {
     });
     assert.equal(await input.inputValue(), draft);
     assert.match(await page.locator("#demo-warning").textContent(), /Nothing was pasted/);
-    await center(demo);
+    await positionDemo();
     await capture(page, prefix + "-edit");
     await page.locator("#reset").click();
     assert.equal(await input.inputValue(), sample);
@@ -1635,7 +1670,7 @@ async function site(page, phone) {
     await page.locator('#themes [data-theme="Dark"][aria-pressed=true]').waitFor();
     assert.equal(await page.locator("#themes [aria-pressed=true]").count(), 1);
     assert.notEqual(await background(), paper, "The selected theme must repaint the demo");
-    await center(demo);
+    await positionDemo();
     await capture(page, prefix + "-reader");
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
 }
@@ -1715,7 +1750,9 @@ async function smallSite(page) {
     }
     await page.goto(base + "download/");
     const release = page.locator(".release a.button");
-    await center(release);
+    const heading = page.locator(".page-heading h1");
+    await heading.evaluate((el) => el.scrollIntoView({ block: "start", behavior: "instant" }));
+    await bounds(heading);
     await bounds(release);
     await capture(page, "website-download-" + suffix);
     await page.locator("#android summary").click();

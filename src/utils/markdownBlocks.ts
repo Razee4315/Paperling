@@ -45,6 +45,23 @@ const HTML_CONTAINERS = "details|div|section|article|aside|figure|center|table|b
 const HTML_OPEN = new RegExp(`<(${HTML_CONTAINERS})(?=[\\s>])[^>]*?(/?)>`, "gi");
 const HTML_CLOSE = new RegExp(`</(${HTML_CONTAINERS})\\s*>`, "gi");
 
+// PERF-D5. CommonMark HTML blocks end either at a specific delimiter or
+// at the next blank line. Only block tags can interrupt a paragraph.
+const BLOCK_TAG = /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t>]|\/>|$)/i;
+// Require a tag-name boundary so <https://…> and <name@example.com>
+// stay ordinary Markdown. Quoted attributes can contain angle brackets.
+const TAG_LINE = /^<\/?[a-z][a-z0-9-]*(?:[ \t](?:[^<>"']|"[^"]*"|'[^']*')*)?\/?>$/i;
+const PARAGRAPH_END = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|(?:=+|-+)[ \t]*$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|(?:-[ \t]*){3,}$)/;
+
+function htmlBlockEnd(trimmed: string, blockStart: boolean): RegExp | "blank" | null {
+    if (/^<(?:pre|script|style|textarea)(?=[ \t>]|$)/i.test(trimmed)) return /<\/(?:pre|script|style|textarea)>/i;
+    if (trimmed.startsWith("<!--")) return /-->/;
+    if (trimmed.startsWith("<?")) return /\?>/;
+    if (trimmed.startsWith("<![CDATA[")) return /\]\]>/;
+    if (/^<![a-z]/i.test(trimmed)) return />/;
+    return BLOCK_TAG.test(trimmed) || (blockStart && TAG_LINE.test(trimmed)) ? "blank" : null;
+}
+
 /** 32-bit FNV-1a; only used for React keys, so collisions merely cost a re-render. */
 function hash(text: string): string {
     let h = 0x811c9dc5;
@@ -109,13 +126,15 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
     const refDefs: string[] = [];
     let fence: { char: string; len: number; standalone: boolean } | null = null;
     let inMath = false;
-    let inComment = false;
+    let htmlEnd: RegExp | "blank" | null = null;
     let htmlDepth = 0;
+    let lastTextLine = -2;
     let start = -1; // first line of the current block, -1 = between blocks
 
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        const blank = line.trim() === "";
+        const trimmed = line.trim();
+        const blank = trimmed === "";
 
         if (start === -1) {
             if (blank) continue;
@@ -138,8 +157,18 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
             if (line.includes("$$")) inMath = false;
             continue;
         }
-        if (inComment) {
-            if (line.includes("-->")) inComment = false;
+        // A fence or a reference definition inside raw HTML is literal.
+        // Still track outer containers such as <details> across blank lines.
+        if (htmlEnd === "blank" && blank) htmlEnd = null;
+        if (!htmlEnd && /^ {0,3}</.test(line)) {
+            // A render chunk can group distinct Markdown blocks. A complete
+            // tag after a heading or code block starts HTML even without a gap.
+            const blockStart = lastTextLine !== i - 1 || PARAGRAPH_END.test(lines[i - 1]);
+            htmlEnd = htmlBlockEnd(trimmed, blockStart);
+        }
+        if (htmlEnd) {
+            if (htmlEnd === "blank") htmlDepth = Math.max(0, htmlDepth + htmlDepthDelta(line));
+            else if (htmlEnd.test(line)) htmlEnd = null;
             continue;
         }
         const open = line.match(FENCE_OPEN);
@@ -150,17 +179,13 @@ export function splitMarkdownBlocks(body: string, chunkChars: number = CHUNK_CHA
             };
             continue;
         }
-        const trimmed = line.trim();
         if (trimmed.startsWith("$$") && !(trimmed.length > 2 && trimmed.endsWith("$$") && trimmed.length >= 4)) {
             inMath = true;
             continue;
         }
-        if (/^ {0,3}<!--/.test(line) && !line.includes("-->")) {
-            inComment = true;
-            continue;
-        }
         htmlDepth = Math.max(0, htmlDepth + htmlDepthDelta(line));
         if (REFERENCE_DEF.test(line)) refDefs.push(line);
+        else if (!blank) lastTextLine = i;
 
         // --- block boundary ---
         if (!blank || htmlDepth > 0) continue;

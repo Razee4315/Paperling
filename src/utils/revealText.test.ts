@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { locateText, readerRange } from "./revealText";
+import { locateText, readerCue, readerRange } from "./revealText";
 
 describe("verified Reader selections (MODE-08)", () => {
     const cue = (run: string, offset = 0) => ({ run, offset, endLine: 1 });
@@ -14,6 +14,43 @@ describe("verified Reader selections (MODE-08)", () => {
         const block = "Use a **fake disk** in [[Notes]].";
         const from = block.indexOf("fake disk");
         expect(readerRange(block, "fake disk", cue("fake disk"))).toEqual({ from, to: from + 9 });
+    });
+
+    it.each([
+        ["[See][draft memo]", "<a>See</a>"],
+        ['[See](/notes(v1) "draft memo")', "<a>See</a>"],
+        ['[See](/notes "first) draft memo")', "<a>See</a>"],
+        ["[See](/notes 'first) draft memo')", "<a>See</a>"],
+        ["[See](<123) draft memo>)", "<a>See</a>"],
+        ["![a [map] draft memo](map.png)", '<img alt="a [map] draft memo">'],
+        ["![a `]` draft memo](map.png)", '<img alt="a ] draft memo">'],
+    ])("never redirects a selection in a multiline code span into %s", (link, rendered) => {
+        const block = "`draft\nmemo` " + link;
+        const paragraph = document.createElement("p");
+        paragraph.dataset.sourceLine = "1";
+        paragraph.innerHTML = "<code>draft memo</code> " + rendered;
+        const node = paragraph.querySelector("code")!.firstChild!;
+        const range = document.createRange();
+        range.setStart(node, 0);
+        range.setEnd(node, 5);
+        const selection = readerCue(range, "draft", 2);
+        expect(selection).toEqual({ run: "draft memo", offset: 0, endLine: 2 });
+        expect(readerRange(block, "draft", selection)).toEqual({ from: 0, to: 0 });
+    });
+
+    it("never places the selection inside a target when a whole run looks like a link", () => {
+        const run = '[See](draft "memo")';
+        const block = '`[See](draft\n"memo")` ' + run;
+        expect(readerRange(block, "draft", cue(run, run.indexOf("draft")))).toEqual({ from: 0, to: 0 });
+    });
+
+    it.each([
+        "![map](map.png) [See][id] [draft][note]",
+        "[See](/notes) [[Wiki]] [draft](/edit) [[Other]]",
+        '[See](/notes(v1) "first) version") [draft](/edit)',
+    ])("still selects a visible link label in %s", (block) => {
+        const from = block.indexOf("draft");
+        expect(readerRange(block, "draft", cue("draft"))).toEqual({ from, to: from + 5 });
     });
 
     it.each(["%%draft%% draft", "**draft** and **draft**", "[[draft|Label]]", "[Label](draft)", "dr&#97;ft", "changed"])(

@@ -71,6 +71,37 @@ describe("splitMarkdownBlocks (PERF-02)", () => {
         expect(splitMarkdownBlocks("<pre>\n```\n</pre>\n\nLive[^x]\n\n[^x]: real")).toBeNull();
     });
 
+    it("keeps a cross-section footnote after a literal fence inside raw HTML", () => {
+        const intro = "Read[^x]\n\n# Example\n\n<p>\n~~~\n</p>\n\n";
+        expect(splitMarkdownBlocks(intro + "[^x]: real")).toBeNull();
+        expect(splitMarkdownBlocks("Read[^x]\n\n   <p>\n~~~\n   </p>\n\n[^x]: real")).toBeNull();
+        expect(splitMarkdownBlocks(intro + "~~~\n\n~~~\n\n[^x]: real")).toBeNull();
+        const example = "Code:\n~~~\n[^x]: literal\n~~~";
+        expect(texts("<p>Intro</p>\n\n" + example)).toEqual(["<p>Intro</p>", example]);
+    });
+
+    it.each(["<p>\n~~~\n</p>", "<p>Intro</p>\n~~~", '<span title=">">\n~~~\n</span>', "<pre>\n\n~~~\n</pre>"])(
+        "finds link definitions after a literal fence in %s", (html) => {
+            const read = "Read [a][d].", definition = "[d]: https://example.com";
+            const parts = texts([read, html, definition].join("\n\n"))!;
+            expect(parts[0]).toBe(read + "\n\n" + definition);
+            expect(parts[1]).toBe(html);
+        },
+    );
+
+    it.each(["# Heading", "Heading\n===", "***", "~~~\n~~~"])(
+        "allows a complete tag after %s without a blank line", (prefix) => {
+            expect(splitMarkdownBlocks("Read[^x]\n\n" + prefix + "\n<span>\n~~~\n</span>\n\n[^x]: real")).toBeNull();
+        },
+    );
+
+    it.each(["<https://example.com>", "<name@example.com>", "<span>inline</span>", "text\n<span>"])(
+        "recognizes a real fence after %s", (text) => {
+            const example = text + "\n~~~\n\n[^x]: literal\n~~~";
+            expect(texts(example + "\n\nafter")).toEqual([example, "after"]);
+        },
+    );
+
     it("appends link reference definitions to blocks that might use them", () => {
         const blocks = splitMarkdownBlocks("Read [the docs][d].\n\nNo links here.\n\n[d]: https://example.com", 0)!;
         expect(blocks[0].text).toBe("Read [the docs][d].\n\n[d]: https://example.com");
