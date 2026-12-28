@@ -1315,8 +1315,19 @@ async function phoneSave(page) {
     await page.keyboard.insertText("!");
     await editorText(page, draft + "!");
     await editor.press("Backspace");
-    await firstSave.tap();
+    // DLG-09. Back cancels the filename prompt and returns to the same
+    // trigger. Neither the editor nor the top bar may take focus meanwhile.
+    const covered = [await firstSave.elementHandle(), await editor.elementHandle(),
+        await button(page, "Menu").elementHandle()];
+    await firstSave.press("Enter");
     const name = page.getByRole("textbox", { name: "Note name" });
+    await focused(name);
+    await checkCovered(page, covered);
+    assert.equal(await page.evaluate(() => window.__paperlingBack(true)), true);
+    await name.waitFor({ state: "hidden" });
+    await focused(firstSave);
+    await editorText(page, draft);
+    await firstSave.tap();
     await name.fill("Phone draft");
     await page.locator("#saveas-filename").filter({ hasText: "Phone draft.md" }).waitFor();
     await capture(page, "phone-save-as");

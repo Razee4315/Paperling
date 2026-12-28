@@ -280,12 +280,15 @@ def save_to_downloads(save_button, full_view):
     path = f"/sdcard/Download/{DOWNLOAD_NAME}"
     adb("shell", "test", "!", "-e", path)
     adb("shell", "input", "tap", *save_button)
-    choices, view = screen("save-note", DOWNLOAD_NAME)
+    # DLG-09. The native accessibility tree previously exposed the editor,
+    # tabs and toolbar through Save As, even with the keyboard on screen.
+    covered = ("Menu", "Find", "New tab", *NAV, DRAFT)
+    choices, view = screen("save-note", DOWNLOAD_NAME, absent=covered)
     # The name field takes focus. Dismiss its keyboard before tapping the
     # destination if it opened, then use the new button coordinates.
     if keyboard_visible(full_view, view):
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
-        choices, _ = screen("save-destination", DOWNLOAD_NAME, "Save to Downloads")
+        choices, _ = screen("save-destination", DOWNLOAD_NAME, "Save to Downloads", absent=covered)
     if "Save to Downloads" not in choices:
         raise RuntimeError("No visible Save to Downloads button")
     adb("shell", "input", "tap", *choices["Save to Downloads"])

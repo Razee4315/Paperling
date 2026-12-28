@@ -19,6 +19,7 @@ interface SaveAsNameModalProps {
     /** Resolves with the chosen destination (already normalized name), or null on cancel. */
     onConfirm: (choice: SaveAsChoice | null) => void;
     onNameChange?: () => void;
+    onReady?: () => void;
 }
 
 /**
@@ -34,7 +35,7 @@ interface SaveAsNameModalProps {
  * The notes path is shown in full because "where did my file go" was the
  * number-one confusion in on-device testing.
  */
-export function SaveAsNameModal({ isOpen, defaultName, notesPath, onConfirm, onNameChange }: SaveAsNameModalProps) {
+export function SaveAsNameModal({ isOpen, defaultName, notesPath, onConfirm, onNameChange, onReady }: SaveAsNameModalProps) {
     const { t } = useI18n();
     const [value, setValue] = useState(defaultName ?? "");
     const inputRef = useRef<HTMLInputElement>(null);
@@ -50,8 +51,9 @@ export function SaveAsNameModal({ isOpen, defaultName, notesPath, onConfirm, onN
             // synchronously so a later tap or caret move always wins.
             const input = inputRef.current;
             if (input && document.activeElement === input && input.value === (defaultName ?? "")) input.select();
+            onReady?.();
         }
-    }, [isOpen, defaultName]);
+    }, [isOpen, defaultName, onReady]);
 
     const normalized = normalizeMarkdownFileName(value);
     const valid = value.trim().length > 0;

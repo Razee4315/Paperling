@@ -388,8 +388,10 @@ function AppContent() {
   // The app-private notes root (Android scoped storage: OS-picked files are
   // SAF URIs the Rust file commands can't read, so the phone works inside this
   // one folder). Share lookups between Files and the name dialog.
-  const { notesDir, notesUnavailable, resolveNotes, saveAsRequest, mobilePromptSavePath, handleSaveAsConfirm, invalidateName, cancelMobileSave } =
-    useMobileNotes(IS_MOBILE && isTauri(), showToast);
+  const {
+    notesDir, notesUnavailable, resolveNotes, saveAsRequest, saveAsReady, handleSaveAsReady,
+    mobilePromptSavePath, handleSaveAsConfirm, invalidateName, cancelMobileSave,
+  } = useMobileNotes(IS_MOBILE && isTauri(), showToast);
   const [menuOpen, setMenuOpen] = useState(false);
   const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
 
@@ -2635,6 +2637,9 @@ function AppContent() {
   const handingOff = windowClose?.phase === "handoff";
   return (
     <div inert={handingOff} data-mobile-welcome={IS_MOBILE && !hasFile ? "" : undefined} className="app-shell h-screen flex flex-col bg-[var(--bg-primary)] overflow-hidden transition-colors">
+      {/* DLG-09. Save As can cover a close prompt as well as the editor.
+          Keep storage-error announcements outside both covered regions. */}
+      <div className="contents" inert={saveAsReady}>
       <div className="contents" inert={showSettings && settingsReady}>
       {/* Zen mode hides the top chrome on BOTH shells: the desktop title bar
           and the phone's top bar. Above the canvas only the zen top bar
@@ -3325,6 +3330,8 @@ function AppContent() {
         );
       })()}
 
+      </div>
+
       {/* Mobile Save-As name prompt. Mounted while a save location is pending;
           resolves with a notes-dir path, the Downloads sentinel, or null. */}
       {IS_MOBILE && saveAsRequest && (
@@ -3332,6 +3339,7 @@ function AppContent() {
           isOpen
           key={saveAsRequest.id}
           defaultName={saveAsRequest.defaultName}
+          onReady={handleSaveAsReady}
           onNameChange={invalidateName}
           notesPath={notesDir}
           onConfirm={handleSaveAsConfirm}

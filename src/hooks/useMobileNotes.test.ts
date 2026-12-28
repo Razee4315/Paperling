@@ -85,6 +85,10 @@ describe("mobile notes directory", () => {
     let next!: Promise<string | null>;
     act(() => { first = result.current.mobilePromptSavePath("draft"); });
     const stale = result.current.handleSaveAsConfirm;
+    const oldReady = result.current.handleSaveAsReady;
+    expect(result.current.saveAsReady).toBe(false);
+    act(oldReady);
+    expect(result.current.saveAsReady).toBe(true);
     const id = result.current.saveAsRequest!.id;
     act(() => {
       result.current.cancelMobileSave();
@@ -92,10 +96,15 @@ describe("mobile notes directory", () => {
     });
     expect(await first).toBeNull();
     expect(result.current.saveAsRequest!.id).not.toBe(id);
+    expect(result.current.saveAsReady).toBe(false);
+    act(result.current.handleSaveAsReady);
+    act(oldReady);
+    expect(result.current.saveAsReady).toBe(true);
     await act(() => stale({ destination: "notes", name: "old" }));
     expect(result.current.saveAsRequest).not.toBeNull();
     await act(() => result.current.handleSaveAsConfirm({ destination: "notes", name: "new" }));
     expect(await next).toBe("/data/notes/new.md");
+    expect(result.current.saveAsReady).toBe(false);
   });
 
   it("does not initialize private storage on desktop", () => {

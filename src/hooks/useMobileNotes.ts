@@ -19,10 +19,19 @@ export function useMobileNotes(enabled: boolean, notify: (message: string, type:
   const [notesDir, setNotesDir] = useState<string | null>(null);
   const [notesUnavailable, setNotesUnavailable] = useState(false);
   const [saveAsRequest, setRequest] = useState<Request | null>(null);
+  const [readyId, setReadyId] = useState(0);
   const current = useRef<Request | null>(null);
   const nextRequest = useRef(0);
   const attempt = useRef(0);
   const lookup = useRef<Promise<string | null> | null>(null);
+  // DLG-09. Let the name dialog capture its opener before hiding the
+  // workspace. Back must release it in the same render that unmounts
+  // the dialog, even if a pending lookup outlives the request.
+  const saveAsReady = saveAsRequest?.id === readyId;
+  const handleSaveAsReady = useCallback(() => {
+    if (saveAsRequest && current.current === saveAsRequest) setReadyId(saveAsRequest.id);
+  }, [saveAsRequest]);
+
   const resolveNotes = useCallback(() => {
     if (!enabled || notesDir) return Promise.resolve(notesDir);
     if (!lookup.current) {
@@ -87,5 +96,9 @@ export function useMobileNotes(enabled: boolean, notify: (message: string, type:
     req.resolve(result);
   }, [saveAsRequest, enabled, notify, resolveNotes]);
 
-  return { notesDir, notesUnavailable: !enabled || notesUnavailable, resolveNotes, saveAsRequest, mobilePromptSavePath, handleSaveAsConfirm, invalidateName, cancelMobileSave };
+  return {
+    notesDir, notesUnavailable: !enabled || notesUnavailable, resolveNotes,
+    saveAsRequest, saveAsReady, handleSaveAsReady, mobilePromptSavePath,
+    handleSaveAsConfirm, invalidateName, cancelMobileSave,
+  };
 }

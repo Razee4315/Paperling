@@ -97,7 +97,9 @@ class DownloadGuards(unittest.TestCase):
         self.screen.return_value = ({"Save to Notes": ("700", "1600")}, self.full)
         with self.assertRaisesRegex(RuntimeError, "Save to Downloads"):
             smoke.save_to_downloads(self.save, self.full)
-        self.screen.assert_called_once_with("save-note", "paperling731.md")
+        self.screen.assert_called_once()
+        self.assertEqual(self.screen.call_args.args, ("save-note", "paperling731.md"))
+        self.assertIn(smoke.DRAFT, self.screen.call_args.kwargs["absent"])
         self.adb.assert_called_with("shell", "input", "tap", *self.save)
 
     def test_refreshes_destination_after_keyboard_dismissal(self):
@@ -110,6 +112,10 @@ class DownloadGuards(unittest.TestCase):
         with patch("builtins.print"), patch.object(smoke, "write_back_download") as write_back:
             smoke.save_to_downloads(self.save, self.full)
         write_back.assert_called_once_with(self.editor, self.full, self.path)
+        for check in self.screen.call_args_list[:2]:
+            self.assertIn(smoke.DRAFT, check.kwargs["absent"])
+            self.assertIn("Menu", check.kwargs["absent"])
+            self.assertIn("Files", check.kwargs["absent"])
         self.assertEqual(self.adb.call_args_list[2:], [
             call("shell", "input", "tap", *self.save),
             call("shell", "input", "keyevent", "KEYCODE_BACK"),
