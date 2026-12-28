@@ -6,33 +6,37 @@ import { SITE, url } from "../lib/site";
 
 <Base
   title="Paperling Changelog & Release Notes"
-  description="Find official Paperling release notes, published downloads, and update information directly from the project's GitHub Releases."
+  description="See what changed in Paperling 1.6, how to keep both copies of a note, and which steps to take before updating on Android or desktop."
   path="changelog/"
   crumbs={[{ label: "What's new", path: "changelog/" }]}
 >
   <div class="wrap">
     <header class="page-heading">
-      <h1>
-        The notebook
-        <br />
-        <em>keeps growing.</em>
-      </h1>
+      <h1>Release notes</h1>
       <p>
-        Published release notes live on GitHub, alongside the actual downloads.
-        Read what changed in the version you're about to install.
+        Check what changed and how to keep your notes safe before you update.
       </p>
     </header>
     <div class="article-layout">
       <article class="prose">
-        <h2>The latest published release</h2>
+        <h2>Paperling 1.6.0</h2>
         <p>
-          The link below always opens the latest published release, including
-          its notes and available packages. A development branch or test
-          artifact is not the same as a released app.
+          If another app changes your file, choose <strong>Save a copy…</strong>
+          to keep both versions. You can also stop a folder replacement partway
+          through and see how many files you can restore.
+        </p>
+        <p>
+          On Android, follow a link between open notes and press Back to
+          return. If you still use 1.0.50, follow the{" "}
+          <a href={url("download/#android")}>Android backup steps</a>
+          before uninstalling.
+        </p>
+        <p>
+          <a href={SITE.notes}>Read the full 1.6.0 notes and upgrade instructions ↗</a>
         </p>
         <p>
           <a class="button" href={SITE.releases}>
-            Read the latest release notes ↗
+            Latest release on GitHub ↗
           </a>
         </p>
         <h2>Looking for an earlier version?</h2>
@@ -46,8 +50,7 @@ import { SITE, url } from "../lib/site";
         <h2>Picking the right download</h2>
         <p>
           The <a href={url("download/")}>download guide</a> explains the
-          platform formats and installation notes. No app release is made just
-          to update this website.
+          installer formats for each platform and how to choose the right one.
         </p>
       </article>
       <Aside />

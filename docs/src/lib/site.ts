@@ -4,6 +4,7 @@ export const SITE = {
   base: "/Paperling/",
   repo: "https://github.com/Razee4315/Paperling",
   releases: "https://github.com/Razee4315/Paperling/releases/latest",
+  notes: "https://github.com/Razee4315/Paperling/blob/v1.6.0/release-notes/v1.6.0.md",
 };
 
 // WEB-01: one URL policy for navigation, canonicals, JSON-LD and the sitemap.

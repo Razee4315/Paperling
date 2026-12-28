@@ -353,6 +353,15 @@ if (import.meta.main ?? process.argv[1] === fileURLToPath(import.meta.url)) {
   checkSitemap(await read("sitemap.xml"));
   const { version } = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
   await checkHome(docs.get(""), version);
+  // WEB-49. The site and updater must lead to the same tagged instructions.
+  const notes = `${SITE.repo}/blob/v${version}/release-notes/v${version}.md`;
+  for (const path of ["", "changelog/"]) {
+    assert.ok(docs.get(path).querySelector(`main a[href="${notes}"]`), `Versioned release notes on /${path}`);
+  }
+  const changelog = await readFile(new URL("../../CHANGELOG.md", import.meta.url), "utf8");
+  const entry = changelog.split(/^## \[/m).find((section) => section.startsWith(version + "]"));
+  assert.ok(entry?.split(/^### Thank you/im)[0].includes(`](${notes})`), "Release notes in the updater");
+  await access(new URL(`../../release-notes/v${version}.md`, import.meta.url));
   checkDownloads(docs.get("download/"), releaseFiles(version).EXPECTED);
   checkRobots(await read("robots.txt"), SITE.base + "robots.txt");
   // Only the host-root file controls crawling. It belongs to the separate

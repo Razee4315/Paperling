@@ -68,9 +68,12 @@ const platforms = [
             <span aria-hidden="true">+</span>
           </summary>
           <p>{p.note}</p>
-          <p>{p.steps}</p>
           {p.name === "Android" && (
             <>
+              <p>
+                <strong>On 1.5.0?</strong> Save open notes. Install the new APK
+                over the existing app to keep your private Notes.
+              </p>
               <p>
                 <strong>Updating from 1.0.50?</strong> The signing key changed.
                 Check open tabs, recent files and private Notes before reopening
@@ -82,11 +85,16 @@ const platforms = [
               <p>
                 <strong>Keep 1.0.50 until you verify every backup.</strong> Open
                 each copy outside Paperling and check your latest edits. Only then
-                uninstall 1.0.50 and install the new APK. Reopen files with
-                Menu → Open from device, or paste saved text into new notes and save them.
+                uninstall 1.0.50 and install the new APK.
+              </p>
+              <p>
+                After reinstalling, compare files opened with Menu → Open from
+                device against your backups. If edits are missing, paste the
+                saved text into a new note and save it. Keep the backups.
               </p>
             </>
           )}
+          <p>{p.steps}</p>
           <a class="text-link" href={SITE.releases}>
             Find {p.name} downloads ↗
           </a>
@@ -118,8 +126,8 @@ const platforms = [
         <h2>New to Markdown?</h2>
         <p>
           <a href={url("guide/")}>Start with a short guide</a> to open a file,
-          try a heading, and see the preview. You can set up optional AI later,
-          or leave it off entirely.
+          try a heading, and see the preview. On desktop, you can set up
+          optional AI later or leave it off entirely.
         </p>
       </article>
       <aside class="aside-card">

@@ -1651,9 +1651,30 @@ async function touchHome(page) {
     // Wait for an actionable target without actually collapsing the card.
     await summary.tap({ trial: true });
     await bounds(summary);
-    assert.match(await card.innerText(), /aarch64\.apk/);
-    assert.match(await card.innerText(), /verify every backup/i);
+    const instructions = await card.innerText();
+    assert.match(instructions, /aarch64\.apk/);
+    // WEB-49. Switching signers needs a verified external backup. Put the
+    // warning ahead of installation on both routes into the Android guide.
+    assert.match(instructions, /1\.5\.0[\s\S]+over the existing app/i);
+    assert.match(instructions, /1\.0\.50[\s\S]+verify every backup[\s\S]+download the APK/i);
     await capture(page, "website-android-download");
+
+    await page.goto(base + "markdown-viewer-android/");
+    const guide = page.locator("article");
+    const backup = guide.getByRole("link", { name: "Android backup steps" });
+    assert.match(await guide.innerText(), /1\.0\.50[\s\S]+before uninstalling[\s\S]+latest release/i);
+    await center(backup);
+    await backup.tap({ trial: true });
+    await capture(page, "website-android-upgrade");
+    await backup.tap();
+    await page.waitForURL(base + "download/#android");
+    await card.waitFor();
+
+    await page.goto(base + "changelog/");
+    const notes = page.locator("article").getByRole("link", { name: /notes and upgrade instructions/ });
+    await center(notes);
+    await notes.tap({ trial: true });
+    await capture(page, "website-phone-changelog");
 }
 
 async function site(page, phone) {

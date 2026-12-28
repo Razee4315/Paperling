@@ -15,7 +15,9 @@ dialog show, so keep it to a handful of lines and link to the full notes in
 
 **Save open notes first.** On 1.4 or earlier, portable and Scoop users should skip **Update now** and use the ZIP or Scoop.
 
-**Use AI?** Check the address in **Settings → AI** before reconnecting your key after updating.
+**Android 1.0.50 only.** Verify backups of private notes and edited device files before uninstalling. See the upgrade instructions below.
+
+**Use desktop AI?** Check the address in **Settings → AI** before reconnecting your key after updating.
 
 - Save a copy when another app changes a note. Stop a folder replacement and see what you can undo.
 - On Android, Back closes the keyboard or panel first, then lets you retrace links between open notes.
