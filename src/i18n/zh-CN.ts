@@ -1076,6 +1076,8 @@ const zhCN: Dict = {
         splitTitle: "拖动或使用方向键调整大小。双击或按 Enter 键重置。",
         reviewTitle: "AI 建议的更改",
         reviewHint: "在下方逐项接受或拒绝，或一次全部处理：",
+        rejectChange: "拒绝",
+        acceptChange: "接受",
         rejectAll: "拒绝剩余项",
         acceptAll: "接受剩余项",
         aiNotSetUp: "尚未设置 AI。请打开设置 → AI 并选择一个服务。",

@@ -1072,6 +1072,8 @@ const ptBR: Dict = {
         splitTitle: "Arraste ou use as setas para redimensionar. Clique duas vezes ou pressione Enter para restaurar o tamanho inicial.",
         reviewTitle: "Mudanças sugeridas pela IA",
         reviewHint: "aceite ou rejeite cada uma abaixo, ou todas de uma vez:",
+        rejectChange: "Rejeitar",
+        acceptChange: "Aceitar",
         rejectAll: "Rejeitar as restantes",
         acceptAll: "Aceitar as restantes",
         aiNotSetUp: "A IA ainda não está configurada. Abra Configurações → IA e escolha um serviço.",

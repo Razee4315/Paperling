@@ -1056,6 +1056,8 @@ const ja: Dict = {
         splitTitle: "ドラッグまたは矢印キーでサイズを変更。ダブルクリックまたは Enter キーで元に戻します。",
         reviewTitle: "AI が提案した変更",
         reviewHint: "下で一つずつ、またはまとめて承認か却下:",
+        rejectChange: "却下",
+        acceptChange: "承認",
         rejectAll: "残りを却下",
         acceptAll: "残りを承認",
         aiNotSetUp: "AI がまだ設定されていません。設定 → AI でサービスを選んでください。",

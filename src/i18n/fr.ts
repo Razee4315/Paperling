@@ -1072,6 +1072,8 @@ const fr: Dict = {
         splitTitle: "Faites glisser ou utilisez les flèches pour redimensionner. Double-cliquez ou appuyez sur Entrée pour rétablir la taille initiale.",
         reviewTitle: "Modifications proposées par l’IA",
         reviewHint: "acceptez ou refusez chacune ci-dessous, ou toutes à la fois :",
+        rejectChange: "Refuser",
+        acceptChange: "Accepter",
         rejectAll: "Refuser le reste",
         acceptAll: "Accepter le reste",
         aiNotSetUp: "L’IA n’est pas encore configurée. Ouvrez Paramètres → IA et choisissez un service.",

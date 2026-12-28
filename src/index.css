@@ -1517,7 +1517,9 @@ html.touch ::-webkit-scrollbar-thumb {
 .title-folder { display: none; min-width: 0; overflow: hidden; max-width: 14vw; flex-shrink: 4; gap: 7px; }
 .title-brand { display: none; width: 20px; height: 20px; margin-inline: 4px; }
 .title-edited, .title-hint { display: none; font-size: 12px; color: var(--text-muted); }
-.title-edited { font-style: italic; max-width: 112px; }
+/* CHROME-15. Let the last italic glyph overhang its advance without
+   clipping it at the edge of the ellipsis box. */
+.title-edited { font-style: italic; padding-inline-end: 0.25em; max-width: 112px; }
 .title-edited[aria-hidden="true"] { visibility: hidden; }
 .title-rule { display: none; width: 1px; height: 18px; flex: none; margin-inline: 4px; background: var(--border); }
 
@@ -2675,22 +2677,42 @@ html.mobile .ai-composer {
   color: inherit !important;
 }
 
-/* Per-change accept / reject controls inside a deleted chunk */
+/* AI-43. The merge theme positions these over the text. Give each change
+   its own row, including insertions that have no deleted lines. Measure
+   inside the gutter since a 20% split can leave just 50px for the row. */
 .cm-editor .cm-deletedChunk .cm-chunkButtons {
+  position: static !important;
+  display: flex;
+  flex-wrap: wrap;
+  container: change-actions / inline-size;
+  margin-inline: -2px;
+  padding-block: 2px;
   gap: 4px;
 }
 
 .cm-editor .cm-deletedChunk .cm-chunkButtons button {
   font-family: var(--font-body);
   font-size: 12px;
+  min-width: 0;
+  max-width: 100%;
   min-height: 24px;
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin: 0;
   padding: 3px 8px;
   border-radius: var(--radius-sm);
   color: var(--bg-primary);
   background-color: var(--text-primary);
   transition: transform 0.1s ease;
+}
+
+@container change-actions (max-width: 124px) {
+  .cm-editor .cm-deletedChunk .cm-chunkButtons button {
+    flex: 1 1 100%;
+    padding-inline: 2px;
+  }
 }
 
 .cm-editor .cm-deletedChunk .cm-chunkButtons button:hover {

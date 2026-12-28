@@ -383,16 +383,57 @@ describe("AI review editing boundaries", () => {
     it("applies the resolved text as one undoable change", async () => {
         const { undo } = await import("@codemirror/commands");
         const onReviewResolve = vi.fn();
+        const onChange = vi.fn();
         const { container } = render(
-            <CodeEditor content="mine" reviewDoc="accepted" onChange={vi.fn()} onReviewResolve={onReviewResolve} />,
+            <CodeEditor content="mine" reviewDoc="accepted" onChange={onChange} onReviewResolve={onReviewResolve} />,
         );
         const view = mountedEditor(container);
         fireEvent.click(await screen.findByRole("button", { name: /^Accept (all|remaining)/i }));
         expect(onReviewResolve).toHaveBeenCalledWith("accepted");
+        expect(onChange).toHaveBeenCalledExactlyOnceWith("accepted");
         expect(view.state.doc.toString()).toBe("accepted");
         act(() => { expect(undo(view)).toBe(true); });
         expect(view.state.doc.toString()).toBe("mine");
         expect(undo(view)).toBe(false);
+    });
+
+    it("resolves only the clicked change and accepts keyboard activation (AI-43)", async () => {
+        const { undo, redo } = await import("@codemirror/commands");
+        const middle = "unchanged\n".repeat(6);
+        const original = "old one\n" + middle + "old two\n";
+        const proposal = "new one\n" + middle + "new two\n";
+        const accepted = "new one\n" + middle + "old two\n";
+        const props = { reviewDoc: proposal, onReviewResolve: vi.fn(), onChange: vi.fn() };
+        const { container, rerender } = render(<CodeEditor content={original} {...props} />);
+        const view = mountedEditor(container);
+        const buttons = await screen.findAllByRole("button", { name: "Accept" });
+        expect(buttons).toHaveLength(2);
+        const first = buttons[0];
+        expect(first).toHaveAttribute("type", "button");
+        expect(first.tabIndex).toBe(0);
+        fireEvent.mouseDown(first, { button: 2 });
+        fireEvent.click(first, { button: 2 });
+        fireEvent.mouseDown(first, { button: 0 });
+        expect(props.onChange).not.toHaveBeenCalled();
+        fireEvent.click(first, { detail: 1 });
+        expect(props.onChange).toHaveBeenCalledExactlyOnceWith(accepted);
+        expect(props.onReviewResolve).not.toHaveBeenCalled();
+
+        rerender(<CodeEditor content={accepted} {...props} />);
+        const reject = screen.getByRole("button", { name: "Reject" });
+        act(() => { reject.focus(); });
+        // Enter and Space activate a button without a preceding mousedown.
+        fireEvent.click(reject, { detail: 0 });
+        expect(view.contentDOM).toHaveFocus();
+        await waitFor(() => expect(props.onReviewResolve).toHaveBeenCalledExactlyOnceWith(accepted));
+        expect(view.contentDOM).toHaveFocus();
+        expect(props.onChange).toHaveBeenCalledExactlyOnceWith(accepted);
+        expect(view.state.doc.toString()).toBe(accepted);
+        act(() => { expect(undo(view)).toBe(true); });
+        expect(view.state.doc.toString()).toBe(original);
+        act(() => { expect(redo(view)).toBe(true); });
+        expect(view.state.doc.toString()).toBe(accepted);
+        expect(props.onChange.mock.calls).toEqual([[accepted], [original], [accepted]]);
     });
 
     it("keeps the first accepted chunk when rejecting the remaining changes", async () => {

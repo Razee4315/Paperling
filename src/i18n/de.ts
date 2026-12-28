@@ -1072,6 +1072,8 @@ const de: Dict = {
         splitTitle: "Zum Ändern der Größe ziehen oder die Pfeiltasten drücken. Zum Zurücksetzen doppelklicken oder die Eingabetaste drücken.",
         reviewTitle: "Von der KI vorgeschlagene Änderungen",
         reviewHint: "unten einzeln oder alle auf einmal annehmen oder ablehnen:",
+        rejectChange: "Ablehnen",
+        acceptChange: "Annehmen",
         rejectAll: "Übrige ablehnen",
         acceptAll: "Übrige annehmen",
         aiNotSetUp: "Die KI ist noch nicht eingerichtet. Öffnen Sie Einstellungen → KI und wählen Sie einen Dienst.",

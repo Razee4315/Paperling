@@ -1072,6 +1072,8 @@ const es: Dict = {
         splitTitle: "Arrastra o usa las flechas para cambiar el tamaño. Haz doble clic o pulsa Intro para restablecerlo.",
         reviewTitle: "Cambios sugeridos por la IA",
         reviewHint: "acéptalos o recházalos uno a uno abajo, o todos a la vez:",
+        rejectChange: "Rechazar",
+        acceptChange: "Aceptar",
         rejectAll: "Rechazar los restantes",
         acceptAll: "Aceptar los restantes",
         aiNotSetUp: "La IA aún no está configurada. Abre Configuración → IA y elige un servicio.",

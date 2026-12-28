@@ -898,8 +898,12 @@ function CodeEditorImpl({
                     };
                 }
                 const value = update.state.doc.toString();
-                lastEmittedRef.current = value;
-                onChangeRef.current?.(value);
+                // AI-43. Restoring the undo history can replay a change that
+                // was already sent to the preview when its chunk was accepted.
+                if (value !== lastEmittedRef.current) {
+                    lastEmittedRef.current = value;
+                    onChangeRef.current?.(value);
+                }
             }
             if (update.selectionSet || update.docChanged) {
                 const head = update.state.selection.main.head;
@@ -1682,7 +1686,9 @@ function CodeEditorImpl({
         const liveVim = liveSettingsRef.current.vimMode && vimModCache;
         appliedCompsRef.current.vimMode = !!liveVim;
         effects.push(vimCompRef.current.reconfigure(liveVim ? vimExtension(liveVim) : []));
-        lastEmittedRef.current = final;
+        // A real change must reach the update listener before it is marked
+        // as emitted, including when accepting all remaining chunks at once.
+        if (!changes) lastEmittedRef.current = final;
         view.dispatch({ effects, ...(changes ? {
             changes,
             annotations: isolateHistory.of("full"),
@@ -1732,7 +1738,29 @@ function CodeEditorImpl({
                 changes: { from: 0, to: view.state.doc.length, insert: reviewDoc },
                 effects: mergeCompRef.current.reconfigure([
                     reviewLock,
-                    mod.unifiedMergeView({ original: base.state.doc.toString() }),
+                    mod.unifiedMergeView({
+                        original: base.state.doc.toString(),
+                        // AI-43. The default controls act on mousedown alone.
+                        // Keep the pointer from moving the caret, and let Enter,
+                        // Space and assistive clicks take the same action once.
+                        mergeControls(kind, action) {
+                            const button = document.createElement("button");
+                            button.type = "button";
+                            button.name = kind;
+                            button.textContent = tr(kind === "accept" ? "editor.acceptChange" : "editor.rejectChange");
+                            button.onmousedown = (event) => { if (event.button === 0) event.preventDefault(); };
+                            button.onclick = (event) => {
+                                if (event.button !== 0 || !current() || !view.dom.contains(button)) return;
+                                const focused = document.activeElement === button;
+                                action(event);
+                                // Consuming the widget removes its focused button.
+                                if (focused && current() && document.activeElement === document.body) {
+                                    view.contentDOM.focus({ preventScroll: true });
+                                }
+                            };
+                            return button;
+                        },
+                    }),
                 ]),
             });
             setReviewActive(true);

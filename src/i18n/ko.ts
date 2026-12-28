@@ -1056,6 +1056,8 @@ const ko: Dict = {
         splitTitle: "드래그하거나 화살표 키로 크기를 조절하세요. 두 번 클릭하거나 Enter 키를 누르면 초기화됩니다.",
         reviewTitle: "AI가 제안한 변경",
         reviewHint: "아래에서 하나씩, 또는 한꺼번에 수락하거나 거부하세요:",
+        rejectChange: "거부",
+        acceptChange: "수락",
         rejectAll: "나머지 거부",
         acceptAll: "나머지 수락",
         aiNotSetUp: "AI가 아직 설정되지 않았습니다. 설정 → AI에서 서비스를 선택하세요.",

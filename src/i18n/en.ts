@@ -1117,6 +1117,8 @@ const en = {
         splitTitle: "Drag or use arrow keys to resize. Double-click or press Enter to reset.",
         reviewTitle: "AI suggested changes",
         reviewHint: "accept or reject each below, or all at once:",
+        rejectChange: "Reject",
+        acceptChange: "Accept",
         rejectAll: "Reject remaining",
         acceptAll: "Accept remaining",
         aiNotSetUp: "AI isn't set up yet. Open Settings → AI and pick a service.",

@@ -483,7 +483,17 @@ async function desktop(page) {
     await button(page, saveNow).waitFor();
     await editorText(page, change);
     await verifyDisk(page, note, external);
-    await capture(page, "conflict-deferred", { copyBytes, originalBytes });
+    const edited = page.locator('.title-edited[aria-hidden="false"]');
+    await edited.waitFor();
+    const titleInk = await edited.evaluate(async (el) => {
+        await document.fonts.ready;
+        const ctx = document.createElement("canvas").getContext("2d");
+        const style = getComputedStyle(el);
+        ctx.font = [style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily].join(" ");
+        return { right: ctx.measureText(el.textContent).actualBoundingBoxRight, available: el.clientWidth };
+    });
+    assert.ok(titleInk.right > 0 && titleInk.right <= titleInk.available, "The italic Edited label must fit");
+    await capture(page, "conflict-deferred", { copyBytes, originalBytes, titleInk });
     await page.evaluate(() => window.__fakefs.emit("tauri://close-requested", null));
     await cancelClose(page, change);
     await verifyDisk(page, note, external);
@@ -758,12 +768,23 @@ async function tabs(page) {
 }
 
 async function settings(page) {
+    async function checkAppearance() {
+        const label = page.locator(".settings-destination").getByText("Appearance", { exact: true });
+        const rows = await label.evaluate(async (el) => {
+            await document.fonts.ready;
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return range.getClientRects().length;
+        });
+        assert.equal(rows, 1, "Keep the English Appearance label on one line");
+    }
     await page.goto(base + query);
     await button(page, "Reader mode").waitFor();
     await page.keyboard.press("ControlOrMeta+,");
     const search = page.getByLabel("Search settings", { exact: true });
     await search.fill("autosave");
     await page.getByRole("switch", { name: "Autosave", exact: true }).waitFor();
+    await checkAppearance();
     await capture(page, "settings-compact");
     await search.fill("keyboard");
     await page.keyboard.press("Escape");
@@ -773,7 +794,11 @@ async function settings(page) {
         .getByRole("region", { name: "Appearance", exact: true }).waitFor();
     assert.equal(await search.inputValue(), "");
     await focused(search);
+    await checkAppearance();
     await capture(page, "settings-cleared");
+    await page.setViewportSize({ width: 480, height: 384 });
+    await checkAppearance();
+    await capture(page, "settings-minimum");
     await page.keyboard.press("Escape");
     await search.waitFor({ state: "hidden" });
 }
@@ -1373,6 +1398,18 @@ async function reviewAI(page, split = false) {
     const rejectBox = await bounds(reject, { minimum: 24 });
     const acceptBox = await bounds(accept, { minimum: 24 });
     assert.ok(acceptBox.left >= rejectBox.right || acceptBox.top >= rejectBox.bottom);
+    // AI-43. The bulk actions fit even when the individual controls were
+    // clipped behind the gutter. This fixture always produces one change.
+    const pane = page.locator("main [data-split-left]");
+    const group = pane.locator(".cm-deletedChunk .cm-chunkButtons");
+    const acceptOne = button(group, "Accept");
+    const rejectOne = button(group, "Reject");
+    const paneBox = await bounds(pane, { hit: false });
+    const acceptChange = await bounds(acceptOne, { minimum: 24, parent: paneBox });
+    const rejectChange = await bounds(rejectOne, { minimum: 24, parent: paneBox });
+    assert.ok(rejectChange.left >= acceptChange.right || rejectChange.top >= acceptChange.bottom,
+        "Per-change controls must not overlap");
+    assert.equal(await group.getByRole("button").count(), 2);
     const trace = await page.evaluate(() => window.__fakefs.log);
     assert.ok(trace.some(({ cmd }) => cmd === "ai_request"));
     assert.ok(!JSON.stringify(trace).includes(prompt));
@@ -1382,7 +1419,7 @@ async function reviewAI(page, split = false) {
         assert.ok(Math.max(acceptBox.right, rejectBox.right) <= currentPanel.left + 1,
             "Keep both review actions clear of the AI panel");
     }
-    await capture(page, prefix + "-review", { rejectBox, acceptBox });
+    await capture(page, prefix + "-review", { rejectBox, acceptBox, acceptChange, rejectChange });
     await reject.click();
     await reject.waitFor({ state: "hidden" });
     await page.waitForFunction((proposal) => [...document.querySelectorAll(".cm-content")].some((editor) =>
@@ -1390,6 +1427,36 @@ async function reviewAI(page, split = false) {
         !editor.innerText.includes(proposal)), proposal);
     await button(page, "Saved").waitFor();
     await capture(page, prefix + "-rejected", { bytes: await verifyDisk(page, ideas, original) });
+
+    if (!split) return;
+    // Keep the full-panel rejection above and exercise native keyboard
+    // activation separately. Each review must leave the file untouched.
+    const editor = pane.locator(".cm-content:visible");
+    for (const action of ["reject", "accept"]) {
+        await panel.getByRole("textbox", { name: "Describe the change…" }).fill(prompt);
+        await button(panel, "Send").click();
+        await acceptOne.waitFor();
+        await editorText(page, proposal);
+        await acceptOne.focus();
+        if (action === "reject") {
+            await page.keyboard.press("Tab");
+            await focused(rejectOne);
+            await page.keyboard.press("Enter");
+        } else {
+            await page.keyboard.press("Space");
+        }
+        await reject.waitFor({ state: "hidden" });
+        await focused(editor);
+        if (action === "accept") {
+            await button(page, saveNow).waitFor();
+            await editorText(page, proposal);
+            await page.keyboard.press("ControlOrMeta+z");
+        }
+        await button(page, "Saved").waitFor();
+        await editorText(page, "Build a better");
+        assert.ok(!(await editor.innerText()).includes(proposal));
+        await verifyDisk(page, ideas, original);
+    }
 }
 
 async function center(locator) {

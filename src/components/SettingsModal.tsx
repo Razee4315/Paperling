@@ -875,6 +875,12 @@ export function SettingsModal({ isOpen, onClose, coveredByConflict = false, init
     });
     if (!isOpen) return null;
 
+    // SET-17. In the 144px desktop rail leave room for Appearance and its
+    // search dot. Move the Editor shortcuts with the label, keeping the
+    // search field, phone layout and wrapping for longer translations.
+    const navPadding = IS_MOBILE ? "px-2" : "px-1 sm:px-2";
+    const sectionSpacing = IS_MOBILE ? "px-3 gap-2" : "px-2 gap-1 sm:px-3 sm:gap-2";
+    const jumpPadding = IS_MOBILE ? "px-2" : "pr-2 sm:pl-2";
     const groupLinks = !filter.trim() && (
         <div role="group" aria-label={t("settings.sectionEditor")} className="settings-jumps">
             {editorGroups.map((group) => (
@@ -886,7 +892,7 @@ export function SettingsModal({ isOpen, onClose, coveredByConflict = false, init
                         setSection("editor");
                         setJumpGroup(group);
                     }}
-                    className="rounded-[var(--radius-sm)] text-left px-2 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:-outline-offset-2"
+                    className={`rounded-[var(--radius-sm)] text-left ${jumpPadding} py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:-outline-offset-2`}
                 >
                     {t(`settings.${group}`)}
                 </button>
@@ -939,7 +945,7 @@ export function SettingsModal({ isOpen, onClose, coveredByConflict = false, init
                             className="min-h-8 min-w-0 w-full px-2 py-1 text-sm bg-[var(--bg-input)] border border-[var(--border)] rounded-[var(--radius-md)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                         />
                     </div>
-                    <nav aria-label={t("settings.title")} className="flex-1 p-2 overflow-y-auto">
+                    <nav aria-label={t("settings.title")} className={`flex-1 py-2 ${navPadding} overflow-y-auto`}>
                         {visibleSections.map((s) => (
                             <Fragment key={s.id}>
                                 <button
@@ -954,7 +960,7 @@ export function SettingsModal({ isOpen, onClose, coveredByConflict = false, init
                                     aria-current={section === s.id ? "true" : undefined}
                                     title={hits.has(s.id) && section !== s.id ? t("settings.moreMatches") : undefined}
                                     aria-description={hits.has(s.id) && section !== s.id ? t("settings.moreMatches") : undefined}
-                                    className={`settings-destination w-full flex items-center gap-2 px-3 py-2 text-sm text-left rounded-[var(--radius-md)] transition-colors ${section === s.id
+                                    className={`settings-destination w-full flex items-center ${sectionSpacing} py-2 text-sm text-left rounded-[var(--radius-md)] transition-colors ${section === s.id
                                         ? "text-[var(--text-primary)] font-semibold"
                                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                         }`}
