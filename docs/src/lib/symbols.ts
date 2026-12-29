@@ -9,6 +9,21 @@ export interface Mark {
   d: string;
 }
 export const marks = {
+  // WEB-55. Link brackets fly apart, so each needs its own outline and centre.
+  openBracket: {
+    text: "[",
+    w: 371,
+    h: 921,
+    y: 161,
+    d: "M371 921H139Q16 921 16 797V200Q16 70 0 10Q72 0 124 0H298Q371 0 371 129Q371 167 362 202H230V718H299Q371 718 371 838Z",
+  },
+  closeBracket: {
+    text: "]",
+    w: 371,
+    h: 921,
+    y: 161,
+    d: "M0 0H232Q355 0 355 124V721Q355 851 371 911Q299 921 247 921H73Q0 921 0 792Q0 754 9 719H141V203H72Q0 203 0 83Z",
+  },
   hash: {
     text: "#",
     w: 588,

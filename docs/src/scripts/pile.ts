@@ -1,66 +1,96 @@
+import type Matter from "matter-js";
 import type { Body, Constraint } from "matter-js";
 import { gsap, preference } from "./motion";
-import { marks, type MarkName } from "../lib/symbols";
+import { marks } from "../lib/symbols";
+import { flight, GRAVITY, STEP, stepsTo, type Drop } from "../lib/burst";
 
-export type Tone = "cream" | "cyan" | "ember";
-export interface Drop {
-  mark: MarkName;
-  tone: Tone;
-  /** Centre of the mark, in pixels from the host's top-left corner. */
-  x: number;
-  y: number;
-  /** Pixels per em. */
-  size: number;
-  /** Turning and sideways speed as it lets go. */
-  spin?: number;
-  push?: number;
-  /** Lets go flat and drifts so that it lands at this x, at this y. */
-  aim?: { x: number; y: number };
-}
 interface Piece {
   body: Body;
   el: SVGSVGElement;
 }
-const STEP = 1000 / 60;
 const SVG = "http://www.w3.org/2000/svg";
 
-function draw({ mark, tone, size }: Drop) {
+function draw({ mark, tone, size, startScale }: Drop) {
   const { w, h, d } = marks[mark];
   const el = document.createElementNS(SVG, "svg");
   el.setAttribute("class", "mark piece");
+  el.dataset.mark = mark;
   el.dataset.tone = tone;
   el.setAttribute("viewBox", `0 0 ${w} ${h}`);
   el.style.width = `${(w * size) / 1000}px`;
   el.style.height = `${(h * size) / 1000}px`;
+  const art = document.createElementNS(SVG, "g");
   for (const name of ["edge", "face"]) {
     const path = document.createElementNS(SVG, "path");
     path.setAttribute("class", name);
     path.setAttribute("d", d);
-    el.append(path);
+    art.append(path);
+  }
+  el.append(art);
+  // Small inline marks grow into readable pieces. Transform the artwork
+  // inside the SVG so this doesn't scale the distance travelled as well.
+  if (startScale < 1) {
+    art.style.transformOrigin = "center";
+    art.animate(
+      [{ transform: `scale(${startScale})` }, { transform: "scale(1)" }],
+      {
+        duration: 170,
+        easing: "cubic-bezier(0.23, 1.5, 0.42, 1)",
+      },
+    );
   }
   return el;
 }
 
+// WEB-55. On touch, let the marks fall once without loading Matter or
+// adding drag handlers. Every animation owns its own cleanup.
+export function scatter(host: HTMLElement, drops: Drop[]) {
+  const { clientWidth, clientHeight } = host;
+  for (const drop of drops) {
+    const { frames, duration } = flight(drop, clientWidth, clientHeight);
+    const el = draw(drop);
+    host.append(el);
+    const animation = el.animate(frames, { duration, fill: "both" });
+    animation.onfinish = animation.oncancel = () => el.remove();
+  }
+}
+
 // WEB-32: Markdown marks that fall, come to rest and can be thrown. The marks are DOM
 // nodes, so they stay sharp and grabbable. The loop stops once everything rests.
-export async function createPile(host: HTMLElement) {
-  const { default: Matter } = await import("matter-js");
+export function createPile(
+  matter: typeof Matter,
+  host: HTMLElement,
+  stage: HTMLElement,
+  buddy: SVGSVGElement,
+  bonk: () => void,
+) {
   const { Engine, Bodies, Body, Composite, Constraint, Sleeping, Events } =
-    Matter;
+    matter;
   const engine = Engine.create({ enableSleeping: true });
-  engine.gravity.y = 1.5;
+  engine.gravity.y = GRAVITY;
   const pieces: Piece[] = [];
   let width = host.clientWidth;
   let height = host.clientHeight;
+  let grabTop = stage.offsetTop;
   let ground: Body[] = [];
-  const props: { body: Body; hit: () => void }[] = [];
+  let head: Body;
   let running = false;
   let spare = 0;
 
   function walls() {
     Composite.remove(engine.world, ground);
     const still = { isStatic: true, friction: 0.9 };
+    // Measure the untransformed mascot, including when it's still rising.
+    // Its actual head starts 6.5% below the top edge of the SVG.
+    head = Bodies.rectangle(
+      width / 2,
+      height - buddy.clientHeight * 0.435,
+      buddy.clientWidth * 0.7,
+      buddy.clientHeight,
+      { isStatic: true, restitution: 0.5, chamfer: { radius: 16 } },
+    );
     ground = [
+      head,
       Bodies.rectangle(-60, height / 2 - 1500, 120, height + 4000, still),
       Bodies.rectangle(
         width + 60,
@@ -79,6 +109,13 @@ export async function createPile(host: HTMLElement) {
     for (const { body, el } of pieces) {
       const { x, y } = body.position;
       el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%) rotate(${body.angle}rad)`;
+      // WEB-55. Paint in front of the links, but never steal a click or a
+      // text selection. Only a mark entirely below the copy can be picked up.
+      const belowCopy = body.bounds.min.y >= grabTop;
+      el.toggleAttribute("data-grab", belowCopy);
+      // Let overlapping fragments clear the text on their original arcs
+      // before they can knock each other off course or pile up together.
+      if (belowCopy) body.collisionFilter.group = 0;
     }
   }
   function tick(_: number, delta: number) {
@@ -106,12 +143,11 @@ export async function createPile(host: HTMLElement) {
   }
 
   Events.on(engine, "collisionStart", ({ pairs }) => {
-    for (const { bodyA, bodyB } of pairs)
-      for (const { body, hit } of props)
-        if (body === bodyA || body === bodyB) {
-          const other = body === bodyA ? bodyB : bodyA;
-          if (other.speed > 5) hit();
-        }
+    for (const { bodyA, bodyB } of pairs) {
+      if (head !== bodyA && head !== bodyB) continue;
+      const other = head === bodyA ? bodyB : bodyA;
+      if (other.speed > 5) bonk();
+    }
   });
 
   function add(drop: Drop) {
@@ -127,27 +163,25 @@ export async function createPile(host: HTMLElement) {
         friction: 0.55,
         frictionAir: 0.008,
         density: 0.0012,
+        collisionFilter: { group: -1 },
         chamfer: { radius: Math.min(w, h) * k * 0.18 },
       },
     );
-    let push = drop.push ?? 0;
-    if (drop.aim) {
-      // Matter moves gravity.y * gravity.scale * step² pixels further every step.
-      const pull = engine.gravity.y * engine.gravity.scale * STEP * STEP;
-      const steps = Math.sqrt((2 * Math.max(drop.aim.y - drop.y, 1)) / pull);
-      push = (drop.aim.x - drop.x) / steps;
+    let push = drop.push;
+    if (drop.hat) {
+      const steps = stepsTo(drop, head.bounds.min.y - (h * k) / 2);
+      push = (head.position.x - drop.x) / Math.max(1, steps);
+      body.frictionAir = 0;
       body.restitution = 0.12;
       body.friction = 1;
     }
-    Body.setAngularVelocity(body, drop.spin ?? 0);
-    Body.setVelocity(body, { x: push, y: 0 });
+    Body.setAngularVelocity(body, drop.spin);
+    Body.setVelocity(body, { x: push, y: -drop.lift });
     const piece = { body, el: draw(drop) };
     pieces.push(piece);
     host.append(piece.el);
     Composite.add(engine.world, body);
     grab(piece);
-    paint();
-    start();
   }
 
   // Pick up and throw.
@@ -192,7 +226,7 @@ export async function createPile(host: HTMLElement) {
     }
     if (e.pointerType !== "mouse" || !pieces.length) return;
     const { x, y } = local(e);
-    if (y < 0 || y > height) return;
+    if (y < grabTop || y > height) return;
     // Brushing past the pile stirs it a little.
     for (const { body } of pieces) {
       const reach = Math.hypot(body.position.x - x, body.position.y - y);
@@ -213,6 +247,7 @@ export async function createPile(host: HTMLElement) {
   };
   addEventListener("pointerup", release);
   addEventListener("pointercancel", release);
+  addEventListener("blur", release);
   // The physics loop is on the ticker, independent of the paused timeline.
   preference.addEventListener("change", () => {
     if (preference.matches) {
@@ -221,43 +256,34 @@ export async function createPile(host: HTMLElement) {
     } else start();
   });
 
-  new ResizeObserver(() => {
+  const resize = new ResizeObserver(() => {
     const wide = host.clientWidth;
     const tall = host.clientHeight;
-    // Phone toolbars change the height by a few pixels on every scroll.
-    if (wide === width && Math.abs(tall - height) < 90) return;
+    grabTop = stage.offsetTop;
+    if (!wide || !tall) return;
+    // Keep a resting pile on the floor, but preserve the relative height
+    // of a flying piece when a shorter window would push it above the hero.
     for (const { body } of pieces)
       Body.setPosition(body, {
         x: (body.position.x / width) * wide,
-        y: body.position.y + tall - height,
-      });
-    for (const { body } of props)
-      Body.setPosition(body, {
-        x: (body.position.x / width) * wide,
-        y: body.position.y + tall - height,
+        y: body.isSleeping
+          ? body.position.y + tall - height
+          : (body.position.y / height) * tall,
       });
     width = wide;
     height = tall;
     walls();
     rouse();
-  }).observe(host);
+  });
+  resize.observe(host);
+  resize.observe(stage);
+  resize.observe(buddy);
 
   return {
-    add,
-    /** A still thing the marks bounce off, such as the mascot. */
-    obstacle(
-      box: { x: number; y: number; w: number; h: number },
-      hit: () => void,
-    ) {
-      const body = Bodies.rectangle(
-        box.x + box.w / 2,
-        box.y + box.h / 2,
-        box.w,
-        box.h,
-        { isStatic: true, restitution: 0.5, chamfer: { radius: 16 } },
-      );
-      props.push({ body, hit });
-      Composite.add(engine.world, body);
+    launch(drops: Drop[]) {
+      drops.forEach(add);
+      paint();
+      start();
     },
   };
 }
