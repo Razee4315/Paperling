@@ -1682,11 +1682,79 @@ async function reducedMotion(page) {
     }), "Reduced motion left the mascot outside its section");
 }
 
-// WEB-46. A touch visitor with motion enabled should get the usable
-// headline immediately and still be able to start the Markdown demo.
-async function touchHome(page) {
+// WEB-55. Step the live intro to inspect its short wind-up and release,
+// independent of the runner's screenshot speed or font cache.
+async function heroBurst(page) {
+    const start = Date.now();
+    await page.clock.install({ time: start });
+    await page.clock.pauseAt(start + 1000);
     await page.goto(base);
+    await page.locator("html.motion.live").waitFor({ state: "attached" });
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    const hero = page.locator("#top");
+    const read = () => hero.evaluate((section) => {
+        const links = [...section.querySelectorAll(".hero-actions a")];
+        const text = [section.querySelector("h1"), section.querySelector("p"),
+            ...links.map((link) => link.querySelector(".label"))];
+        const pieces = [...section.querySelectorAll(".piece")];
+        return {
+            sources: [text[0], text[1], ...links].map((el) => el.querySelectorAll(".mark").length),
+            shake: text.map((el) => new DOMMatrix(getComputedStyle(el).transform).m41),
+            links: links.flatMap((link) => {
+                const { x, y, width, height } = link.getBoundingClientRect();
+                if (!link.contains(document.elementFromPoint(x + width / 2, y + height / 2)))
+                    throw new Error("A flying mark intercepted " + link.innerText);
+                return [x, y, width, height];
+            }),
+            pieces: pieces.map((piece) => {
+                const { x, y, width, height } = piece.getBoundingClientRect();
+                return { x: x + width / 2, y: y + height / 2, mark: piece.dataset.mark };
+            }),
+        };
+    });
+    const initial = await read();
+    assert.ok(initial.sources.every((count) => count >= 2), "Missing Markdown in a hero line or action");
+    const moved = initial.shake.map(() => false);
+    let frame = initial;
+    for (let i = 0; !frame.pieces.length && i < 80; i++) {
+        await page.clock.runFor(40);
+        frame = await read();
+        assert.deepEqual(frame.links, initial.links, "Intro moved an action");
+        frame.shake.forEach((x, j) => { if (Math.abs(x) > 1) moved[j] = true; });
+    }
+    assert.ok(moved.every(Boolean), "Every line and label should wind up");
+    assert.ok(frame.pieces.length >= initial.sources.reduce((a, b) => a + b, 0));
+    assert.equal(frame.pieces.filter(({ mark }) => mark.endsWith("Bracket")).length, 4);
+    await page.clock.runFor(320);
+    const peak = await read();
+    assert.deepEqual(peak.links, initial.links);
+    assert.ok(Math.min(...peak.pieces.map((p) => p.y)) < Math.min(...frame.pieces.map((p) => p.y)) - 30,
+        "Marks dropped without an upward impulse");
+    const width = page.viewportSize().width;
+    assert.ok(peak.pieces.some((p) => p.x < width * 0.1) && peak.pieces.some((p) => p.x > width * 0.9),
+        "Burst did not reach both sides of the hero");
+    await capture(page, "website-hero-burst", {}, false);
+    // WEB-55. Media changes arrive on the browser's own clock. Let the
+    // layout update on the next frame even if that event arrives late.
+    await page.clock.resume();
+    await reducedMotion(page);
+    assert.ok(await hero.evaluate((section) =>
+        getComputedStyle(section.querySelector(".floor")).visibility === "hidden" &&
+        [...section.querySelectorAll(".word, .phrase, .label, h1, p")].every((el) => {
+            const style = getComputedStyle(el);
+            return style.opacity === "1" && style.transform === "none";
+        })), "Interrupted reveal left faded or displaced text");
+}
+
+// WEB-46. On touch the marks fly just once, without downloading Matter
+// or leaving draggable objects in the way of a tap or scroll.
+async function touchHome(page) {
+    await page.goto(base, { waitUntil: "domcontentloaded" });
+    const flying = page.locator(".hero .piece").first();
+    await flying.waitFor({ state: "attached" });
+    assert.equal(await flying.evaluate((el) => getComputedStyle(el).pointerEvents), "none");
     await page.locator("html.motion.live.clean").waitFor({ state: "attached" });
+    await flying.waitFor({ state: "detached" });
     assert.ok(await page.evaluate(() =>
         matchMedia("(pointer: coarse)").matches &&
         !document.querySelector(".hero .piece") &&
@@ -1810,11 +1878,12 @@ async function site(page, phone) {
         await bounds(links.last());
         assert.equal(await page.locator(".hero .say").evaluate((el) => getComputedStyle(el).opacity), "1");
         assert.ok(await page.locator(".hero .floor").evaluate((floor) => {
-            const actions = document.querySelector(".hero-actions").getBoundingClientRect();
-            return floor.querySelectorAll(".piece").length > 0 &&
-                getComputedStyle(floor).overflowY === "hidden" &&
-                floor.getBoundingClientRect().top >= actions.bottom;
-        }), "Falling symbols must stay below the hero links and text");
+            const hero = floor.closest(".hero");
+            const layer = getComputedStyle(floor);
+            return floor.querySelector(".piece") && layer.pointerEvents === "none" &&
+                Number(layer.zIndex) > Number(getComputedStyle(hero.querySelector(".say")).zIndex) &&
+                floor.offsetTop === 0 && floor.clientHeight === hero.clientHeight && floor.clientWidth === hero.clientWidth;
+        }), "Falling marks must cover the full hero above the copy while links remain clickable");
         await capture(page, "website-keyboard-focus");
         await links.last().blur();
         await center(demo);
@@ -1970,7 +2039,7 @@ async function siteGuides(page) {
         features: "Writing tools for Markdown",
         guide: "Your first note in Paperling",
         compare: "Which editor fits the way you write?",
-        faq: "Good questions. Straight answers.",
+        faq: "Paperling FAQ",
         privacy: "Privacy policy. Your notes stay yours.",
         "open-source": "Small app. Open notebook.",
     };
@@ -2014,7 +2083,13 @@ async function siteGuides(page) {
             assert.equal(await filter.inputValue(), "");
             assert.equal(await page.locator("#toolkit-list .active, #toolkit-list li[hidden]").count(), 0);
             assert.equal(await page.locator("#toolkit-list [data-name]").count(), total);
-            assert.equal((await page.locator("[data-count]").innerText()).trim(), total + " things");
+            assert.equal((await page.locator("[data-count]").innerText()).trim(), total + " features");
+            await filter.fill("zzzzz");
+            const empty = page.locator("[data-empty]");
+            await empty.waitFor();
+            assert.match(await empty.innerText(), /shorter search or suggest a feature/i);
+            await filter.press("Escape");
+            await empty.waitFor({ state: "hidden" });
         }
     }
 }
@@ -2029,7 +2104,7 @@ async function smallSite(page) {
     const actions = page.locator(".hero-actions");
     const buddy = page.locator(".hero .buddy");
     const links = await actions.locator("a").all();
-    assert.equal(links.length, 2, "Both Download and Try it here must be accessible");
+    assert.equal(links.length, 2, "Both Download and Try the demo must be accessible");
     assert.ok(await fits());
     assert.ok((await actions.boundingBox()).y + (await actions.boundingBox()).height <= (await buddy.boundingBox()).y + 1,
         "Hero links overlap the mascot");
@@ -2079,6 +2154,7 @@ try {
         await scenario("compact-ai", 400, 760, reviewAI, { ai: true });
         await scenario("split-ai", 880, 640, (page) => reviewAI(page, true), { ai: true });
     } else {
+        await scenario("hero-burst", 1280, 800, heroBurst, { motion: "no-preference" });
         await scenario("public-site", 1280, 800, (page) => site(page, false), { motion: "no-preference" });
         await scenario("public-site-mobile", 375, 760, (page) => site(page, true), { touch: true });
         await scenario("touch-home", 390, 844, touchHome, {

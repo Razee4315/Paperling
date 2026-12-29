@@ -42,7 +42,7 @@ const schema = [
     ],
     offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
     description:
-      "A free, open-source Markdown reader and editor with live preview, math, diagrams, and optional AI.",
+      "Read and edit Markdown files offline with live preview, math and diagrams. Paperling is free and open source.",
   },
 ];
 ---
@@ -68,7 +68,7 @@ const schema = [
       <div>
         <h2>Before you start</h2>
         <a class="text-link" href={url("faq/")}>
-          All questions and answers
+          See all FAQs
         </a>
       </div>
       <Faq items={faqs.slice(0, 5)} />
@@ -76,10 +76,10 @@ const schema = [
     <nav class="more" aria-label="Learn more">
       <a href={url("features/")}>All features</a>
       <a id="compare" href={url("compare/")}>
-        Compare with other editors
+        Compare editors
       </a>
       <a id="open-source" href={url("open-source/")}>
-        Why it exists
+        About Paperling
       </a>
     </nav>
   </section>

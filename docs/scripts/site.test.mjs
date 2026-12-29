@@ -10,6 +10,7 @@ import {
 import { comparisons } from "../src/lib/comparisons.ts";
 import { parseHTML } from "linkedom";
 import { renderNote, sample } from "../src/lib/note.ts";
+import { burst, flight } from "../src/lib/burst.ts";
 import { releaseFiles } from "../../scripts/release-files.mjs";
 import { assetPath, checkDownloads, checkProseSpacing, checkSitemap, requestUrl } from "./verify-site.mjs";
 
@@ -18,6 +19,40 @@ function preview(source) {
   document.body.append(renderNote(document, source));
   return document.body;
 }
+
+test("WEB-55: paired marks split at the source and link brackets fly apart", () => {
+  const source = { x: 600, y: 270, size: 20, mark: "bold", tone: "ember" };
+  const stars = burst(source, 1280);
+  assert.deepEqual(stars.map((piece) => piece.mark), ["star", "star"]);
+  assert.ok(stars[0].x < source.x && stars[1].x > source.x);
+  assert.ok(stars[0].push < 0 && stars[1].push > 0);
+  assert.ok(stars.every(({ size, startScale, lift }) =>
+    size > source.size && Math.abs(startScale * size - source.size) < 0.01 && lift > 0));
+  const hat = burst({ ...source, hat: true }, 1280);
+  assert.deepEqual(hat.map((piece) => piece.mark), ["bold"]);
+  for (const x of [200, 920]) {
+    const [left] = burst({ ...source, x, mark: "openBracket" }, 1280);
+    const [right] = burst({ ...source, x: x + 120, mark: "closeBracket" }, 1280);
+    assert.ok(left.push < 0 && right.push > 0);
+    assert.ok(left.spin < 0 && right.spin > 0);
+  }
+});
+
+test("WEB-55: lightweight arcs rise, stay in the hero and fade at its floor", () => {
+  for (const [width, height] of [[320, 504], [844, 345], [1440, 823]]) {
+    const source = { x: width * 0.14, y: height * 0.25, size: width * 0.05, mark: "hash", tone: "ember" };
+    const [drop] = burst(source, width);
+    const { duration, frames } = flight(drop, width, height);
+    const points = frames.map(({ transform }) =>
+      transform.match(/^translate\(([^p]+)px, ([^p]+)px\)/).slice(1).map(Number));
+    assert.ok(duration > 0 && Number.isFinite(duration));
+    assert.ok(points.every(([x, y]) => x >= 0 && x <= width && y >= 0 && y <= height + 0.01));
+    assert.ok(Math.min(...points.map(([, y]) => y)) < source.y / 2);
+    assert.ok(Math.abs(points.at(-1)[1] - height) < 0.01);
+    assert.equal(frames[0].opacity, 1);
+    assert.equal(frames.at(-1).opacity, 0);
+  }
+});
 
 test("WEB-23: Markdown renders inside the page's heading hierarchy", () => {
   const note = preview(sample);
@@ -97,7 +132,7 @@ test("WEB-03: resolve 404 links at the requested depth and keep screenshots in t
   assert.throws(() => assetPath(new URL("/" + shot, missing)), /Asset base/);
   assert.throws(() => assetPath(new URL("https://example.org/Paperling/" + shot)), /Self-hosted/);
 });
-test("WEB-50: keep spaces around prose links and multi-word controls", () => {
+test("WEB-50 and WEB-56: keep spaces around prose links, controls and Markdown examples", () => {
   function check(html) {
     const { document } = parseHTML(
       `<html><body><article class="prose"><p>${html}</p></article></body></html>`,
@@ -107,6 +142,8 @@ test("WEB-50: keep spaces around prose links and multi-word controls", () => {
   assert.throws(() => check("in<strong>Settings → AI</strong>"), /Missing space before/);
   assert.throws(() => check("<strong>Save a copy…</strong>to keep both"), /Missing space after/);
   assert.throws(() => check('<a href="#android">backup steps</a>before uninstalling'), /Missing space after/);
+  assert.throws(() => check("Use <code>- [ ]</code>for an open task."), /Missing space after/);
+  check("Use <code>- [ ]</code> for an open task.");
   check('Choose <strong>Save a copy…</strong> to keep both. See <a href="#android">backup steps</a>.');
   check("Paper<strong>ling</strong> accepts <strong>Markdown editor</strong>-specific shortcuts.");
 });

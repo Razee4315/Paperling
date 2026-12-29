@@ -3,7 +3,7 @@ import { Image } from "astro:assets";
 import { toolkit } from "../lib/art";
 import { SITE, url } from "../lib/site";
 
-// WEB-10: "what's in the box" is a working command palette, like the app's
+// WEB-10: feature search is a working command palette, like the app's
 // own. Type to filter; the list is plain content, so without JS every item
 // is simply listed.
 const destinations: Record<string, string> = {
@@ -44,8 +44,8 @@ const destinations: Record<string, string> = {
     </svg>
     <input
       type="search"
-      placeholder="Search what's in the box…"
-      aria-label="Filter what's in the box"
+      placeholder="Search features…"
+      aria-label="Search features"
       autocomplete="off"
       spellcheck="false"
       aria-controls="toolkit-list"
@@ -71,14 +71,14 @@ const destinations: Record<string, string> = {
     ))}
   </ul>
   <p class="empty" data-empty hidden>
-    Nothing called “<span data-query></span>” yet.
+    No features match “<span data-query></span>”. Try a shorter search or{" "}
     <a href={SITE.repo + "/issues"} rel="noopener">
-      Suggest it ↗
+      suggest a feature ↗
     </a>
   </p>
   <div class="foot">
     <span data-count aria-live="polite">
-      {toolkit.length} things
+      {toolkit.length} features
     </span>
     <span class="hint" aria-hidden="true" hidden>
       <kbd>↑</kbd> <kbd>↓</kbd> browse · <kbd>Enter</kbd> open · <kbd>Esc</kbd> clear
@@ -297,7 +297,7 @@ const destinations: Record<string, string> = {
       empty.querySelector("[data-query]")!.textContent = input.value.trim();
       count.textContent = q
         ? `${shown} of ${items.length}`
-        : `${items.length} things`;
+        : `${items.length} features`;
       const first = items.findIndex((li) => !li.hidden);
       setActive(q ? first : -1);
     };

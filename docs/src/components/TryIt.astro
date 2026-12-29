@@ -78,7 +78,7 @@ const modes = ["Reader", "Split", "Edit"];
 <section class="try" id="editor" tabindex="-1" aria-labelledby="editor-title" data-field="#fffbf2">
   <div class="inside">
     <header>
-      <h2 id="editor-title">Your turn.</h2>
+      <h2 id="editor-title">Edit this note.</h2>
       <div class="themes" id="themes" role="group" aria-label="Theme">
         {Object.entries(themes).map(([name, colors], i) => (
           <button
@@ -148,8 +148,8 @@ const modes = ["Reader", "Split", "Edit"];
     </div>
     <div class="fine demo-info">
       <p id="local" role="status">
-        This browser demo shows basic Markdown. Links and images stay inactive.
-        Copy your text before leaving the page.
+        Copy your edits before you leave. This demo previews basic Markdown
+        in your browser with links and images disabled.
       </p>
       <span id="demo-count">{sample.length.toLocaleString("en-US")} / 5,000 characters</span>
     </div>

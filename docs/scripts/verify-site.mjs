@@ -30,10 +30,10 @@ export function assetPath(url) {
   return file;
 }
 
-// WEB-50. Astro can remove a line break beside an inline label. Check the
-// rendered paragraphs, leaving single-word fragments and code alone.
+// WEB-50, WEB-56. Astro can remove line breaks beside inline labels, including
+// Markdown examples. Check rendered paragraphs, leaving single-word fragments alone.
 export function checkProseSpacing(document, path) {
-  for (const inline of document.querySelectorAll(".prose p > a, .prose p > strong")) {
+  for (const inline of document.querySelectorAll(".prose p > a, .prose p > strong, .prose p > code")) {
     const label = inline.textContent;
     if (!/\S\s+\S/.test(label)) continue;
     if (/^[a-z]/i.test(label))
@@ -41,7 +41,7 @@ export function checkProseSpacing(document, path) {
         inline.previousSibling?.nodeValue ?? "", /[a-z]$/i,
         `Missing space before “${label}” on ${path}`,
       );
-    if (/[a-z…]$/i.test(label))
+    if (/[a-z…\]]$/i.test(label))
       assert.doesNotMatch(
         inline.nextSibling?.nodeValue ?? "", /^[a-z]/i,
         `Missing space after “${label}” on ${path}`,
