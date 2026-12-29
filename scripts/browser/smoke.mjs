@@ -1726,8 +1726,21 @@ async function touchHome(page) {
     assert.match(instructions, /1\.0\.50[\s\S]+verify every backup[\s\S]+download the APK/i);
     await capture(page, "website-android-download");
 
-    await page.goto(base + "markdown-viewer-android/");
+    // WEB-53. Ordinary backups are useful on every version. Keep them
+    // reachable independently of the older signing-key migration.
+    const general = card.getByRole("link", { name: /Back up your notes/ });
+    await center(general);
+    await general.tap();
+    await page.waitForURL(base + "markdown-viewer-android/#backup");
     const guide = page.locator("article");
+    const backupHeading = guide.locator("#backup");
+    await page.waitForFunction(() => {
+        const box = document.getElementById("backup")?.getBoundingClientRect();
+        return box && box.top >= document.querySelector(".site-header").getBoundingClientRect().bottom &&
+            box.bottom <= innerHeight;
+    });
+    await bounds(backupHeading, { hit: false });
+    await capture(page, "website-android-backup");
     const backup = guide.getByRole("link", { name: "Android backup steps" });
     assert.match(await guide.innerText(), /1\.0\.50[\s\S]+before uninstalling[\s\S]+latest release/i);
     await center(backup);
@@ -2012,7 +2025,7 @@ async function smallSite(page) {
     await bounds(release);
     await capture(page, "website-download-" + suffix);
     await page.locator("#android summary").click();
-    await page.locator("#android[open] a[href]").waitFor();
+    await page.locator("#android[open]").getByRole("link", { name: /Find Android downloads/ }).waitFor();
     await center(page.locator("#android summary"));
     assert.ok(await fits(), "Installer instructions overflow");
     await capture(page, "website-install-" + suffix);

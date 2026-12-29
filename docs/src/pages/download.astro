@@ -26,7 +26,7 @@ const platforms = [
     note: "Choose the package format appropriate for your x86_64 distribution.",
     formats: "amd64.AppImage · amd64.deb · x86_64.rpm",
     steps:
-      "Use a .deb on Debian/Ubuntu or an .rpm on an RPM-based distribution. An AppImage needs executable permission and compatible system libraries.",
+      "Use a .deb on Debian/Ubuntu or an .rpm on an RPM-based distribution. An AppImage needs executable permission and compatible system libraries. If you used a package manager, update through it.",
   },
   {
     name: "Android",
@@ -104,8 +104,11 @@ const platforms = [
             </>
           )}
           <p>{p.steps}</p>
-          {p.name === "macOS" && (
-            <a class="text-link warning-guide" href={warningGuide}>About macOS security warnings ↗</a>
+          {(p.name === "Windows" || p.name === "macOS") && (
+            <a class="text-link warning-guide" href={warningGuide}>{p.name} security warnings&nbsp;↗</a>
+          )}
+          {p.name === "Android" && (
+            <a class="text-link warning-guide" href={url("markdown-viewer-android/#backup")}>Back up your notes&nbsp;↗</a>
           )}
           <a class="text-link" href={SITE.releases}>
             Find {p.name} downloads ↗
@@ -117,7 +120,7 @@ const platforms = [
       <article class="prose">
         <h2>Before your first launch</h2>
         <p>
-          The Windows installer on GitHub is unsigned and the Mac app is
+          The Windows installers on GitHub are unsigned and the Mac app is
           not Apple-notarized. Read{" "}
           <a href={warningGuide}>what to do if your system shows a warning</a>.
           Stop if you cannot verify the source or your system reports a
