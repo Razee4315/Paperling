@@ -1688,9 +1688,13 @@ async function heroBurst(page) {
     const start = Date.now();
     await page.clock.install({ time: start });
     await page.clock.pauseAt(start + 1000);
-    await page.goto(base);
+    // Let the dynamic physics import finish before advancing its timeout.
+    await page.goto(base, { waitUntil: "networkidle" });
     await page.locator("html.motion.live").waitFor({ state: "attached" });
     await page.evaluate(() => document.fonts.ready.then(() => true));
+    // WEB-57. On a cold visit, scripts can load well before Chrome draws
+    // its first frame. Skip that time in one tick, without playing the intro.
+    await page.clock.fastForward(2000);
     const hero = page.locator("#top");
     const read = () => hero.evaluate((section) => {
         const links = [...section.querySelectorAll(".hero-actions a")];
@@ -1713,6 +1717,7 @@ async function heroBurst(page) {
         };
     });
     const initial = await read();
+    assert.equal(initial.pieces.length, 0, "Delayed first paint skipped the wind-up");
     assert.ok(initial.sources.every((count) => count >= 2), "Missing Markdown in a hero line or action");
     const moved = initial.shake.map(() => false);
     let frame = initial;
@@ -1725,6 +1730,9 @@ async function heroBurst(page) {
     assert.ok(moved.every(Boolean), "Every line and label should wind up");
     assert.ok(frame.pieces.length >= initial.sources.reduce((a, b) => a + b, 0));
     assert.equal(frame.pieces.filter(({ mark }) => mark.endsWith("Bracket")).length, 4);
+    assert.ok(await hero.locator(".word, .phrase, .label").evaluateAll((words) =>
+        words.every((word) => Number(getComputedStyle(word).opacity) < 1)),
+        "Text skipped the reveal at launch");
     await page.clock.runFor(320);
     const peak = await read();
     assert.deepEqual(peak.links, initial.links);

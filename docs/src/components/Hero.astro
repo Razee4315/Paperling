@@ -148,6 +148,9 @@ import Icon from "./Icon.astro";
       pal ? Promise.race([import("matter-js").catch(() => undefined), timeout]) : undefined,
       Promise.race([document.fonts.ready, timeout]),
     ]);
+    // WEB-57. The page clock catches up after a delayed first paint. Start
+    // on its next tick so time spent loading can't consume the wind-up.
+    await new Promise<void>((resolve) => gsap.ticker.add(() => resolve(), true));
     if (calm || !root.classList.contains("motion") || root.classList.contains("clean"))
       return finishIntro();
     const pile =
