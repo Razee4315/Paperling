@@ -8,30 +8,82 @@ on:
     paths:
       - "packaging/**"
       - "scripts/update-packaging*.mjs"
+      - "scripts/test-msi-upgrade.ps1"
+      - "scripts/read-windows-msi.ps1"
       - ".github/workflows/check-packages.yml"
   push:
     branches: [main]
     paths:
       - "packaging/**"
       - "scripts/update-packaging*.mjs"
+      - "scripts/test-msi-upgrade.ps1"
+      - "scripts/read-windows-msi.ps1"
       - ".github/workflows/check-packages.yml"
 
 permissions:
   contents: read
 
+concurrency:
+  group: packages-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   manifests:
     runs-on: ubuntu-24.04
     timeout-minutes: 4
+    outputs:
+      upgrade: ${{ steps.packages.outputs.upgrade }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # A PR checkout is a merge. Include its base for the prior version.
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
       - run: node --test scripts/update-packaging.test.mjs
       - name: Compare the five manifests with published asset metadata
+        id: packages
         env:
           GH_TOKEN: ${{ github.token }}
+          PAPERLING_MSI_BASE: ${{ github.event.pull_request.base.sha }}
         run: node scripts/update-packaging.mjs --check
+
+  # INST-09. No installers run on normal app changes or a push after merge.
+  # Use fresh native runners, not a machine with the NSIS setup already installed.
+  upgrade:
+    needs: manifests
+    if: github.event_name == 'pull_request' && needs.manifests.outputs.upgrade != ''
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: windows-latest
+          - arch: arm64
+            os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install, upgrade and remove the public MSI packages
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+          UPGRADE: ${{ needs.manifests.outputs.upgrade }}
+        run: |
+          $plan = $env:UPGRADE | ConvertFrom-Json
+          $paths = @{}
+          foreach ($stage in "previous", "current") {
+              $file = $plan.$stage.($env:ARCH)
+              $paths[$stage] = Join-Path $env:RUNNER_TEMP "$stage.msi"
+              Invoke-WebRequest -Uri $file.url -OutFile $paths[$stage]
+              $actual = (Get-FileHash -LiteralPath $paths[$stage] -Algorithm SHA256).Hash
+              if ($actual -ne $file.hash) { throw "Wrong $stage MSI digest" }
+              Write-Host "Verified $stage $env:ARCH MSI $actual"
+          }
+          ./scripts/test-msi-upgrade.ps1 -Arch $env:ARCH -Previous $paths.previous -Current $paths.current `
+              -FromVersion $plan.previous.version -ToVersion $plan.current.version

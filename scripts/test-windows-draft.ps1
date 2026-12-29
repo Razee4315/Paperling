@@ -16,42 +16,7 @@ if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 
 $exe = Join-Path $env:LOCALAPPDATA "Paperling/paperling.exe"
 if (Test-Path -LiteralPath $exe) { throw "Expected a clean runner without Paperling installed" }
 
-# Windows Installer exposes indexed properties through IDispatch. Open the
-# database read-only so none of the MSI's installation actions can run.
-function Get-MsiMember($Object, $Name, [object[]]$Parameters = @()) {
-    $Object.GetType().InvokeMember($Name, "GetProperty,InvokeMethod", $null, $Object, $Parameters)
-}
-
-function Test-PaperlingMsi([string]$Path, $Arch, $Config) {
-    $installer = New-Object -ComObject WindowsInstaller.Installer
-    $summary = Get-MsiMember $installer SummaryInformation @($Path, 0)
-    $template = Get-MsiMember $summary Property 7
-    if (($template -split ";")[0] -ne $Arch) { throw "Wrong MSI platform: $template" }
-
-    $database = Get-MsiMember $installer OpenDatabase @($Path, 0)
-    $view = Get-MsiMember $database OpenView 'SELECT `Property`, `Value` FROM `Property`'
-    Get-MsiMember $view Execute
-    $properties = @{}
-    while ($row = Get-MsiMember $view Fetch) {
-        $properties[(Get-MsiMember $row StringData 1)] = Get-MsiMember $row StringData 2
-    }
-    Get-MsiMember $view Close
-    if ($properties.ProductName -cne $Config.productName -or $properties.ProductVersion -cne $Config.version) {
-        throw "Unexpected MSI product: $($properties.ProductName) $($properties.ProductVersion)"
-    }
-
-    $view = Get-MsiMember $database OpenView 'SELECT `FileName`, `FileSize` FROM `File`'
-    Get-MsiMember $view Execute
-    $found = 0
-    while ($row = Get-MsiMember $view Fetch) {
-        # The long filename can follow the short name and a pipe.
-        if ((Get-MsiMember $row StringData 1) -match '(^|\|)paperling\.exe$' -and
-            (Get-MsiMember $row IntegerData 2) -gt 0) { $found++ }
-    }
-    Get-MsiMember $view Close
-    if ($found -ne 1) { throw "Expected one nonempty paperling.exe in the MSI" }
-    Write-Host "Verified MSI $($Config.version) for $template"
-}
+. "$PSScriptRoot/read-windows-msi.ps1"
 
 # Tauri's bundler patches one UNK marker for NSIS, then restores the
 # portable executable. Model just that change while hashing the ZIP stream.
@@ -109,7 +74,7 @@ $config = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../src-tauri/t
 $prefix = "$($config.productName)_$($config.version)_$Arch"
 $setup = Get-Item -LiteralPath (Join-Path $Dir "$prefix-setup.exe")
 $msi = Get-Item -LiteralPath (Join-Path $Dir "${prefix}_en-US.msi")
-Test-PaperlingMsi $msi.FullName $Arch $config
+$null = Read-PaperlingMsi $msi.FullName $Arch $config.version
 if ($Arch -eq "x64") {
     $portable = Get-Item -LiteralPath (Join-Path $Dir "$prefix-portable.zip")
     $expectedHash = Get-ExpectedPaperlingNsisHash $portable.FullName
