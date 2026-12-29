@@ -71,7 +71,7 @@ import Icon from "./Icon.astro";
   import { calm, gsap, preference, startPage } from "../scripts/motion";
   import { createPile, scatter } from "../scripts/pile";
   import { wake } from "../scripts/mascot";
-  import { burst, type Tone } from "../lib/burst";
+  import { burst, vibration, WINDUP, type Tone } from "../lib/burst";
   import type { MarkName } from "../lib/symbols";
 
   const root = document.documentElement;
@@ -156,90 +156,68 @@ import Icon from "./Icon.astro";
     const pile =
       physics && pal ? createPile(physics.default, host, stage, buddy, pal.bonk) : undefined;
     const wait = Math.max(0, 0.8 - performance.now() / 1000);
-    intro = gsap.timeline({ delay: wait }).addLabel("burst", 0.68);
+    intro = gsap.timeline({ delay: wait })
+      .addLabel("charge", 0.26)
+      .addLabel("burst", "charge+=" + WINDUP);
     if (pal) {
-      intro.to(buddy, { yPercent: 0, duration: 0.7, ease: "back.out(1.2)" }, 0).add(pal.wave, 2.25);
+      intro.to(buddy, { yPercent: 0, duration: 0.96, ease: "sine.inOut" }, 0)
+        .add(pal.wave, "burst+=1.8");
     }
-    // Wind up in shorter, larger beats. Only the labels move inside the
-    // actions, so the pointer and keyboard targets stay where they started.
-    const windup = { duration: 0.54, ease: "power1.in" };
+    // WEB-58. Offset vertical motion by a quarter cycle so the type rocks
+    // through each turn. Only the labels move inside the two fixed links.
+    const across = { duration: WINDUP, ease: vibration };
+    const sway = { duration: WINDUP, ease: (t: number) => vibration(t, Math.PI / 2) };
     intro
+      .set(copy, { "--raw": 1 }, 0)
+      .to(lines, { ...across, x: (i) => i ? 4.8 : 6.5 }, "charge")
+      .to(lines, { ...sway, y: (i) => i ? 1.1 : 1.8 }, "charge")
+      .to(labels, { ...across, x: -2.8 }, "charge")
+      .to(labels, { ...sway, rotation: 1.1 }, "charge")
+      .to(markers, { ...sway, rotation: (i) => i % 2 ? 15 : -15, scale: 1.07 }, "charge")
+      // Ease into the release pose while the marks are still attached.
+      // Leave the phrases at their natural scale so their stars line up
+      // exactly with the foreground artwork on the first frame of flight.
       .to(
-        lines,
+        words,
         {
-          ...windup,
-          keyframes: {
-            x: [0, -1, 2, -3, 4, -5, 6, -7, 7, -6, 0],
-            y: [0, 1, -1, 2, -2, 3, -3, 3, -3, 2, 0],
-            easeEach: "sine.inOut",
-          },
+          yPercent: 4,
+          scaleY: (_, el) => el.classList.contains("phrase") ? 1 : 0.92,
+          opacity: (_, el) => el.classList.contains("label") ? 0.9 : 0.8,
+          duration: 0.28,
+          ease: "sine.inOut",
         },
-        0.14,
+        "burst-=0.28",
       )
-      .to(
-        labels,
-        {
-          ...windup,
-          keyframes: {
-            x: [0, 1, -1, 1, -2, 2, -2, 3, -3, 2, 0],
-            rotation: [0, -1, 1, -1, 2, -2, 2, -2, 0],
-          },
-        },
-        0.14,
-      )
-      .to(
-        markers,
-        {
-          ...windup,
-          keyframes: {
-            rotation: [0, 8, -12, 15, -18, 22, -24, 26, -28, 24, 0],
-            scale: [1, 1.08, 1.19, 1.25, 1],
-          },
-        },
-        0.14,
-      )
-      .to(words, { scaleY: 0.86, yPercent: 7, duration: 0.09, ease: "power2.in" }, "burst-=0.09")
       .add(() => {
         const drops = release();
         if (pile) pile.launch(drops);
         else scatter(host, drops);
         root.classList.add("clean");
       }, "burst")
-      .fromTo(
-        copy,
-        { "--raw": 1 },
-        {
-          "--raw": 0,
-          duration: 0.67,
-          ease: "power3.out",
-          immediateRender: false,
-        },
-        "burst",
-      )
-      // Release the compressed type from the baseline, then let each
-      // word settle in reading order. Keep both action labels legible.
-      .set(
+      .to(copy, { "--raw": 0, duration: 0.94, ease: "sine.inOut" }, "burst")
+      .to(
         words,
         {
-          yPercent: 16,
-          scaleY: 0.72,
-          scaleX: 0.94,
-          opacity: (_, el) => (el.classList.contains("label") ? 0.8 : 0.24),
+          yPercent: -2,
+          scaleY: 1.035,
+          opacity: 1,
+          duration: 0.42,
+          stagger: 0.026,
+          ease: "sine.inOut",
         },
         "burst",
       )
-      .to(words, { opacity: 1, duration: 0.22, stagger: 0.025, ease: "power2.out" }, "burst")
       .to(
         words,
         {
           yPercent: 0,
-          scale: 1,
-          stagger: 0.034,
-          duration: 0.54,
-          ease: "back.out(1.9)",
+          scaleY: 1,
+          duration: 0.5,
+          stagger: 0.026,
+          ease: "sine.inOut",
           clearProps: "transform,opacity",
         },
-        "burst",
+        "burst+=0.42",
       );
     if (!pal) return;
     // A transparent headline can still receive keyboard focus. Hiding it

@@ -24,6 +24,30 @@ export const STEP = 1000 / 60;
 export const GRAVITY = 1.5;
 const pull = GRAVITY * 0.001 * STEP * STEP;
 
+function smoothstep(t: number) {
+  const x = Math.max(0, Math.min(1, t));
+  return x * x * (3 - 2 * x);
+}
+
+// WEB-58. Six continuous oscillations accelerate from 1.25 to 5.4 Hz.
+// The last half-beat eases back to centre with no leftover sideways speed.
+export const WINDUP = 1.8;
+export function vibration(t: number, phase = 0) {
+  const amplitude = smoothstep(t) * (1 - smoothstep((t - 0.91) / 0.09));
+  return amplitude * Math.sin(2 * Math.PI * t * (2.25 + 3.75 * t) + phase);
+}
+
+// Ease into the existing trajectories on both desktop and touch. Integrating
+// a smoothstep speed ramp gives zero initial speed and a seamless handoff
+// to normal gravity, without changing the arc or the mascot's landing spot.
+const LAUNCH_MS = 180;
+export function flightTime(ms: number) {
+  if (ms <= 0) return 0;
+  if (ms >= LAUNCH_MS) return ms - LAUNCH_MS / 2;
+  const t = ms / LAUNCH_MS;
+  return LAUNCH_MS * t * t * t * (1 - t / 2);
+}
+
 // WEB-55. A burst has to read at both the headline and link scale. Send
 // each mark on its own arc, measured from its actual line of text. Limit
 // the rise to its available headroom so it never vanishes behind the nav.
@@ -94,17 +118,24 @@ export function stepsTo(drop: Drop, floor: number) {
 // Sample the same parabola up to the floor, reflecting at the side walls.
 export function flight(drop: Drop, width: number, height: number) {
   const { x, y, size, push, lift, spin } = drop;
-  const steps = stepsTo(drop, height);
+  const duration = stepsTo(drop, height) * STEP + LAUNCH_MS / 2;
   const span = Math.max(1, width - size);
-  const frames = Array.from({ length: 25 }, (_, i) => {
-    const t = (steps * i) / 24;
+  function frame(ms: number) {
+    const t = flightTime(ms) / STEP;
     const distance = Math.abs(x - size / 2 + push * t) % (2 * span);
     const left = size / 2 + Math.min(distance, 2 * span - distance);
     const top = y - lift * t + (pull * t * t) / 2;
     return {
+      offset: ms / duration,
       transform: `translate(${left}px, ${top}px) translate(-50%, -50%) rotate(${spin * t}rad)`,
-      opacity: Math.min(1, (24 - i) / 4),
+      opacity: smoothstep((duration - ms) / 250),
     };
-  });
-  return { frames, duration: steps * STEP };
+  }
+  // Sample the acceleration more closely. The browser can interpolate
+  // the long, gentle parabola with far fewer keyframes.
+  const frames = [];
+  for (let ms = 0; ms < duration; ms += ms < LAUNCH_MS ? STEP / 2 : STEP * 2)
+    frames.push(frame(ms));
+  frames.push(frame(duration));
+  return { frames, duration };
 }

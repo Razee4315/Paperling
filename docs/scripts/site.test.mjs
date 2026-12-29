@@ -10,7 +10,7 @@ import {
 import { comparisons } from "../src/lib/comparisons.ts";
 import { parseHTML } from "linkedom";
 import { renderNote, sample } from "../src/lib/note.ts";
-import { burst, flight } from "../src/lib/burst.ts";
+import { burst, flight, flightTime, STEP, vibration, WINDUP } from "../src/lib/burst.ts";
 import { releaseFiles } from "../../scripts/release-files.mjs";
 import { assetPath, checkDownloads, checkProseSpacing, checkSitemap, requestUrl } from "./verify-site.mjs";
 
@@ -19,6 +19,43 @@ function preview(source) {
   document.body.append(renderNote(document, source));
   return document.body;
 }
+
+test("WEB-58: vibration grows over several beats and releases at rest", () => {
+  assert.ok(WINDUP >= 1.5);
+  for (const phase of [0, Math.PI / 2]) {
+    const wave = Array.from({ length: 601 }, (_, i) => vibration(i / 600, phase));
+    const peak = (i) => Math.max(...wave.slice(i, i + 200).map(Math.abs));
+    assert.ok(peak(0) < 0.3 && peak(200) > peak(0) && peak(400) > 0.9);
+    assert.ok(Math.abs(wave[0]) < 1e-6 && Math.abs(wave.at(-1)) < 1e-6);
+    assert.ok(Math.abs(wave[1]) < 0.002 && Math.abs(wave.at(-2)) < 0.002);
+    // No single 60 Hz frame should reverse from full left to full right.
+    for (let i = 1; i <= 100; i++)
+      assert.ok(Math.abs(vibration(i / 100, phase) - vibration((i - 1) / 100, phase)) < 0.65);
+  }
+});
+
+test("WEB-58: pieces accelerate smoothly from rest into real-time motion", () => {
+  assert.equal(flightTime(-STEP), 0);
+  assert.equal(flightTime(0), 0);
+  let previous = 0;
+  for (let i = 1; i <= 30; i++) {
+    const speed = (flightTime(i * STEP) - flightTime((i - 1) * STEP)) / STEP;
+    assert.ok(speed >= previous - 1e-8 && speed <= 1 + 1e-8);
+    assert.ok(speed - previous < 0.16);
+    previous = speed;
+  }
+  assert.ok(flightTime(STEP) < STEP / 50);
+  assert.ok(Math.abs(previous - 1) < 1e-8);
+  const [drop] = burst({ x: 220, y: 240, size: 60, mark: "hash", tone: "ember" }, 1440);
+  const { frames, duration } = flight(drop, 1440, 820);
+  assert.equal(frames[0].offset, 0);
+  assert.equal(frames.at(-1).offset, 1);
+  assert.ok(frames[1].offset * duration <= STEP);
+  assert.ok(frames.every((frame, i) => i === 0 || frame.offset > frames[i - 1].offset));
+  const xs = frames.slice(0, 4).map(({ transform }) => Number(transform.match(/^translate\(([^p]+)px/)[1]));
+  assert.equal(xs[0], drop.x);
+  assert.ok(xs[0] - xs[1] < 1 && xs[1] - xs[2] < xs[2] - xs[3]);
+});
 
 test("WEB-55: paired marks split at the source and link brackets fly apart", () => {
   const source = { x: 600, y: 270, size: 20, mark: "bold", tone: "ember" };
