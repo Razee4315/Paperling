@@ -9,7 +9,7 @@ import { url } from "../lib/site";
 
 <Base
   title="Getting Started with Paperling: A Markdown Guide"
-  description="Open your first Markdown file in Paperling, try live preview, save a note, and explore math, diagrams, and optional AI at your own pace."
+  description="Write your first Markdown note in Paperling. Add a heading and checklist, preview the result, then save or export the file on desktop or Android."
   path="guide/"
   crumbs={[{ label: "Getting started", path: "guide/" }]}
 >
@@ -18,8 +18,8 @@ import { url } from "../lib/site";
       <Mascot pose="fold" class="heading-art" eager />
       <h1>Your first note in Paperling</h1>
       <p>
-        Write a flight plan, see the formatted page and save a Markdown file.
-        These steps describe the current app. Older releases can differ.
+        Make a checklist for a paper plane test, preview it and save it
+        as a Markdown file.
       </p>
     </header>
     <div class="article-layout">
@@ -36,11 +36,11 @@ import { url } from "../lib/site";
           For unfamiliar files, turn off Settings → Editor → Load remote images
           before you <a href={url("open-md-files/")}>open the file</a>.
         </p>
-        <h2>2. Make a little structure</h2>
+        <h2>2. Add a heading and a checklist</h2>
         <p>
-          Put a space after <code>#</code> for a heading or after a dash for
-          a list. Wrap words in pairs of asterisks for bold text.
-          Paste this example into your new note in Edit.
+          Start a heading with <code>#</code> and a space. Use <code>- [ ]</code>{" "}
+          for an open task and <code>- [x]</code> for a completed one.
+          Switch to Edit and paste this example into your new note.
         </p>
         <div class="example">
           <button id="copy" type="button" hidden>
@@ -49,7 +49,7 @@ import { url } from "../lib/site";
           <span id="copy-status" role="status"></span>
           <pre tabindex="0" role="region" aria-label="Sample Markdown"><code>{sample}</code></pre>
         </div>
-        <h2>3. Find your favorite view</h2>
+        <h2>3. Preview the note</h2>
         <p>
           On desktop, Ctrl+E switches between Reader and Edit. Ctrl+backslash
           opens Split to show the source and{" "}
@@ -66,7 +66,7 @@ import { url } from "../lib/site";
           sizes="(max-width: 760px) 90vw, 730px"
           alt="Paperling in Split view with source on the left and a formatted task list and table on the right."
         />
-        <h2>4. Give it a home</h2>
+        <h2>4. Save your note</h2>
         <p>
           On desktop, press Ctrl+S (Cmd+S on macOS). Choose a folder and
           name your file <code>flight-plan.md</code>. Use Ctrl+Shift+S
@@ -88,7 +88,7 @@ import { url } from "../lib/site";
           Editor first. Keep separate backups because{" "}
           <a href={url("privacy/#storage")}>recovery and history have limits</a>.
         </p>
-        <h2>5. Add only what you need</h2>
+        <h2>5. Try more writing tools</h2>
         <p>
           Try the{" "}
           <a href={url("features/math-and-diagrams/")}>
@@ -100,7 +100,7 @@ import { url } from "../lib/site";
           <a href={url("features/ai-assistant/")}>optional AI</a> is off by default.
           Check what the panel sends before using it with a private note.
         </p>
-        <h2>Taking your document elsewhere</h2>
+        <h2>Print or export your note</h2>
         <p>
           The original stays Markdown. On desktop, you can{" "}
           <a href={url("features/export/")}>print or export to PDF, Word or HTML</a>.
@@ -110,14 +110,11 @@ import { url } from "../lib/site";
           equations or diagrams.
         </p>
         <p>
-          <a href={url("shortcuts/")}>
-            Keep the keyboard shortcut reference handy
-          </a>{" "}
-          while you settle in.
+          <a href={url("shortcuts/")}>See all keyboard shortcuts</a>
         </p>
       </article>
       <aside class="aside-card">
-        <h2>Try it here first</h2>
+        <h2>Try the editor in your browser</h2>
         <p>Change a heading or try bold text in the live example.</p>
         <a class="text-link" href={url() + "#demo"}>
           Open the demo

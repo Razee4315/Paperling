@@ -2039,7 +2039,7 @@ async function siteGuides(page) {
         features: "Writing tools for Markdown",
         guide: "Your first note in Paperling",
         compare: "Which editor fits the way you write?",
-        faq: "Good questions. Straight answers.",
+        faq: "Paperling FAQ",
         privacy: "Privacy policy. Your notes stay yours.",
         "open-source": "Small app. Open notebook.",
     };
@@ -2083,7 +2083,13 @@ async function siteGuides(page) {
             assert.equal(await filter.inputValue(), "");
             assert.equal(await page.locator("#toolkit-list .active, #toolkit-list li[hidden]").count(), 0);
             assert.equal(await page.locator("#toolkit-list [data-name]").count(), total);
-            assert.equal((await page.locator("[data-count]").innerText()).trim(), total + " things");
+            assert.equal((await page.locator("[data-count]").innerText()).trim(), total + " features");
+            await filter.fill("zzzzz");
+            const empty = page.locator("[data-empty]");
+            await empty.waitFor();
+            assert.match(await empty.innerText(), /shorter search or suggest a feature/i);
+            await filter.press("Escape");
+            await empty.waitFor({ state: "hidden" });
         }
     }
 }

@@ -20,15 +20,15 @@ export function absolute(path = ""): string {
 export const features = [
   {
     slug: "live-preview",
-    title: "Markdown, beautifully rendered.",
+    title: "Markdown with live preview",
     name: "Live preview",
     pageTitle: "Markdown Live Preview: Read, Edit or Split View",
     description:
       "Read a formatted page or edit the Markdown source. On desktop, Split view keeps both in sight as you type.",
-    intro: "Read, write, or see both at once.",
+    intro: "Switch between Reader and Edit, or use Split on desktop to see both at once.",
     sections: [
       [
-        "Read without the punctuation",
+        "Read the formatted page",
         "Open a .md file to see headings, tables, task lists, callouts and code. Ticking a task in Reader changes the Markdown too. To experiment, use Save As before you start.",
       ],
       [
@@ -36,27 +36,27 @@ export const features = [
         "On desktop, choose Split to scroll the source and preview together, or Edit for a full-width editor. On Android, tap Edit to change the text and Read to see the result.",
       ],
       [
-        "Keep everyday Markdown portable",
+        "Open the same file in other editors",
         "Your files stay plain-text Markdown. Math and diagram extensions need a compatible renderer in other apps.",
       ],
     ],
   },
   {
     slug: "math-and-diagrams",
-    title: "Big ideas. Clear notation.",
+    title: "Math and diagrams in Markdown",
     name: "Math & diagrams",
     pageTitle: "Markdown Editor with Math, Chemistry & Mermaid",
     description:
-      "Write KaTeX math, mhchem chemistry, and Mermaid diagrams directly in your Markdown documents.",
-    intro: "Keep the equation, diagram, and explanation in one file.",
+      "Preview equations, chemical formulas and Mermaid diagrams as you write them in Markdown.",
+    intro: "Write a formula or draw a flowchart in plain text. Edit it alongside your notes.",
     sections: [
       [
-        "Math that belongs in your notes",
+        "Write an equation",
         "Use $ for inline math and $$ for display equations. KaTeX renders the result in your preview.",
       ],
       [
-        "Chemistry, without image attachments",
-        "Write chemical formulae with mhchem notation inside math expressions. The formula stays editable text.",
+        "Add a chemical formula",
+        "Use mhchem notation inside a math expression. You can edit the formula directly in the Markdown.",
       ],
       [
         "Diagrams from a few lines of text",
@@ -71,7 +71,7 @@ export const features = [
     pageTitle: "Focused Markdown Writing: Typewriter & Zen Mode",
     description:
       "Write in typewriter or Zen mode, with slash commands, visual table tools, and seven built-in themes.",
-    intro: "A comfortable page, with the tools close by.",
+    intro: "Keep the line you’re typing in view or hide the toolbars while you write.",
     sections: [
       [
         "Keep your place while typing",
@@ -82,26 +82,26 @@ export const features = [
         "Turn on Zen mode in Settings → Editor. On desktop, F9 switches it on and off. On Android, tap Normal at the top to leave Zen mode.",
       ],
       [
-        "Make structure feel natural",
+        "Insert headings, lists and tables",
         "Type / at the start of a line for headings, lists and tables. In a Markdown table, press Tab to move between cells or use the toolbar to add a column.",
       ],
       [
-        "Make the page feel like yours",
-        "Seven themes, adjustable reading fonts and width, right-to-left text support, custom shortcuts, and an optional Vim mode. The app itself speaks nine languages.",
+        "Customize the editor",
+        "Pick one of seven themes and adjust the reading font and page width. Paperling supports right-to-left text, custom shortcuts and optional Vim mode. The interface is available in nine languages.",
       ],
     ],
   },
   {
     slug: "ai-assistant",
-    title: "A second pair of eyes. Your final say.",
+    title: "Review AI edits before applying them",
     name: "Optional AI",
     pageTitle: "Markdown Editor with Optional AI You Control",
     description:
       "On desktop, connect an OpenAI-compatible service to ask about a note or review proposed edits. Learn which text goes to the service before you send it.",
-    intro: "AI is off by default. You can use the editor without it.",
+    intro: "AI is off by default. On desktop, connect a provider to ask questions about a note or get suggested edits.",
     sections: [
       [
-        "Bring a provider you choose",
+        "Connect your provider",
         "On Windows, macOS or Linux, open Settings → AI and choose an endpoint and model. Enable AI when you’re ready. Use HTTPS for remote services. Put credentials in the API key field. Some providers charge for requests.",
       ],
       [
@@ -144,7 +144,7 @@ export const features = [
         "Paperling periodically copies unsaved text to this device. A crash can still cost recent edits, and large drafts or extra tabs may be missing. Save important work and keep a backup elsewhere.",
       ],
       [
-        "Give your notes a little context",
+        "Link notes and find backlinks",
         "Use Outline to jump to a heading. Link to a note with [[folder/note]] or [[note#Heading]]. Save the current note before checking Backlinks for other notes that point to it.",
       ],
       [
@@ -152,7 +152,7 @@ export const features = [
         "Find in Files searches for literal text in up to 5,000 files on disk, skipping dotfiles and files over 5 MiB. Paperling 1.6.0 also checks eligible open drafts. In 1.5 and earlier, save first and review your matches. Those versions search the files on disk and ignore spaces at either end of your search. Results list up to 300 files with up to 50 matching lines each. Replace can change every match in the listed files, including lines outside the preview.",
       ],
       [
-        "Keep sync a separate choice",
+        "Sync with your own tools",
         "There is no built-in cloud sync. Use your own storage tools, keep backups, and avoid simultaneous edits.",
       ],
     ],
@@ -189,23 +189,23 @@ export const features = [
 export const faqs = [
   [
     "Is Paperling free?",
-    "Yes. Paperling is free and open source under Apache-2.0, for personal and commercial use. Optional third-party AI providers may charge for their service.",
+    "Yes. Paperling is free and open source for personal and commercial use under Apache-2.0. If you enable AI, your provider may charge for requests.",
   ],
   [
     "Do I need an account or a vault?",
-    "No. Download the app and open a Markdown file. There is no Paperling account, vault setup, or plugin installation required for the bundled editor features.",
+    "No. Open a Markdown file directly in Paperling. You don’t need to import your notes or install plugins.",
   ],
   [
     "Can I use it offline?",
-    "Yes. You can read and edit local files offline. HTTPS images can load automatically by default. Before opening an unfamiliar file, turn off Load remote images in Settings → Editor. Custom CSS can request images separately. Desktop update checks and optional services can also use the network.",
+    "Yes. You can read and edit local files offline. When you’re online, Paperling loads HTTPS images by default. Before opening an unfamiliar file, turn off Load remote images in Settings → Editor. Custom CSS can request images separately. Desktop update checks and optional services can also use the network.",
   ],
   [
-    "Which platforms can I download it for?",
-    "Windows, macOS, Linux and Android. The Android APK on GitHub Releases is for arm64 devices. Saving to Downloads and exporting HTML require Android 10 or later. There is currently no iOS version.",
+    "Which platforms does Paperling support?",
+    "Windows, macOS, Linux and Android. The Android APK on GitHub Releases is for arm64 devices. Saving to Downloads and exporting HTML require Android 10 or later. There’s no iOS version.",
   ],
   [
     "Does Paperling support right-to-left languages?",
-    "Yes. Arabic, Hebrew, Persian and Urdu lines read right-to-left automatically in the editor and the reader, while code stays left-to-right. You can also force a direction in Settings → Editor → Text direction.",
+    "Yes. Paperling displays Arabic, Hebrew, Persian and Urdu from right to left in Reader and Edit. Code stays left to right. To set the direction yourself, go to Settings → Editor → Text direction.",
   ],
   [
     "Which languages is the app available in?",
@@ -221,10 +221,10 @@ export const faqs = [
   ],
   [
     "How do I keep the original file unchanged?",
-    "Use Save As and give the copy a new name before editing or ticking tasks. Autosave starts on for new users. You can turn it off in Settings → Editor. Draft recovery and file history have storage limits, so keep separate backups.",
+    "Choose Save As and give the copy a new name before editing or checking off tasks. Autosave is on by default. You can turn it off in Settings → Editor. Draft recovery and file history have storage limits, so keep separate backups.",
   ],
   [
-    "Is the AI required?",
+    "Do I need to use AI?",
     "No. AI is off by default and available on desktop. The panel sends the open note, up to 100,000 characters, even if you select a passage. It may include recent chat and the selection too. Use selection assist to send just the selected passage with your request.",
   ],
   [

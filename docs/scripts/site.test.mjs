@@ -132,7 +132,7 @@ test("WEB-03: resolve 404 links at the requested depth and keep screenshots in t
   assert.throws(() => assetPath(new URL("/" + shot, missing)), /Asset base/);
   assert.throws(() => assetPath(new URL("https://example.org/Paperling/" + shot)), /Self-hosted/);
 });
-test("WEB-50: keep spaces around prose links and multi-word controls", () => {
+test("WEB-50 and WEB-56: keep spaces around prose links, controls and Markdown examples", () => {
   function check(html) {
     const { document } = parseHTML(
       `<html><body><article class="prose"><p>${html}</p></article></body></html>`,
@@ -142,6 +142,8 @@ test("WEB-50: keep spaces around prose links and multi-word controls", () => {
   assert.throws(() => check("in<strong>Settings → AI</strong>"), /Missing space before/);
   assert.throws(() => check("<strong>Save a copy…</strong>to keep both"), /Missing space after/);
   assert.throws(() => check('<a href="#android">backup steps</a>before uninstalling'), /Missing space after/);
+  assert.throws(() => check("Use <code>- [ ]</code>for an open task."), /Missing space after/);
+  check("Use <code>- [ ]</code> for an open task.");
   check('Choose <strong>Save a copy…</strong> to keep both. See <a href="#android">backup steps</a>.');
   check("Paper<strong>ling</strong> accepts <strong>Markdown editor</strong>-specific shortcuts.");
 });

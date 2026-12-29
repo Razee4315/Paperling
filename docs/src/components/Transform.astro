@@ -93,47 +93,48 @@ const captions: {
   more?: string;
 }[] = [
   {
-    before: "This is a note in Notepad.",
+    before: "A note in plain text.",
     after: "",
-    more: "Every mark is there for the computer. You have to read around it.",
+    more: "Notepad shows the Markdown behind each heading, task and table.",
   },
   {
-    before: "That ",
+    before: "A ",
     mark: "hash",
     spoken: "hash sign",
-    after: " was a heading.",
+    after: " starts a heading.",
     tone: "cyan",
   },
   {
-    before: "Those ",
+    before: "These ",
     mark: "todo",
-    spoken: "square brackets",
-    after: " were a task list.",
+    spoken: "brackets",
+    after: " mark a task.",
   },
   {
-    before: "Those ",
+    before: "A ",
     mark: "pipe",
-    spoken: "pipes",
-    after: " were a table.",
+    spoken: "vertical bar",
+    after: " separates columns.",
     tone: "ember",
   },
   {
-    before: "That ",
+    before: "A ",
     mark: "frac",
     spoken: "backslash",
-    after: " was a fraction.",
+    after: " starts a math command.",
+    more: "Here, \\frac puts distance over time.",
     tone: "cyan",
   },
   {
-    before: "And ",
+    before: "An ",
     mark: "arrow",
-    spoken: "those arrows",
-    after: " made a diagram.",
+    spoken: "arrow",
+    after: " connects two steps.",
   },
   {
-    before: "Same file. Now it’s a page.",
+    before: "The same note in Reader.",
     after: "",
-    more: "Reader shows the formatting. Open Edit to see the Markdown behind it. You can still open the file in a text editor.",
+    more: "Choose Edit to change the Markdown. On desktop, Split shows the text and the formatted page side by side.",
   },
 ];
 // Built as strings because white space is the whole point of the raw version, and
@@ -179,7 +180,7 @@ const rawHtml = raw
             </div>
             {i === captions.length - 1 && (
               <a class="text-link" href={url("features/")}>
-                See everything it can show
+                Explore all features
               </a>
             )}
           </div>
