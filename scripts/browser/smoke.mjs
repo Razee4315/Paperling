@@ -1695,6 +1695,27 @@ async function touchHome(page) {
     ), "Touch opening should skip the desktop physics simulation");
     await bounds(page.locator(".hero-actions .button"));
     await capture(page, "website-touch-home");
+    // WEB-54. At 390px the longer platform label used to push the demo
+    // down a row. Compare the hit targets in one frame, then tap the real link.
+    const positions = await page.locator(".hero-actions").evaluate((actions) => {
+        const label = actions.querySelector("#get");
+        const original = label.textContent;
+        const links = [...actions.querySelectorAll("a")];
+        try {
+            return ["See", "Windows", "Android", "macOS", "Linux"].map((name) => {
+                label.textContent = name + " downloads";
+                return links.flatMap((link) => {
+                    const { x, y, width, height } = link.getBoundingClientRect();
+                    return [x, y, width, height];
+                });
+            });
+        } finally {
+            label.textContent = original;
+        }
+    });
+    assert.equal(positions[0].length, 8, "Expected two links with four bounds each");
+    assert.ok(positions.every((row) => row.every((v, i) => Math.abs(v - positions[0][i]) <= 1)),
+        "Platform detection moved the hero links: " + JSON.stringify(positions));
     await page.locator(".hero-actions .text-link").tap();
     await page.waitForURL("**/#editor");
     await page.locator("#preview h2").filter({ hasText: "Paper plane club" }).waitFor();
