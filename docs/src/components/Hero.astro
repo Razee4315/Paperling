@@ -11,41 +11,41 @@ import Icon from "./Icon.astro";
       <i class="m gap">
         <Mark name="hash" tone="ember" />
       </i>
-      <span class="word">Just{" "}</span><span class="word">the{" "}</span>
+      <span class="word"><span>Just{" "}</span></span><span class="word"><span>the{" "}</span></span>
       <i class="m" data-hat>
         <Mark name="bold" tone="cyan" />
       </i>
-      <span class="word">page</span>
+      <span class="word"><span>page</span></span>
       <i class="m">
         <Mark name="bold" />
       </i>
-      <span class="word">.</span>
+      <span class="word"><span>.</span></span>
     </h1>
     <p>
       <span class="phrase">
-        Read and edit{" "}
+        <span>Read and edit</span>{" "}
         <strong>
           <i class="m">
             <Mark name="bold" tone="ember" />
           </i>
-          Markdown
+          <span>Markdown</span>
           <i class="m">
             <Mark name="bold" tone="ember" />
           </i>
         </strong>{" "}
-        files
+        <span>files</span>
       </span>{" "}
       <span class="phrase">
         <em>
           <i class="m single">
             <Mark name="star" tone="cyan" />
           </i>
-          offline
+          <span>offline</span>
           <i class="m single">
             <Mark name="star" tone="cyan" />
           </i>
         </em>{" "}
-        with Paperling.
+        <span>with Paperling.</span>
       </span>
     </p>
     <div class="hero-actions">
@@ -69,9 +69,10 @@ import Icon from "./Icon.astro";
 </section>
 <script>
   import { calm, gsap, preference, startPage } from "../scripts/motion";
-  import { createPile, scatter } from "../scripts/pile";
+  import { createPile, prepareScatter } from "../scripts/pile";
+  import { prepareReveal } from "../scripts/reveal";
   import { wake } from "../scripts/mascot";
-  import { burst, type Tone } from "../lib/burst";
+  import { burst, vibration, WINDUP, type Tone } from "../lib/burst";
   import type { MarkName } from "../lib/symbols";
 
   const root = document.documentElement;
@@ -107,20 +108,22 @@ import Icon from "./Icon.astro";
   const markers = copy.querySelectorAll(".m");
   const draggable = matchMedia("(hover: hover) and (pointer: fine)");
   let intro: ReturnType<typeof gsap.timeline> | undefined;
+  let layout: ResizeObserver | undefined;
   // A change of preference can interrupt the font/physics load or the
   // animation itself. Never resume halfway through a hidden opening pose.
   function finishIntro() {
+    layout?.disconnect();
     intro?.revert();
     root.classList.add("clean");
     buddy.style.removeProperty("transform");
     buddy.removeAttribute("transform");
-    for (const animation of host.getAnimations({ subtree: true }))
-      animation.cancel();
+    for (const layer of [host, ...lines])
+      for (const animation of layer.getAnimations({ subtree: true })) animation.cancel();
   }
 
   // WEB-55. Measure the whole line-up before changing the type or appending
   // any pieces. Even a wrapped link launches from its own visible brackets.
-  function release() {
+  function measureDrops() {
     const origin = host.getBoundingClientRect();
     return inline.flatMap((el) => {
       const box = el.getBoundingClientRect();
@@ -156,90 +159,86 @@ import Icon from "./Icon.astro";
     const pile =
       physics && pal ? createPile(physics.default, host, stage, buddy, pal.bonk) : undefined;
     const wait = Math.max(0, 0.8 - performance.now() / 1000);
-    intro = gsap.timeline({ delay: wait }).addLabel("burst", 0.68);
-    if (pal) {
-      intro.to(buddy, { yPercent: 0, duration: 0.7, ease: "back.out(1.2)" }, 0).add(pal.wave, 2.25);
-    }
-    // Wind up in shorter, larger beats. Only the labels move inside the
-    // actions, so the pointer and keyboard targets stay where they started.
-    const windup = { duration: 0.54, ease: "power1.in" };
-    intro
-      .to(
-        lines,
-        {
-          ...windup,
-          keyframes: {
-            x: [0, -1, 2, -3, 4, -5, 6, -7, 7, -6, 0],
-            y: [0, 1, -1, 2, -2, 3, -3, 3, -3, 2, 0],
-            easeEach: "sine.inOut",
-          },
-        },
-        0.14,
-      )
-      .to(
-        labels,
-        {
-          ...windup,
-          keyframes: {
-            x: [0, 1, -1, 1, -2, 2, -2, 3, -3, 2, 0],
-            rotation: [0, -1, 1, -1, 2, -2, 2, -2, 0],
-          },
-        },
-        0.14,
-      )
-      .to(
-        markers,
-        {
-          ...windup,
-          keyframes: {
-            rotation: [0, 8, -12, 15, -18, 22, -24, 26, -28, 24, 0],
-            scale: [1, 1.08, 1.19, 1.25, 1],
-          },
-        },
-        0.14,
-      )
-      .to(words, { scaleY: 0.86, yPercent: 7, duration: 0.09, ease: "power2.in" }, "burst-=0.09")
-      .add(() => {
-        const drops = release();
-        if (pile) pile.launch(drops);
-        else scatter(host, drops);
+    intro = gsap.timeline({ delay: wait })
+      .addLabel("charge", 0.26)
+      .addLabel("burst", "charge+=" + WINDUP);
+    // WEB-59. Use the first settled layout to prepare artwork, physics and
+    // touch keyframes before the shake. A resize or font swap during the
+    // wind-up invalidates that layout. Measure again at rest in that case.
+    const prepare = () => {
+      const drops = measureDrops();
+      const scatter = pile ? pile.prepare(drops) : prepareScatter(host, drops);
+      const reveal = prepareReveal(copy);
+      return () => {
         root.classList.add("clean");
-      }, "burst")
-      .fromTo(
-        copy,
-        { "--raw": 1 },
-        {
-          "--raw": 0,
-          duration: 0.67,
-          ease: "power3.out",
-          immediateRender: false,
-        },
-        "burst",
-      )
-      // Release the compressed type from the baseline, then let each
-      // word settle in reading order. Keep both action labels legible.
-      .set(
-        words,
-        {
-          yPercent: 16,
-          scaleY: 0.72,
-          scaleX: 0.94,
-          opacity: (_, el) => (el.classList.contains("label") ? 0.8 : 0.24),
-        },
-        "burst",
-      )
-      .to(words, { opacity: 1, duration: 0.22, stagger: 0.025, ease: "power2.out" }, "burst")
+        scatter();
+        reveal();
+      };
+    };
+    let launch: (() => void) | undefined;
+    layout = new ResizeObserver(() => {
+      launch = intro && intro.time() < intro.labels.charge ? prepare() : undefined;
+    });
+    for (const element of [host, ...words, ...inline]) layout.observe(element);
+    if (pal) {
+      intro.to(buddy, { yPercent: 0, duration: 0.96, ease: "sine.inOut" }, 0)
+        .add(pal.wave, "burst+=1.8");
+    }
+    // WEB-58. Offset vertical motion by a quarter cycle so the type rocks
+    // through each turn. Only the labels move inside the two fixed links.
+    const across = { duration: WINDUP, ease: vibration };
+    const sway = { duration: WINDUP, ease: (t: number) => vibration(t, Math.PI / 2) };
+    intro
+      .to(lines, { ...across, x: (i) => i ? 4.8 : 6.5 }, "charge")
+      .to(lines, { ...sway, y: (i) => i ? 1.1 : 1.8 }, "charge")
+      .to(labels, { ...across, x: -2.8 }, "charge")
+      .to(labels, { ...sway, rotation: 1.1 }, "charge")
+      .to(markers, { ...sway, rotation: (i) => i % 2 ? 15 : -15, scale: 1.07 }, "charge")
+      // Ease into the release pose while the marks are still attached.
+      // Leave the phrases in their original pose so their stars line up
+      // exactly with the foreground artwork on the first frame of flight.
       .to(
         words,
         {
+          y: (_, el) => el.classList.contains("phrase") ? 0 : el.clientHeight * 0.04,
+          scaleY: (_, el) => el.classList.contains("phrase") ? 1 : 0.92,
+          opacity: (_, el) => el.classList.contains("label") ? 0.9 : 0.8,
+          duration: 0.28,
+          ease: "sine.inOut",
+        },
+        "burst-=0.28",
+      )
+      .add(() => {
+        layout?.disconnect();
+        const start = launch ?? prepare();
+        launch = undefined;
+        start();
+      }, "burst")
+      .to(
+        words,
+        {
+          y: 0,
+          yPercent: -2,
+          scaleY: 1.035,
+          opacity: 1,
+          duration: 0.42,
+          stagger: 0.026,
+          ease: "sine.inOut",
+        },
+        "burst",
+      )
+      .to(
+        words,
+        {
+          y: 0,
           yPercent: 0,
-          scale: 1,
-          stagger: 0.034,
-          duration: 0.54,
-          ease: "back.out(1.9)",
+          scaleY: 1,
+          duration: 0.5,
+          stagger: 0.026,
+          ease: "sine.inOut",
           clearProps: "transform,opacity",
         },
-        "burst",
+        "burst+=0.42",
       );
     if (!pal) return;
     // A transparent headline can still receive keyboard focus. Hiding it
@@ -283,6 +282,7 @@ import Icon from "./Icon.astro";
     border-bottom: 2px solid var(--ink);
     overflow: hidden;
     isolation: isolate;
+    contain: layout paint;
     text-align: center;
   }
   .say {
@@ -291,17 +291,19 @@ import Icon from "./Icon.astro";
     z-index: 1;
     padding-top: clamp(28px, 13svh, 150px);
   }
-  h1 {
+  h1, .word > span {
     --m: var(--raw);
     --c: calc(1 - var(--raw));
+    font-weight: calc(900 - 400 * var(--raw));
+    letter-spacing: calc(-0.03em * (1 - var(--raw)));
+  }
+  h1 {
     display: flex;
     justify-content: center;
     align-items: center;
     height: calc(var(--h) * 1.1);
     white-space: pre;
     font-size: calc(var(--h) * (1 - var(--shrink) * var(--raw)));
-    font-weight: calc(900 - 400 * var(--raw));
-    letter-spacing: calc(-0.03em * (1 - var(--raw)));
     line-height: 1;
   }
   /* A Markdown mark holds its place in the line only while the line is raw. */
@@ -331,7 +333,16 @@ import Icon from "./Icon.astro";
     display: inline-block;
     max-width: 100%;
   }
-  .word, .phrase, .label {
+  .phrase span {
+    display: inline-block;
+    transform-origin: 0 0;
+  }
+  .word > span {
+    display: block;
+    contain: layout;
+    transform-origin: 0 0;
+  }
+  .phrase, .label {
     transform-origin: 50% 80%;
   }
   .say p {
@@ -436,12 +447,22 @@ import Icon from "./Icon.astro";
     z-index: 2;
     overflow: hidden;
     pointer-events: none;
+    contain: strict;
   }
   .floor :global(.piece) {
     position: absolute;
     top: 0;
     left: 0;
     will-change: transform;
+  }
+  .floor :global(.piece .grow) {
+    transform-origin: center;
+    animation: grow 310ms cubic-bezier(0.42, 0, 0.25, 1);
+  }
+  @keyframes grow {
+    from {
+      transform: scale(var(--start-scale));
+    }
   }
   .floor :global(.piece[data-grab]) {
     pointer-events: auto;

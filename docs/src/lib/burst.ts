@@ -24,10 +24,34 @@ export const STEP = 1000 / 60;
 export const GRAVITY = 1.5;
 const pull = GRAVITY * 0.001 * STEP * STEP;
 
+function smoothstep(t: number) {
+  const x = Math.max(0, Math.min(1, t));
+  return x * x * (3 - 2 * x);
+}
+
+// WEB-58. Six continuous oscillations accelerate from 1.25 to 5.4 Hz.
+// The last half-beat eases back to centre with no leftover sideways speed.
+export const WINDUP = 1.8;
+export function vibration(t: number, phase = 0) {
+  const amplitude = smoothstep(t) * (1 - smoothstep((t - 0.91) / 0.09));
+  return amplitude * Math.sin(2 * Math.PI * t * (2.25 + 3.75 * t) + phase);
+}
+
+// Ease into the existing trajectories on both desktop and touch. Integrating
+// a smoothstep speed ramp gives zero initial speed and a seamless handoff
+// to normal gravity, without changing the arc or the mascot's landing spot.
+const LAUNCH_MS = 180;
+export function flightTime(ms: number) {
+  if (ms <= 0) return 0;
+  if (ms >= LAUNCH_MS) return ms - LAUNCH_MS / 2;
+  const t = ms / LAUNCH_MS;
+  return LAUNCH_MS * t * t * t * (1 - t / 2);
+}
+
 // WEB-55. A burst has to read at both the headline and link scale. Send
 // each mark on its own arc, measured from its actual line of text. Limit
 // the rise to its available headroom so it never vanishes behind the nav.
-export function burst(source: Source, width: number): Drop[] {
+export function burst(source: Source, width: number, random = Math.random): Drop[] {
   const { x, y, mark } = source;
   const size = Math.max(source.size, Math.min(56, Math.max(28, width * 0.042)));
   const speed = Math.min(28, width / 64);
@@ -37,14 +61,17 @@ export function burst(source: Source, width: number): Drop[] {
   const edge = Math.min(1, Math.abs((2 * x) / width - 1));
 
   function shoot(across: number, rise: number, spin: number): Drop {
+    // WEB-59. Roll each trajectory once, never per frame. Keep the original
+    // direction and cap the height so even the highest roll clears the nav.
+    const vary = (range: number) => 1 + (2 * random() - 1) * range;
     const room = Math.max(0, y - size * 0.55);
     return {
       ...source,
       size,
       startScale: source.size / size,
-      push: speed * across,
-      lift: Math.sqrt(2 * pull * room * rise),
-      spin,
+      push: speed * across * vary(0.24),
+      lift: Math.sqrt(2 * pull * room * Math.min(1, rise * vary(0.18))),
+      spin: spin * vary(0.32),
     };
   }
 
@@ -94,17 +121,32 @@ export function stepsTo(drop: Drop, floor: number) {
 // Sample the same parabola up to the floor, reflecting at the side walls.
 export function flight(drop: Drop, width: number, height: number) {
   const { x, y, size, push, lift, spin } = drop;
-  const steps = stepsTo(drop, height);
+  const duration = stepsTo(drop, height) * STEP + LAUNCH_MS / 2;
   const span = Math.max(1, width - size);
-  const frames = Array.from({ length: 25 }, (_, i) => {
-    const t = (steps * i) / 24;
+  function frame(ms: number) {
+    const t = flightTime(ms) / STEP;
     const distance = Math.abs(x - size / 2 + push * t) % (2 * span);
     const left = size / 2 + Math.min(distance, 2 * span - distance);
     const top = y - lift * t + (pull * t * t) / 2;
     return {
+      offset: ms / duration,
       transform: `translate(${left}px, ${top}px) translate(-50%, -50%) rotate(${spin * t}rad)`,
-      opacity: Math.min(1, (24 - i) / 4),
+      opacity: smoothstep((duration - ms) / 250),
     };
-  });
-  return { frames, duration: steps * STEP };
+  }
+  // Sample the acceleration more closely. The browser can interpolate
+  // the long, gentle parabola with far fewer keyframes.
+  const times = new Set<number>([duration]);
+  for (let ms = 0; ms < duration; ms += ms < LAUNCH_MS ? STEP / 2 : STEP * 2)
+    times.add(ms);
+  // A wall can fall between two samples at almost the same x. Give the
+  // turn its own frame so the piece doesn't appear to pause at the edge.
+  if (push) {
+    const speed = Math.abs(push) / STEP;
+    const gap = push < 0 ? x - size / 2 : width - size / 2 - x;
+    for (let ms = gap / speed + LAUNCH_MS / 2; ms < duration; ms += span / speed)
+      if (ms >= LAUNCH_MS) times.add(ms);
+  }
+  const frames = [...times].sort((a, b) => a - b).map(frame);
+  return { frames, duration };
 }

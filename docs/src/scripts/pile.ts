@@ -2,11 +2,12 @@ import type Matter from "matter-js";
 import type { Body, Constraint } from "matter-js";
 import { gsap, preference } from "./motion";
 import { marks } from "../lib/symbols";
-import { flight, GRAVITY, STEP, stepsTo, type Drop } from "../lib/burst";
+import { flight, flightTime, GRAVITY, STEP, stepsTo, type Drop } from "../lib/burst";
 
 interface Piece {
   body: Body;
   el: SVGSVGElement;
+  previous: { x: number; y: number; angle: number };
 }
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -27,32 +28,33 @@ function draw({ mark, tone, size, startScale }: Drop) {
     art.append(path);
   }
   el.append(art);
-  // Small inline marks grow into readable pieces. Transform the artwork
-  // inside the SVG so this doesn't scale the distance travelled as well.
+  // The CSS animation only starts when the prepared SVG joins the page.
+  // Grow the artwork inside the SVG without scaling its travel distance.
   if (startScale < 1) {
-    art.style.transformOrigin = "center";
-    art.animate(
-      [{ transform: `scale(${startScale})` }, { transform: "scale(1)" }],
-      {
-        duration: 170,
-        easing: "cubic-bezier(0.23, 1.5, 0.42, 1)",
-      },
-    );
+    art.setAttribute("class", "grow");
+    art.style.setProperty("--start-scale", String(startScale));
   }
   return el;
 }
 
 // WEB-55. On touch, let the marks fall once without loading Matter or
 // adding drag handlers. Every animation owns its own cleanup.
-export function scatter(host: HTMLElement, drops: Drop[]) {
+export function prepareScatter(host: HTMLElement, drops: Drop[]) {
   const { clientWidth, clientHeight } = host;
-  for (const drop of drops) {
+  // WEB-59. Parsing a whole set of keyframes on the release frame can
+  // stall a phone. Build them offscreen and start all tracks together.
+  const pieces = drops.map((drop) => {
     const { frames, duration } = flight(drop, clientWidth, clientHeight);
     const el = draw(drop);
-    host.append(el);
-    const animation = el.animate(frames, { duration, fill: "both" });
+    const effect = new KeyframeEffect(el, frames, { duration, fill: "both" });
+    const animation = new Animation(effect, document.timeline);
     animation.onfinish = animation.oncancel = () => el.remove();
-  }
+    return { el, animation };
+  });
+  return () => {
+    host.append(...pieces.map(({ el }) => el));
+    for (const { animation } of pieces) animation.play();
+  };
 }
 
 // WEB-32: Markdown marks that fall, come to rest and can be thrown. The marks are DOM
@@ -75,7 +77,8 @@ export function createPile(
   let ground: Body[] = [];
   let head: Body;
   let running = false;
-  let spare = 0;
+  let launchedAt = 0;
+  let ahead = 0;
 
   function walls() {
     Composite.remove(engine.world, ground);
@@ -105,32 +108,43 @@ export function createPile(
   }
   walls();
 
-  function paint() {
-    for (const { body, el } of pieces) {
-      const { x, y } = body.position;
-      el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%) rotate(${body.angle}rad)`;
+  function paint(blend = 1) {
+    for (const { body, el, previous } of pieces) {
+      const x = previous.x + (body.position.x - previous.x) * blend;
+      const y = previous.y + (body.position.y - previous.y) * blend;
+      const angle = previous.angle + (body.angle - previous.angle) * blend;
+      el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%) rotate(${angle}rad)`;
       // WEB-55. Paint in front of the links, but never steal a click or a
       // text selection. Only a mark entirely below the copy can be picked up.
-      const belowCopy = body.bounds.min.y >= grabTop;
+      const belowCopy = body.bounds.min.y + y - body.position.y >= grabTop;
       el.toggleAttribute("data-grab", belowCopy);
       // Let overlapping fragments clear the text on their original arcs
       // before they can knock each other off course or pile up together.
       if (belowCopy) body.collisionFilter.group = 0;
     }
   }
-  function tick(_: number, delta: number) {
-    spare = Math.min(spare + delta, STEP * 3);
-    while (spare >= STEP) {
+  // WEB-58. Advance from the actual release instant, not the previous page
+  // frame. Keep Matter's fixed step and draw between its two nearest poses
+  // so a slow launch or a 120 Hz screen doesn't repeat whole frames.
+  function tick(time: number, delta: number) {
+    const age = (time - launchedAt) * 1000;
+    ahead -= Math.min(flightTime(age) - flightTime(age - delta), STEP * 3);
+    while (ahead < 0) {
+      for (const { body, previous } of pieces) {
+        previous.x = body.position.x;
+        previous.y = body.position.y;
+        previous.angle = body.angle;
+      }
       Engine.update(engine, STEP);
-      spare -= STEP;
+      ahead += STEP;
     }
-    paint();
+    paint(1 - ahead / STEP);
     if (!held && pieces.every(({ body }) => body.isSleeping)) stop();
   }
   function start() {
     if (running || preference.matches || !pieces.length) return;
     running = true;
-    spare = 0;
+    ahead = 0;
     gsap.ticker.add(tick);
   }
   function stop() {
@@ -150,7 +164,7 @@ export function createPile(
     }
   });
 
-  function add(drop: Drop) {
+  function preparePiece(drop: Drop) {
     const { w, h } = marks[drop.mark];
     const k = drop.size / 1000;
     const body = Bodies.rectangle(
@@ -177,11 +191,9 @@ export function createPile(
     }
     Body.setAngularVelocity(body, drop.spin);
     Body.setVelocity(body, { x: push, y: -drop.lift });
-    const piece = { body, el: draw(drop) };
-    pieces.push(piece);
-    host.append(piece.el);
-    Composite.add(engine.world, body);
+    const piece = { body, el: draw(drop), previous: { x: drop.x, y: drop.y, angle: 0 } };
     grab(piece);
+    return piece;
   }
 
   // Pick up and throw.
@@ -273,6 +285,8 @@ export function createPile(
     width = wide;
     height = tall;
     walls();
+    ahead = 0;
+    paint();
     rouse();
   });
   resize.observe(host);
@@ -280,10 +294,16 @@ export function createPile(
   resize.observe(buddy);
 
   return {
-    launch(drops: Drop[]) {
-      drops.forEach(add);
-      paint();
-      start();
+    prepare(drops: Drop[]) {
+      const ready = drops.map(preparePiece);
+      return () => {
+        pieces.push(...ready);
+        Composite.add(engine.world, ready.map(({ body }) => body));
+        host.append(...ready.map(({ el }) => el));
+        launchedAt = gsap.ticker.time;
+        paint();
+        start();
+      };
     },
   };
 }
