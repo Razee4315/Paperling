@@ -51,7 +51,7 @@ export function flightTime(ms: number) {
 // WEB-55. A burst has to read at both the headline and link scale. Send
 // each mark on its own arc, measured from its actual line of text. Limit
 // the rise to its available headroom so it never vanishes behind the nav.
-export function burst(source: Source, width: number): Drop[] {
+export function burst(source: Source, width: number, random = Math.random): Drop[] {
   const { x, y, mark } = source;
   const size = Math.max(source.size, Math.min(56, Math.max(28, width * 0.042)));
   const speed = Math.min(28, width / 64);
@@ -61,14 +61,17 @@ export function burst(source: Source, width: number): Drop[] {
   const edge = Math.min(1, Math.abs((2 * x) / width - 1));
 
   function shoot(across: number, rise: number, spin: number): Drop {
+    // WEB-59. Roll each trajectory once, never per frame. Keep the original
+    // direction and cap the height so even the highest roll clears the nav.
+    const vary = (range: number) => 1 + (2 * random() - 1) * range;
     const room = Math.max(0, y - size * 0.55);
     return {
       ...source,
       size,
       startScale: source.size / size,
-      push: speed * across,
-      lift: Math.sqrt(2 * pull * room * rise),
-      spin,
+      push: speed * across * vary(0.24),
+      lift: Math.sqrt(2 * pull * room * Math.min(1, rise * vary(0.18))),
+      spin: spin * vary(0.32),
     };
   }
 
@@ -133,9 +136,17 @@ export function flight(drop: Drop, width: number, height: number) {
   }
   // Sample the acceleration more closely. The browser can interpolate
   // the long, gentle parabola with far fewer keyframes.
-  const frames = [];
+  const times = new Set<number>([duration]);
   for (let ms = 0; ms < duration; ms += ms < LAUNCH_MS ? STEP / 2 : STEP * 2)
-    frames.push(frame(ms));
-  frames.push(frame(duration));
+    times.add(ms);
+  // A wall can fall between two samples at almost the same x. Give the
+  // turn its own frame so the piece doesn't appear to pause at the edge.
+  if (push) {
+    const speed = Math.abs(push) / STEP;
+    const gap = push < 0 ? x - size / 2 : width - size / 2 - x;
+    for (let ms = gap / speed + LAUNCH_MS / 2; ms < duration; ms += span / speed)
+      if (ms >= LAUNCH_MS) times.add(ms);
+  }
+  const frames = [...times].sort((a, b) => a - b).map(frame);
   return { frames, duration };
 }

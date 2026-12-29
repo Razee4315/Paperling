@@ -20,6 +20,10 @@ function preview(source) {
   return document.body;
 }
 
+function frameX({ transform }) {
+  return Number(transform.match(/^translate\(([^p]+)px/)[1]);
+}
+
 test("WEB-58: vibration grows over several beats and releases at rest", () => {
   assert.ok(WINDUP >= 1.5);
   for (const phase of [0, Math.PI / 2]) {
@@ -52,9 +56,43 @@ test("WEB-58: pieces accelerate smoothly from rest into real-time motion", () =>
   assert.equal(frames.at(-1).offset, 1);
   assert.ok(frames[1].offset * duration <= STEP);
   assert.ok(frames.every((frame, i) => i === 0 || frame.offset > frames[i - 1].offset));
-  const xs = frames.slice(0, 4).map(({ transform }) => Number(transform.match(/^translate\(([^p]+)px/)[1]));
+  const xs = frames.slice(0, 4).map(frameX);
   assert.equal(xs[0], drop.x);
   assert.ok(xs[0] - xs[1] < 1 && xs[1] - xs[2] < xs[2] - xs[3]);
+});
+
+test("WEB-59: each piece gets one independent, bounded arc per visit", () => {
+  const source = { x: 450, y: 270, size: 20, mark: "bold", tone: "ember" };
+  const slow = burst(source, 1280, () => 0);
+  const fast = burst(source, 1280, () => 1);
+  const rolls = [0, 0, 0, 1, 1, 1];
+  const mixed = burst(source, 1280, () => rolls.shift());
+  assert.deepEqual(mixed, [slow[0], fast[1]]);
+  assert.equal(rolls.length, 0);
+  for (const [i, a] of slow.entries()) {
+    const b = fast[i];
+    assert.equal(a.x, b.x);
+    assert.equal(a.y, b.y);
+    assert.ok(a.push * b.push > 0 && Math.abs(a.push) < Math.abs(b.push));
+    assert.ok(a.spin * b.spin > 0 && Math.abs(a.spin) < Math.abs(b.spin));
+    assert.ok(a.lift > 0 && a.lift < b.lift);
+    const arc = flight(a, 1280, 800);
+    assert.deepEqual(flight(a, 1280, 800), arc, "A piece must never re-roll mid-flight");
+    const other = flight(b, 1280, 800);
+    assert.ok(Math.abs(frameX(arc.frames.at(-1)) - frameX(other.frames.at(-1))) > 40);
+  }
+});
+
+test("WEB-59: touch pieces turn at the wall even between regular samples", () => {
+  const [drop] = burst({ x: 207, y: 180, size: 30, mark: "hash", tone: "ember" }, 390, () => 0.5);
+  for (const push of [-7.2, 7.2]) {
+    const { frames } = flight({ ...drop, push }, 390, 780);
+    const xs = frames.map(frameX);
+    const edge = push < 0 ? Math.min(...xs) : Math.max(...xs);
+    assert.ok(Math.abs(edge - (push < 0 ? 15 : 375)) < 0.01);
+    const turn = xs.indexOf(edge);
+    assert.ok((xs[turn] - xs[turn - 1]) * (xs[turn + 1] - xs[turn]) < 0);
+  }
 });
 
 test("WEB-55: paired marks split at the source and link brackets fly apart", () => {
@@ -76,9 +114,11 @@ test("WEB-55: paired marks split at the source and link brackets fly apart", () 
 });
 
 test("WEB-55: lightweight arcs rise, stay in the hero and fade at its floor", () => {
-  for (const [width, height] of [[320, 504], [844, 345], [1440, 823]]) {
+  for (const [width, height, roll] of [
+    [320, 504, 0], [320, 504, 1], [844, 345, 0], [844, 345, 1], [1440, 823, 0], [1440, 823, 1],
+  ]) {
     const source = { x: width * 0.14, y: height * 0.25, size: width * 0.05, mark: "hash", tone: "ember" };
-    const [drop] = burst(source, width);
+    const [drop] = burst(source, width, () => roll);
     const { duration, frames } = flight(drop, width, height);
     const points = frames.map(({ transform }) =>
       transform.match(/^translate\(([^p]+)px, ([^p]+)px\)/).slice(1).map(Number));

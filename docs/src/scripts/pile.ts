@@ -28,32 +28,33 @@ function draw({ mark, tone, size, startScale }: Drop) {
     art.append(path);
   }
   el.append(art);
-  // Small inline marks grow into readable pieces. Transform the artwork
-  // inside the SVG so this doesn't scale the distance travelled as well.
+  // The CSS animation only starts when the prepared SVG joins the page.
+  // Grow the artwork inside the SVG without scaling its travel distance.
   if (startScale < 1) {
-    art.style.transformOrigin = "center";
-    art.animate(
-      [{ transform: `scale(${startScale})` }, { transform: "scale(1)" }],
-      {
-        duration: 310,
-        easing: "cubic-bezier(0.42, 0, 0.25, 1)",
-      },
-    );
+    art.setAttribute("class", "grow");
+    art.style.setProperty("--start-scale", String(startScale));
   }
   return el;
 }
 
 // WEB-55. On touch, let the marks fall once without loading Matter or
 // adding drag handlers. Every animation owns its own cleanup.
-export function scatter(host: HTMLElement, drops: Drop[]) {
+export function prepareScatter(host: HTMLElement, drops: Drop[]) {
   const { clientWidth, clientHeight } = host;
-  for (const drop of drops) {
+  // WEB-59. Parsing a whole set of keyframes on the release frame can
+  // stall a phone. Build them offscreen and start all tracks together.
+  const pieces = drops.map((drop) => {
     const { frames, duration } = flight(drop, clientWidth, clientHeight);
     const el = draw(drop);
-    host.append(el);
-    const animation = el.animate(frames, { duration, fill: "both" });
+    const effect = new KeyframeEffect(el, frames, { duration, fill: "both" });
+    const animation = new Animation(effect, document.timeline);
     animation.onfinish = animation.oncancel = () => el.remove();
-  }
+    return { el, animation };
+  });
+  return () => {
+    host.append(...pieces.map(({ el }) => el));
+    for (const { animation } of pieces) animation.play();
+  };
 }
 
 // WEB-32: Markdown marks that fall, come to rest and can be thrown. The marks are DOM
@@ -163,7 +164,7 @@ export function createPile(
     }
   });
 
-  function add(drop: Drop) {
+  function preparePiece(drop: Drop) {
     const { w, h } = marks[drop.mark];
     const k = drop.size / 1000;
     const body = Bodies.rectangle(
@@ -191,10 +192,8 @@ export function createPile(
     Body.setAngularVelocity(body, drop.spin);
     Body.setVelocity(body, { x: push, y: -drop.lift });
     const piece = { body, el: draw(drop), previous: { x: drop.x, y: drop.y, angle: 0 } };
-    pieces.push(piece);
-    host.append(piece.el);
-    Composite.add(engine.world, body);
     grab(piece);
+    return piece;
   }
 
   // Pick up and throw.
@@ -295,11 +294,16 @@ export function createPile(
   resize.observe(buddy);
 
   return {
-    launch(drops: Drop[]) {
-      drops.forEach(add);
-      launchedAt = gsap.ticker.time;
-      paint();
-      start();
+    prepare(drops: Drop[]) {
+      const ready = drops.map(preparePiece);
+      return () => {
+        pieces.push(...ready);
+        Composite.add(engine.world, ready.map(({ body }) => body));
+        host.append(...ready.map(({ el }) => el));
+        launchedAt = gsap.ticker.time;
+        paint();
+        start();
+      };
     },
   };
 }
