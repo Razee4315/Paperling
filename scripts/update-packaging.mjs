@@ -7,7 +7,7 @@
 // A release branch can be ahead of the published packages. With no explicit
 // version, --check verifies the version currently in the Scoop manifest.
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -40,7 +40,7 @@ function publishedRelease(version) {
 
 // B15. An asset name alone does not identify a complete upload. Bind each
 // package to its canonical download URL and digest, independent of list order.
-function metadata(version, release) {
+function metadata(version, release, msiOnly = false) {
     const tag = `v${version}`;
     const notes = `${home}/releases/tag/${tag}`;
     const date = release?.published_at;
@@ -65,14 +65,36 @@ function metadata(version, release) {
         hashes.add(hash);
         return { url, hash };
     }
+    if (msiOnly) return { version, x64: asset("x64_en-US.msi"), arm64: asset("arm64_en-US.msi") };
     return {
         version, notes, date: date.slice(0, 10), portable: asset("x64-portable.zip"), dmg: asset("universal.dmg"),
         installers: { x64: asset("x64-setup.exe"), arm64: asset("arm64-setup.exe") },
     };
 }
 
+// INST-09. Test the same two stable versions as the package update. Looking
+// up "latest" after publication would test the new MSI against itself.
+export function msiUpgrade(from, to, release = publishedRelease) {
+    for (const version of [from, to]) {
+        requireValue(typeof version === "string" && versionPattern.test(version), "Invalid MSI version");
+    }
+    if (from === to) return null;
+    const before = from.split(".");
+    const after = to.split(".");
+    const first = before.findIndex((part, i) => part !== after[i]);
+    requireValue(BigInt(before[first]) < BigInt(after[first]), "Expected an MSI upgrade");
+    return { previous: metadata(from, release(from), true), current: metadata(to, release(to), true) };
+}
+
 function updateScoop(text, { version, portable }) {
-    const data = JSON.parse(text);
+    // PKG-06. PowerShell can treat differently cased JSON names as one key.
+    const data = JSON.parse(text, (_key, value) => {
+        if (value && typeof value === "object" && !Array.isArray(value)) {
+            const keys = Object.keys(value).map((key) => key.toLowerCase());
+            requireValue(keys.length === new Set(keys).size, "Duplicate Scoop fields");
+        }
+        return value;
+    });
     // JSON.parse silently discards duplicate properties. Require the existing
     // four-space format so rewriting cannot drop or reformat unrelated fields.
     const render = () => JSON.stringify(data, null, 4) + (text.endsWith("\n") ? "\n" : "");
@@ -89,13 +111,20 @@ function updateScoop(text, { version, portable }) {
     return render();
 }
 
-// Validate each field before replacing it. Counting by name also catches
-// duplicates whose second value would fail a stricter replacement pattern.
+// Count alternate spellings of the keys before requiring the canonical
+// template. A quoted or spaced duplicate can change what WinGet sees.
+function wingetKey(line) {
+    return /^\s*(?:-\s+)?["']?([A-Za-z][A-Za-z0-9]*)["']?\s*:/.exec(line)?.[1];
+}
+
 function fields(text) {
     const lines = text.split("\n");
     function field(prefix, expected, replacement) {
-        const key = prefix.endsWith(": ") ? prefix.trimEnd() : prefix;
-        const matches = lines.flatMap((line, i) => line.startsWith(key) ? [i] : []);
+        const key = wingetKey(prefix);
+        const matches = lines.flatMap((line, i) => {
+            const match = key ? wingetKey(line) === key : line.replaceAll("\t", "  ").startsWith(prefix);
+            return match ? [i] : [];
+        });
         const i = matches[0];
         const value = lines[i]?.slice(prefix.length);
         requireValue(matches.length === 1 && lines[i].startsWith(prefix) &&
@@ -125,7 +154,8 @@ function updateWinget(text, kind, { version, notes, date, installers }) {
         field("ReleaseDate: ", /^\d{4}-\d\d-\d\d$/, date);
         const start = field("Installers:", "") + 1;
         const remaining = new Map(Object.entries(installers));
-        const count = lines.filter((line) => /^[\s-]*(Architecture|InstallerUrl|InstallerSha256):/.test(line)).length;
+        const keys = new Set(["Architecture", "InstallerUrl", "InstallerSha256"]);
+        const count = lines.filter((line) => keys.has(wingetKey(line))).length;
         requireValue(count === 3 * remaining.size, "Unexpected number of WinGet installer fields");
         for (let i = start; remaining.size; i += 3) {
             const arch = /^- Architecture: (\w+)$/.exec(lines[i])?.[1];
@@ -191,6 +221,13 @@ export function updatePackaging(args, {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     try {
         const { version, changed } = updatePackaging(process.argv.slice(2));
+        const { PAPERLING_MSI_BASE, GITHUB_OUTPUT } = process.env;
+        if (PAPERLING_MSI_BASE && process.argv.includes("--check")) {
+            requireValue(/^[0-9a-f]{40}$/.test(PAPERLING_MSI_BASE) && GITHUB_OUTPUT, "Expected a package PR base and job output");
+            const previous = execFileSync("git", ["show", `${PAPERLING_MSI_BASE}:packaging/${scoop}`], { encoding: "utf8" });
+            const plan = msiUpgrade(JSON.parse(previous).version, version);
+            if (plan) appendFileSync(GITHUB_OUTPUT, `upgrade=${JSON.stringify(plan)}\n`);
+        }
         for (const file of changed) console.log(`Updated ${file}`);
         console.log(`All five package manifests match v${version}`);
     } catch (error) {

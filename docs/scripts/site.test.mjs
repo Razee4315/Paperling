@@ -110,10 +110,13 @@ test("WEB-50: keep spaces around prose links and multi-word controls", () => {
   check('Choose <strong>Save a copy…</strong> to keep both. See <a href="#android">backup steps</a>.');
   check("Paper<strong>ling</strong> accepts <strong>Markdown editor</strong>-specific shortcuts.");
 });
-test("WEB-48: download cards match release links and both Windows installer architectures", () => {
-  const link = "https://github.com/Razee4315/Paperling/releases/latest";
+test("WEB-48 and WEB-51: verify installer formats, release links and warning guidance", () => {
+  const repo = "https://github.com/Razee4315/Paperling";
+  const link = repo + "/releases/latest";
   const card = (name, labels) => `<details class="platform" id="${name.toLowerCase()}">
     <summary><strong>${name}</strong><span>${labels}</span><span aria-hidden="true">+</span></summary>
+    ${name === "macOS" || name === "Windows" ? `<a class="text-link warning-guide" href="${repo}#if-your-system-shows-a-warning">Security warnings</a>` : ""}
+    ${name === "Android" ? '<a class="text-link warning-guide" href="/Paperling/markdown-viewer-android/#backup">Back up your notes</a>' : ""}
     <a class="text-link" href="${link}">Download</a></details>`;
   const { document } = parseHTML(`<html><body><div class="packages">
     <div class="release"><a class="button" href="${link}">Releases</a></div>
@@ -121,12 +124,27 @@ test("WEB-48: download cards match release links and both Windows installer arch
     ${card("macOS", "universal.dmg")}
     ${card("Linux", "amd64.AppImage · amd64.deb · x86_64.rpm")}
     ${card("Android", "aarch64.apk")}
-  </div></body></html>`);
+  </div>
+  <article class="prose">
+    <p>Read <a href="${repo}#if-your-system-shows-a-warning">what to do if your system shows a warning</a>.</p>
+  </article></body></html>`);
   const files = releaseFiles("1.6.0").EXPECTED;
   checkDownloads(document, files);
+  const warning = document.querySelector(".prose a");
+  warning.setAttribute("href", repo + "#installation");
+  assert.throws(() => checkDownloads(document, files), /README warning link/);
+  warning.setAttribute("href", repo + "#if-your-system-shows-a-warning");
+  const macWarning = document.querySelector("#macos .warning-guide");
+  macWarning.setAttribute("href", link);
+  assert.throws(() => checkDownloads(document, files), /macOS warning link/);
+  macWarning.setAttribute("href", warning.getAttribute("href"));
   const noArmMsi = files.filter((file) => !file.endsWith("arm64_en-US.msi"));
   assert.throws(() => checkDownloads(document, noArmMsi), /arm64_en-US\.msi/);
-  const android = document.querySelector("#android a");
+  const backup = document.querySelector("#android .warning-guide");
+  backup.setAttribute("href", link);
+  assert.throws(() => checkDownloads(document, files), /Android backup link/);
+  backup.setAttribute("href", "/Paperling/markdown-viewer-android/#backup");
+  const android = document.querySelector("#android a:not(.warning-guide)");
   android.setAttribute("href", link + "/download/latest.json");
   assert.throws(() => checkDownloads(document, files), /Android release link/);
   android.setAttribute("href", link);

@@ -175,7 +175,8 @@ New chats are associated with the full endpoint and the note path or temporary t
 - HTTPS images in Markdown and HTML can tell a host when you open a document. **Settings → Editor → Load remote images** is on by default. Turn it off before opening untrusted notes. Allowed images can also load during export or when a recipient opens an exported page.
 - **File history** can store a full local copy just by opening a note. To prevent this, turn off **Settings → Editor → Keep file history** before opening it. Reusing a path can show the previous file's history. Reopening a saved version can refresh its date. To delete earlier versions, choose **Clear file history** and wait for **Cleared**. If deletion fails, copies may remain.
 - **Draft recovery** separately copies unsaved text even with history and session reopening off. Save changes or explicitly discard them when closing each tab. On the welcome screen, **Clear recent files** removes file entries including pins. Recent folders, history and drafts are separate. Moving a file to trash keeps it in a nearby `.trash` folder.
-- **Android** uses a working copy for device files. If saving back fails, use **Save As** with a new name and check the copy before closing. Before clearing app data or uninstalling, save each important note to **Downloads** when available (Android 10+) or copy its source text into a trusted app and save it there. Back up linked images separately. Verify the backups outside Paperling.
+- **Upgrading from Android 1.0.50?** Save to Downloads can fail in that version. Follow the [backup guide](release-notes/v1.6.0.md#before-you-update) before reopening any originals. Verify your private notes and edits to device files outside Paperling before uninstalling.
+- **On newer Android versions**, Paperling uses a working copy for device files. If saving back fails, use **Save As** with a new name and check the copy before closing. Before clearing app data or uninstalling, save each important note to **Downloads** when available (Android 10+) or copy its source text into a trusted app and save it there. Back up linked images separately. Verify the backups outside Paperling.
 
 Read the [privacy policy](https://razee4315.github.io/Paperling/privacy/) for retention limits, key migration, network requests and removal. The [Android guide](https://razee4315.github.io/Paperling/markdown-viewer-android/) explains device files and recovery.
 
@@ -211,11 +212,14 @@ Use `scoop update paperling` to update this installation.
 
 ### Nix (x86_64 Linux)
 
-This command runs development code from the default branch. For the current stable build, choose the [published Linux packages](https://github.com/Razee4315/Paperling/releases/latest).
+With flakes enabled, run the source pinned to the 1.6.0 release.
 
 ```sh
-nix run github:Razee4315/Paperling
+nix run github:Razee4315/Paperling/v1.6.0
 ```
+
+Omit `/v1.6.0` to try development code from the default branch. For a prebuilt
+installer, choose one of the [published Linux packages](https://github.com/Razee4315/Paperling/releases/latest).
 
 The flake build skips in-app update checks. If you installed Paperling in a Nix
 profile, upgrade it through that profile. If you pinned the flake, update the

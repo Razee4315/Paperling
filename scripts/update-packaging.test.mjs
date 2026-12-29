@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { updatePackaging } from "./update-packaging.mjs";
+import { msiUpgrade, updatePackaging } from "./update-packaging.mjs";
 
 // B15. Exercise the actual layouts without changing packaging/ or requiring a
 // newly published version. Expected output is independent of the updater.
@@ -17,24 +17,24 @@ const version = "17.42.9";
 const base = "https://github.com/Razee4315/Paperling/releases";
 const hash = (hex) => hex.repeat(64);
 
-function fixture(eol = "\n") {
+function fixture(eol = "\n", target = version) {
     const files = new Map([...originals].map(([file, text]) => [file, text.replaceAll("\n", eol)]));
     let id = 0;
     function asset(suffix, hex) {
-        const name = `Paperling_${version}_${suffix}`;
+        const name = `Paperling_${target}_${suffix}`;
         return {
             id: ++id, name, digest: "sha256:" + hash(hex), state: "uploaded", size: 1024,
-            browser_download_url: `${base}/download/v${version}/${name}`,
+            browser_download_url: `${base}/download/v${target}/${name}`,
         };
     }
     const release = {
-        tag_name: "v" + version, html_url: base + "/tag/v" + version,
+        tag_name: "v" + target, html_url: base + "/tag/v" + target,
         draft: false, prerelease: false, published_at: "2026-11-02T23:58:16Z",
         assets: [asset("arm64-setup.exe", "a"), asset("universal.dmg", "b"),
             asset("x64_en-US.msi", "e"), asset("x64-portable.zip", "c"), asset("x64-setup.exe", "d")],
     };
     const writes = [];
-    const run = (args = [version]) => updatePackaging(args, {
+    const run = (args = [target]) => updatePackaging(args, {
         read: (file) => files.get(file),
         write(file, text) { writes.push(file); files.set(file, text); },
         release: () => release,
@@ -42,13 +42,46 @@ function fixture(eol = "\n") {
     return { files, release, writes, run };
 }
 
+test("INST-09: skip unchanged packages and validate both tagged MSI pairs before scheduling Windows", () => {
+    const unused = () => assert.fail("unexpected release lookup");
+    assert.equal(msiUpgrade("1.9.0", "1.9.0", unused), null);
+    assert.throws(() => msiUpgrade("1.10.0", "1.9.0", unused), /upgrade/);
+    assert.throws(() => msiUpgrade("1.9", "1.10.0", unused), /version/);
+
+    const load = (version) => {
+        const { release } = fixture("\n", version);
+        const x64 = release.assets.find((asset) => asset.name.endsWith("_x64_en-US.msi"));
+        release.assets.push({ ...x64, id: 6, name: x64.name.replace("x64", "arm64"),
+            browser_download_url: x64.browser_download_url.replace("x64", "arm64"), digest: "sha256:" + hash("f") });
+        return release;
+    };
+    const plan = msiUpgrade("1.9.0", "1.10.0", load);
+    for (const [pair, version] of [[plan.previous, "1.9.0"], [plan.current, "1.10.0"]]) {
+        assert.equal(pair.version, version);
+        for (const arch of ["x64", "arm64"])
+            assert.deepEqual(pair[arch], { url: `${base}/download/v${version}/Paperling_${version}_${arch}_en-US.msi`,
+                hash: hash(arch === "x64" ? "e" : "f") });
+    }
+    for (const bad of ["1.9.0", "1.10.0"]) {
+        assert.throws(() => msiUpgrade("1.9.0", "1.10.0", (version) => {
+            const release = load(version);
+            if (version === bad) release.assets.at(-1).digest = "sha256:" + hash("e");
+            return release;
+        }), /SHA-256/);
+    }
+});
+
 test("--check without a version looks up the existing package independently of the app version", () => {
     let requested;
     assert.throws(() => updatePackaging(["--check"], {
+        read(file) {
+            assert.equal(file, scoop);
+            return JSON.stringify({ version: "8.15.77" });
+        },
         release(v) { requested = v; return null; },
         write: () => assert.fail("unexpected write"),
     }), /published Paperling release/);
-    assert.equal(requested, previous);
+    assert.equal(requested, "8.15.77");
 });
 
 for (const eol of ["\n", "\r\n"]) {
@@ -61,7 +94,7 @@ for (const eol of ["\n", "\r\n"]) {
             if (file === brew) next = next.replace(/[a-f0-9]{64}/, hash("b"));
             if (file === installer) next = next
                 .replace(/ReleaseDate: .*/, "ReleaseDate: 2026-11-02")
-                .replace(/[A-F0-9]{64}/, hash("D"))
+                .replace(/(?<=Architecture: x64\r?\n  InstallerUrl: \S+\r?\n  InstallerSha256: )[A-F0-9]{64}/, hash("D"))
                 .replace(/(?<=Architecture: arm64\r?\n  InstallerUrl: \S+\r?\n  InstallerSha256: )[A-F0-9]{64}/, hash("A"));
             expected.set(file, next);
         }
@@ -146,6 +179,26 @@ test("validate every input before writing, including the last cask and static up
     files.delete(brew);
     assert.throws(() => run(), /paperling\.rb/);
     assert.deepEqual(writes, []);
+});
+
+test("PKG-06: reject alternate spellings of duplicate fields even for a current package", () => {
+    for (const [file, before, after] of [
+        [winget, "PackageVersion:", 'PackageVersion : 9.9.9\nPackageVersion:'],
+        [locale, "PackageVersion:", '"PackageVersion": 9.9.9\nPackageVersion:'],
+        [installer, "ManifestType:", '  "InstallerUrl": https://example.org/other.exe\nManifestType:'],
+        [installer, "ManifestType:", "  InstallerSha256 : " + hash("A") + "\nManifestType:"],
+        [brew, "  sha256 ", '  sha256\t"' + hash("a") + '"\n  sha256 '],
+        [scoop, '"version":', '"Version": "9.9.9",\n    "version":'],
+    ]) {
+        const { files, run, writes } = fixture();
+        run();
+        writes.length = 0;
+        files.set(file, files.get(file).replace(before, after));
+        for (const args of [[version, "--check"], [version]]) {
+            assert.throws(() => run(args), (error) => error.message.includes("packaging/" + file));
+            assert.deepEqual(writes, []);
+        }
+    }
 });
 
 test("reject invalid arguments before contacting GitHub or writing", () => {

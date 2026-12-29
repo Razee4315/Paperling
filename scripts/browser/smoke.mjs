@@ -215,8 +215,64 @@ async function cancelClose(page, draft, saveLabel = saveNow) {
 }
 
 function recoveryIncludes(draft) {
+    const { content, filePath } = typeof draft === "string" ? { content: draft } : draft;
     return JSON.parse(localStorage.getItem("paperling.buffer-backup.v1") ?? "[]")
-        .some((entry) => entry.content === draft);
+        .some((entry) => entry.content === content && (filePath === undefined || entry.filePath === filePath));
+}
+
+// UPD-10. Recover an edit on launch so even a slow runner has unsaved
+// work when the four-second update check fires. Use the desktop updater.
+async function updater(page) {
+    const url = base + "?fakefs=1&cli=" + encodeURIComponent(ideas);
+    await page.goto(url);
+    await fileButton(page, "Ideas.md").waitFor();
+    const original = await disk(page, ideas);
+    const edit = "Still writing — café";
+    const draft = original + edit;
+    await button(page, "Edit mode").click();
+    await editorText(page, "Build a better");
+    await page.locator(".cm-content:visible").first().press("ControlOrMeta+End");
+    await page.keyboard.insertText(edit);
+    const backup = { content: draft, filePath: ideas };
+    await page.waitForFunction(recoveryIncludes, backup);
+
+    await page.goto(url + "&update=1");
+    const offer = page.getByRole("dialog", { name: "Update available", exact: true });
+    const prompt = page.getByRole("alertdialog", { name: "Unsaved Changes", exact: true });
+    await focused(offer);
+    await page.evaluate(() => { window.__fakefs.updateFails = true; });
+    await button(offer, "Update now").click();
+    await focused(prompt);
+    await offer.waitFor({ state: "hidden" });
+    await prompt.getByText("Ideas.md", { exact: true }).waitFor();
+    await button(prompt, "Don't Save").click();
+    await offer.getByRole("alert").filter({ hasText: "The installer could not be started" }).waitFor();
+    // UPD-11. The warning must give focus back to the update dialog.
+    // The restored edit must still belong to its original file.
+    await prompt.waitFor({ state: "hidden" });
+    await focused(offer);
+    assert.equal(await page.evaluate(recoveryIncludes, backup), true, "A failed install must restore recovery");
+    await verifyDisk(page, ideas, original);
+    await capture(page, "updater-failed");
+
+    // Discard only authorized the failed attempt. Enable autosave while
+    // the new decision holds it paused so the next write needs no keystroke.
+    await button(offer, "Try Again").click();
+    await focused(prompt);
+    await offer.waitFor({ state: "hidden" });
+    await page.evaluate(() => {
+        localStorage.setItem("paperling:autoSave", "true");
+        window.dispatchEvent(new CustomEvent("paperling:autosave-toggle", { detail: { enabled: true } }));
+    });
+    await button(prompt, "Cancel").click();
+    await prompt.waitFor({ state: "hidden" });
+    await offer.waitFor({ state: "hidden" });
+    await page.waitForFunction(({ path, draft }) => window.__fakefs.read(path) === draft, { path: ideas, draft });
+    await button(page.locator("footer"), "Saved").waitFor();
+    await verifyDisk(page, ideas, draft);
+    const commands = await page.evaluate(() => window.__fakefs.log.map(({ cmd }) => cmd)
+        .filter(cmd => cmd.startsWith("plugin:updater|") || cmd.startsWith("plugin:process|") || cmd === "save_file"));
+    assert.deepEqual(commands, ["plugin:updater|check", "plugin:updater|download", "plugin:updater|install", "save_file"]);
 }
 
 async function firstNote(page) {
@@ -1670,8 +1726,21 @@ async function touchHome(page) {
     assert.match(instructions, /1\.0\.50[\s\S]+verify every backup[\s\S]+download the APK/i);
     await capture(page, "website-android-download");
 
-    await page.goto(base + "markdown-viewer-android/");
+    // WEB-53. Ordinary backups are useful on every version. Keep them
+    // reachable independently of the older signing-key migration.
+    const general = card.getByRole("link", { name: /Back up your notes/ });
+    await center(general);
+    await general.tap();
+    await page.waitForURL(base + "markdown-viewer-android/#backup");
     const guide = page.locator("article");
+    const backupHeading = guide.locator("#backup");
+    await page.waitForFunction(() => {
+        const box = document.getElementById("backup")?.getBoundingClientRect();
+        return box && box.top >= document.querySelector(".site-header").getBoundingClientRect().bottom &&
+            box.bottom <= innerHeight;
+    });
+    await bounds(backupHeading, { hit: false });
+    await capture(page, "website-android-backup");
     const backup = guide.getByRole("link", { name: "Android backup steps" });
     assert.match(await guide.innerText(), /1\.0\.50[\s\S]+before uninstalling[\s\S]+latest release/i);
     await center(backup);
@@ -1956,7 +2025,7 @@ async function smallSite(page) {
     await bounds(release);
     await capture(page, "website-download-" + suffix);
     await page.locator("#android summary").click();
-    await page.locator("#android[open] a[href]").waitFor();
+    await page.locator("#android[open]").getByRole("link", { name: /Find Android downloads/ }).waitFor();
     await center(page.locator("#android summary"));
     assert.ok(await fits(), "Installer instructions overflow");
     await capture(page, "website-install-" + suffix);
@@ -1974,6 +2043,7 @@ try {
     browser = await chromium.launch({ channel: "chrome" });
     if (app) {
         await scenario("desktop", 1280, 800, desktop);
+        await scenario("updater", 1024, 768, updater);
         await scenario("first-note", 800, 720, firstNote);
         await scenario("tabs", 1280, 800, tabs);
         for (const format of ["html", "docx"]) {

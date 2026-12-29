@@ -1,4 +1,4 @@
-# Dependabot config for the four ecosystems this repo actually uses.
+# Dependabot checks five dependency sets across three package ecosystems.
 #
 # The important detail is the frontend ecosystem: every workflow installs with
 # `bun install --frozen-lockfile`, so bun.lock is the lockfile of record and the
@@ -14,8 +14,8 @@
 # Dependabot alerts still fire, and CI's osv-scan job reads bun.lock directly.
 # Nothing was lost that previously worked, since those fix PRs never merged.
 #
-# Updates are grouped so a routine week is one PR per ecosystem instead of a
-# dozen. Major bumps stay ungrouped so each gets reviewed on its own.
+# CI-15. Spread weekly checks across weekdays (UTC) so their test jobs
+# don't all compete for runners at once. Review major updates separately.
 version: 2
 
 updates:
@@ -25,22 +25,18 @@ updates:
     schedule:
       interval: weekly
       day: monday
+      time: "05:00"
     open-pull-requests-limit: 5
     commit-message:
       prefix: chore(deps)
-    # katex is pinned on purpose. rehype-katex renders with its own
-    # `katex ^0.16` dependency, while the app imports katex's CSS and the
-    # mhchem extension (which patches `../katex.mjs`, the top-level copy). A
-    # 0.17+ top-level katex splits them: formulas render with 0.16 against
-    # newer CSS, and \ce chemistry stops working. Lift this together with a
-    # rehype-katex release that accepts the newer line.
-    ignore:
-      - dependency-name: katex
-        versions: [">=0.17.0"]
     groups:
       frontend:
         patterns:
           - "*"
+        # Review KaTeX separately. Keep its exact pin and override in
+        # sync so rehype-katex uses the renderer patched by mhchem.
+        exclude-patterns:
+          - "katex"
         update-types:
           - minor
           - patch
@@ -50,7 +46,8 @@ updates:
     directory: /docs
     schedule:
       interval: weekly
-      day: monday
+      day: tuesday
+      time: "06:00"
     open-pull-requests-limit: 5
     commit-message:
       prefix: chore(deps)
@@ -73,7 +70,8 @@ updates:
     directory: /scripts/browser
     schedule:
       interval: weekly
-      day: monday
+      day: wednesday
+      time: "07:00"
     commit-message:
       prefix: ci(deps)
     groups:
@@ -88,7 +86,8 @@ updates:
     directory: /src-tauri
     schedule:
       interval: weekly
-      day: monday
+      day: thursday
+      time: "08:00"
     open-pull-requests-limit: 5
     commit-message:
       prefix: chore(deps)
@@ -101,14 +100,14 @@ updates:
           - patch
 
   # ─── GitHub Actions ───────────────────────────────────────────
-  # ci.yml pins osv-scanner-action to a tag and notes that Dependabot keeps it
-  # current. That was only ever true in principle: with no config file the
-  # github-actions ecosystem was never enabled. This entry makes it real.
+  # Keep full commit pins when reviewing action updates, including the
+  # reusable OSV workflow. The tag comment identifies the upstream release.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
-      day: monday
+      day: friday
+      time: "09:00"
     open-pull-requests-limit: 5
     commit-message:
       prefix: ci(deps)

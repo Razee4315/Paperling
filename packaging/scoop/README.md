@@ -15,8 +15,8 @@ scoop update
 scoop update paperling
 ```
 
-Please update through Scoop, not through the update prompt inside the app. The
-prompt runs the normal installer and would leave a second copy outside Scoop.
+Use Scoop for updates. On Paperling 1.4 and earlier, choosing **Update now**
+in the app could install a second copy outside Scoop.
 
 Your settings live in your Windows user profile, so updating or uninstalling
 with Scoop does not remove them. Your Markdown files are never touched.

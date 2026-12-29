@@ -76,6 +76,10 @@ below also work with `gh workflow run <workflow-file> --ref <branch>`.
 | [Android Test Build](.github/workflows/android-build.yml) | Checks the debug-signed ARM64 APK. Add `-f emulator=true` to exercise Settings, typing and system Back on Android 15. |
 | [Nix build](.github/workflows/nix-build.yml) | Builds the flake package. Add `-f smoke=true` to open a Markdown file and capture the packaged window on Linux. |
 
+Use an emulator or a spare device for the Android test APK. It shares the
+release app’s ID but uses a different signing key. Do not uninstall a
+release copy to try it. Uninstalling deletes private notes.
+
 Use the commit shown on each run to confirm you tested the same revision.
 Keep screenshots and fixture files free of personal data.
 

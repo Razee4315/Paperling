@@ -221,6 +221,9 @@ async function checkLinks(path, document) {
 // WEB-48. The public release can still be one version behind this preview.
 // Compare the rendered cards with the inventory checked for this build.
 export function checkDownloads(page, files) {
+  // WEB-51. The icon in the README heading makes #installation a dead link.
+  const warning = page.querySelector(`.prose a[href="${SITE.repo}#if-your-system-shows-a-warning"]`);
+  assert.match(warning?.textContent ?? "", /\bwarning\b/i, "README warning link");
   const packages = {
     Windows: ["x64-setup.exe", "arm64-setup.exe", "x64_en-US.msi", "arm64_en-US.msi", "x64-portable.zip"],
     macOS: ["universal.dmg"],
@@ -233,7 +236,14 @@ export function checkDownloads(page, files) {
   for (const [platform, suffixes] of Object.entries(packages)) {
     const card = page.querySelector(`.packages details.platform#${platform.toLowerCase()}`);
     assert.equal(card?.querySelector("summary strong")?.textContent.trim(), platform);
-    assert.equal(card.querySelector("a.text-link")?.getAttribute("href"), link, `${platform} release link`);
+    // WEB-52. Keep platform help separate from the download link.
+    const download = card.querySelector("a.text-link:not(.warning-guide)");
+    assert.equal(download?.getAttribute("href"), link, `${platform} release link`);
+    const help = card.querySelector("a.warning-guide")?.getAttribute("href");
+    if (platform === "macOS" || platform === "Windows")
+      assert.equal(help, warning.getAttribute("href"), `${platform} warning link`);
+    if (platform === "Android")
+      assert.equal(help, SITE.base + "markdown-viewer-android/#backup", "Android backup link");
     // Both Windows architectures share one visible .msi label.
     const labels = new Set(suffixes.map((name) => name.endsWith(".msi") ? ".msi" : name));
     const text = card.querySelector("summary span:not([aria-hidden])")?.textContent;
