@@ -212,11 +212,14 @@ Use `scoop update paperling` to update this installation.
 
 ### Nix (x86_64 Linux)
 
-This command runs development code from the default branch. For the current stable build, choose the [published Linux packages](https://github.com/Razee4315/Paperling/releases/latest).
+With flakes enabled, run the source pinned to the 1.6.0 release.
 
 ```sh
-nix run github:Razee4315/Paperling
+nix run github:Razee4315/Paperling/v1.6.0
 ```
+
+Omit `/v1.6.0` to try development code from the default branch. For a prebuilt
+installer, choose one of the [published Linux packages](https://github.com/Razee4315/Paperling/releases/latest).
 
 The flake build skips in-app update checks. If you installed Paperling in a Nix
 profile, upgrade it through that profile. If you pinned the flake, update the

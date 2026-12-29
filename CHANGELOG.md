@@ -11,7 +11,7 @@ dialog show, so keep it to a handful of lines and link to the full notes in
 
 ## [Unreleased]
 
-## [1.6.0] - 2026-12-28
+## [1.6.0] - 2026-12-29
 
 **Save open notes first.** On 1.4 or earlier, portable and Scoop users should skip **Update now** and use the ZIP or Scoop.
 

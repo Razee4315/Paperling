@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
 
 PackageIdentifier: Razee4315.Paperling
-PackageVersion: 1.5.0
+PackageVersion: 1.6.0
 PackageLocale: en-US
 Publisher: Saqlain Abbas
 PublisherUrl: https://github.com/Razee4315
@@ -16,8 +16,8 @@ PrivacyUrl: https://razee4315.github.io/Paperling/privacy/
 ShortDescription: A no-setup Markdown reader and editor with live preview, math, diagrams and an optional AI assistant.
 Description: |-
   Paperling opens Markdown files and lets you read or edit them right away, with no vault or plugins to set up.
-  It has Reader, Code and Split views, math, chemistry and Mermaid diagrams, folder search, wikilinks, file history and seven themes.
-  Files stay on the device. There is no account and no telemetry. The AI assistant is optional and uses a model you choose.
+  It has Reader, Split and Edit views, math, chemistry and Mermaid diagrams, folder search, wikilinks, file history and seven themes.
+  Notes are stored locally. Paperling requires no account and collects no telemetry. Optional AI requests can send note text, including unsaved edits, to the service you choose.
 Moniker: paperling
 Tags:
 - editor
@@ -29,6 +29,6 @@ Tags:
 - note-taking
 - notes
 - writing
-ReleaseNotesUrl: https://github.com/Razee4315/Paperling/releases/tag/v1.5.0
+ReleaseNotesUrl: https://github.com/Razee4315/Paperling/releases/tag/v1.6.0
 ManifestType: defaultLocale
 ManifestVersion: 1.12.0

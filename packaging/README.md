@@ -2,26 +2,36 @@
 
 Package manager files for Paperling, and how to publish them.
 
-| Channel | Files | Status (2026-12-23) |
+| Channel | Files | Status after 1.6.0 |
 | --- | --- | --- |
-| Scoop (Windows) | [`scoop/`](scoop/) | Live in [`Razee4315/scoop-bucket`](https://github.com/Razee4315/scoop-bucket) |
-| winget (Windows) | [`winget/`](winget/) | 1.5.0 [submitted](https://github.com/microsoft/winget-pkgs/pull/515050), waiting for review |
-| Homebrew (macOS) | [`homebrew/paperling.rb`](homebrew/paperling.rb) | Ready. Needs the public `Razee4315/homebrew-tap` repository |
+| Scoop (Windows) | [`scoop/`](scoop/) | Use the [public bucket](https://github.com/Razee4315/scoop-bucket) to check the version available to Scoop users |
+| winget (Windows) | [`winget/`](winget/) | [1.5.0 submission](https://github.com/microsoft/winget-pkgs/pull/515050). The 1.6.0 files here are for a separate submission |
+| Homebrew (macOS) | [`homebrew/paperling.rb`](homebrew/paperling.rb) | Requires a Mac audit and a public tap |
 | Nix (x86_64 Linux) | [`flake.nix`](../flake.nix) | Works from this repository, built in CI |
 
 ## After each release
 
-Run this once the release is **published** (a draft is not enough):
+Wait for the release to be **published** before running these checks.
 
 ```sh
-node scripts/update-packaging.mjs 1.5.0
+node scripts/check-release.mjs 1.6.0
+node scripts/update-packaging.mjs 1.6.0
+node scripts/update-packaging.mjs 1.6.0 --check
 winget validate --manifest packaging/winget
 ```
 
-The script sets the version, links, release date and SHA-256 values in all three
+Replace `1.6.0` with the release version. With no version, `--check` checks the
+version already in the Scoop manifest, which may be an earlier release.
+
+The packaging script sets the version, links, release date and SHA-256 values in all three
 sets of manifests. The hashes are the ones GitHub recorded for the release
-files, so nothing is downloaded or typed by hand. Commit the result, then update
+files. Check the diff, commit the result, then update
 each channel as described below.
+
+A pull request that increases the package version tests the public MSI files
+on clean Windows x64 and ARM64 runners. Each job installs the prior version,
+upgrades it, verifies the registered app and executable, then removes the test
+installation. Other changes skip these two jobs.
 
 ## Scoop
 
@@ -30,7 +40,8 @@ each channel as described below.
 with `scripts/make-portable-zip.ps1`.
 
 The public repository is [`Razee4315/scoop-bucket`](https://github.com/Razee4315/scoop-bucket).
-After a release, copy the updated `bucket/paperling.json` over. People install with:
+After a release, copy the updated manifest and any README changes to the bucket.
+Check the version available there before announcing the Scoop update.
 
 ```powershell
 scoop bucket add paperling https://github.com/Razee4315/scoop-bucket
@@ -79,8 +90,13 @@ Check it on a Mac before publishing: `brew audit --cask --online razee4315/tap/p
 `Cargo.lock` changes.
 
 ```sh
-nix run github:Razee4315/Paperling
+nix run github:Razee4315/Paperling/v1.6.0
 ```
+
+The release tag selects the app source. `flake.lock` pins the build inputs.
+The unversioned command follows development. This package skips in-app updates.
+Change the tag when updating a pinned configuration. Manage profile installs
+through Nix.
 
 A change to `bun.lock` also needs a new `bunDepsHashes` value in the flake. The
 failing CI run prints the right one.

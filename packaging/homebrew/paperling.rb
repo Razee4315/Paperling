@@ -2,8 +2,8 @@
 # repository does not accept apps that fail Gatekeeper, and the macOS build is
 # not signed and notarized yet. See packaging/README.md.
 cask "paperling" do
-  version "1.5.0"
-  sha256 "d92318b8d3f8899e1e89a32d68ac24bbc5d0d4129c6b67001b8e470f48c1e00c"
+  version "1.6.0"
+  sha256 "8e511c3931e742ddce8091240bd1cbb8105ad5327b5a628d503c367205a7c662"
 
   url "https://github.com/Razee4315/Paperling/releases/download/v#{version}/Paperling_#{version}_universal.dmg"
   name "Paperling"
@@ -27,8 +27,9 @@ cask "paperling" do
   ]
 
   caveats <<~EOS
-    Paperling is not notarized by Apple yet, so macOS may say it is damaged.
-    If it does, run this once and open it again:
-      xattr -cr /Applications/Paperling.app
+    Apple has not notarized Paperling. Check that the download came from
+    https://github.com/Razee4315/Paperling/releases and review any warning
+    in System Settings > Privacy & Security. Follow your device policy.
+    Stop if you cannot verify the source or macOS reports malware or damage.
   EOS
 end
