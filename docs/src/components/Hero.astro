@@ -253,6 +253,8 @@ import Icon from "./Icon.astro";
     scroll-margin-block: 12px;
   }
   .hero-actions .text-link {
+    /* WEB-54. Keep the same wrap point when the display font arrives. */
+    min-inline-size: min(100%, 5.5em);
     min-height: 44px;
     padding-block: 8px;
   }
@@ -269,10 +271,13 @@ import Icon from "./Icon.astro";
     }
   }
   .say .button {
+    /* WEB-54. Reserve room for “Windows downloads” before detection.
+       Otherwise the label change can move “Try it here” under a pointer. */
+    min-inline-size: min(100%, 15.5em);
     min-height: 58px;
     max-width: 100%;
     overflow-wrap: anywhere;
-    padding-inline: 28px;
+    padding-inline: min(28px, 5vw);
     border-radius: 99px;
     background: var(--ink);
     color: #fffbf2;
