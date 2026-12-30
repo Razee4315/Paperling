@@ -109,10 +109,13 @@ import Icon from "./Icon.astro";
   const draggable = matchMedia("(hover: hover) and (pointer: fine)");
   let intro: ReturnType<typeof gsap.timeline> | undefined;
   let layout: ResizeObserver | undefined;
+  let launch: { play(): void; reset(): void } | undefined;
   // A change of preference can interrupt the font/physics load or the
   // animation itself. Never resume halfway through a hidden opening pose.
   function finishIntro() {
     layout?.disconnect();
+    launch?.reset();
+    launch = undefined;
     intro?.revert();
     root.classList.add("clean");
     buddy.style.removeProperty("transform");
@@ -171,17 +174,29 @@ import Icon from "./Icon.astro";
       const drops = measureDrops();
       const scatter = pile ? pile.prepare(drops) : prepareScatter(host, drops);
       const reveal = prepareReveal(copy, words);
-      return () => {
-        root.classList.add("clean");
-        scatter();
-        reveal();
+      return {
+        reset: reveal.reset,
+        play() {
+          root.classList.add("clean");
+          scatter();
+          reveal.play();
+        },
       };
     };
-    let launch: (() => void) | undefined;
-    layout = new ResizeObserver(() => {
+    // WEB-61. Staging changes the widths of the words themselves. Watch
+    // their containers and the fixed-size marks to avoid measuring in a
+    // loop. A late font can also change advances inside an unchanged line.
+    const refresh = () => {
+      launch?.reset();
       launch = intro && intro.time() < intro.labels.charge ? prepare() : undefined;
-    });
-    for (const element of [host, ...words, ...inline]) layout.observe(element);
+    };
+    layout = new ResizeObserver(refresh);
+    for (const element of [host, ...lines, ...labels, ...inline]) layout.observe(element);
+    if (document.fonts.status === "loading") {
+      document.fonts.ready.then(() => {
+        if (launch) refresh();
+      });
+    }
     if (pal) {
       intro.to(buddy, { yPercent: 0, duration: 0.96, ease: "sine.inOut" }, 0)
         .add(pal.wave, "burst+=1.8");
@@ -225,7 +240,7 @@ import Icon from "./Icon.astro";
         rocking.length = 0;
         const start = launch ?? prepare();
         launch = undefined;
-        start();
+        start.play();
       }, "burst");
     if (!pal) return;
     // A transparent headline can still receive keyboard focus. Hiding it
@@ -297,8 +312,13 @@ import Icon from "./Icon.astro";
     width: calc(1.2em * var(--raw));
     pointer-events: none;
   }
+  /* WEB-61. Keep the original mark size and pivot when its slot closes. */
+  h1 .m {
+    font-size: calc(var(--h) * (1 - var(--shrink)));
+  }
   .m.gap {
     justify-content: flex-start;
+    transform-origin: 0.6em center;
   }
   .m :global(.mark) {
     flex: none;

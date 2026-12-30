@@ -23,16 +23,21 @@ export function turnFrames(dx: number, widthRatio: number, size: number, index: 
 
 // Start at the last compressed pose, before the heading changes size.
 // The lift peaks at 420 ms and settles over the next half second.
-function lift(el: HTMLElement, index: number) {
-  const start = el.classList.contains("phrase")
+export function liftFrames(el: HTMLElement) {
+  // A resize during the shake means we're measuring again at release.
+  // Use the actual compressed pose in that case, including its old height.
+  const start = el.style.transform || (el.classList.contains("phrase")
     ? "none"
-    : `translateY(${el.clientHeight * 0.04}px) scaleY(0.92)`;
-  const frames = [
+    : `translateY(${el.clientHeight * 0.04}px) scaleY(0.92)`);
+  return [
     { transform: start, opacity: el.classList.contains("label") ? 0.9 : 0.8, easing: ease },
     { transform: "translateY(-2%) scaleY(1.035)", opacity: 1, offset: 420 / 920, easing: ease },
     { transform: "none", opacity: 1 },
   ];
-  const effect = new KeyframeEffect(el, frames, {
+}
+
+function lift(el: HTMLElement, index: number) {
+  const effect = new KeyframeEffect(el, liftFrames(el), {
     duration: 920,
     delay: index * 26,
     fill: "backwards",
@@ -45,13 +50,15 @@ function lift(el: HTMLElement, index: number) {
 // The real heading stays selectable and appears once in the reading order.
 export function prepareReveal(copy: HTMLElement, words: HTMLElement[]) {
   const parts = [...copy.querySelectorAll<HTMLElement>(".word > span, .phrase span")];
-  const boxes = () => parts.map((part) => part.getBoundingClientRect());
-  const tracks = words.map(lift);
-  const initial = boxes();
+  const marks = [...copy.querySelectorAll<SVGSVGElement>("h1 .mark, p .mark")];
+  const boxes = (items: Element[]) => items.map((el) => el.getBoundingClientRect());
+  const sources = boxes(marks);
+  const initial = boxes(parts);
   copy.style.setProperty("--raw", "0");
-  const final = boxes();
-  copy.style.removeProperty("--raw");
+  const final = boxes(parts);
+  const targets = boxes(marks);
 
+  const tracks: Animation[] = [];
   const layers: [HTMLElement, HTMLElement][] = [];
   function add(el: HTMLElement, frames: Keyframe[]) {
     const effect = new KeyframeEffect(el, frames, { duration: 940, easing: ease });
@@ -84,12 +91,38 @@ export function prepareReveal(copy: HTMLElement, words: HTMLElement[]) {
     out.onfinish = out.oncancel = () => layer.remove();
   });
 
-  return () => {
-    for (const el of words) {
-      el.style.removeProperty("transform");
-      el.style.removeProperty("opacity");
-    }
+  const wrappers = marks.map((el) => el.parentElement!);
+  // WEB-61. Stage the final layout at rest. Hold every moving part over
+  // its original position until launch so the marks and copy stay aligned.
+  if (canTurn) {
+    wrappers.forEach((el, i) => {
+      const dx = sources[i].x - targets[i].x;
+      const dy = sources[i].y - targets[i].y;
+      el.style.translate = `${dx}px ${dy}px`;
+    });
     for (const [word, layer] of layers) word.append(layer);
-    for (const track of tracks) track.play();
+    for (const track of tracks) track.pause();
+  } else copy.style.removeProperty("--raw");
+  const lifts = words.map(lift);
+
+  function clear() {
+    copy.style.removeProperty("--raw");
+    for (const el of wrappers) el.style.removeProperty("translate");
+  }
+  return {
+    reset() {
+      for (const track of tracks) track.cancel();
+      for (const [, layer] of layers) layer.remove();
+      clear();
+    },
+    play() {
+      clear();
+      for (const el of words) {
+        el.style.removeProperty("transform");
+        el.style.removeProperty("opacity");
+      }
+      for (const track of tracks) track.play();
+      for (const lift of lifts) lift.play();
+    },
   };
 }

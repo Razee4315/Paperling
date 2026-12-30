@@ -13,7 +13,7 @@ import { renderNote, sample } from "../src/lib/note.ts";
 import {
   advanceFlight, burst, flight, flightTime, markerFrames, pose, STEP, vibration, WINDUP,
 } from "../src/lib/burst.ts";
-import { turnFrames } from "../src/scripts/reveal.ts";
+import { liftFrames, turnFrames } from "../src/scripts/reveal.ts";
 import { releaseFiles } from "../../scripts/release-files.mjs";
 import { assetPath, checkDownloads, checkProseSpacing, checkSitemap, requestUrl } from "./verify-site.mjs";
 
@@ -117,6 +117,20 @@ test("WEB-60: the two typefaces share a turning point without animating font met
     for (const frame of [...raw, ...clean])
       assert.ok(Object.keys(frame).every((key) => ["transform", "rotate", "offset", "easing"].includes(key)));
   }
+});
+
+test("WEB-61: a resize during wind-up preserves the on-screen pose at release", () => {
+  const { document } = parseHTML('<span class="word">page</span>');
+  const word = document.querySelector(".word");
+  Object.defineProperty(word, "clientHeight", { value: 100 });
+  assert.equal(liftFrames(word)[0].transform, "translateY(4px) scaleY(0.92)");
+  // The word was 66px tall when the compression started. Its final height
+  // cannot be used to recover how far it moved before the resize.
+  word.style.transform = "translate(0px, 2.64px) scale(1, 0.92)";
+  const frames = liftFrames(word);
+  assert.equal(frames[0].transform, word.style.transform);
+  assert.equal(frames.at(-1).transform, "none");
+  assert.equal(frames.at(-1).opacity, 1);
 });
 
 test("WEB-59: each piece gets one independent, bounded arc per visit", () => {
