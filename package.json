@@ -23,7 +23,7 @@
     "@codemirror/view": "^6.44.3",
     "@fontsource/fira-sans": "^5.3.1",
     "@fontsource/inter": "^5.3.2",
-    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^6.0.0",
     "@fontsource/lora": "^5.3.1",
     "@fontsource/merriweather": "^5.3.1",
     "@fontsource/source-serif-4": "^5.3.2",
