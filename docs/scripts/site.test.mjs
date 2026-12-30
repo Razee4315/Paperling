@@ -10,7 +10,10 @@ import {
 import { comparisons } from "../src/lib/comparisons.ts";
 import { parseHTML } from "linkedom";
 import { renderNote, sample } from "../src/lib/note.ts";
-import { burst, flight, flightTime, STEP, vibration, WINDUP } from "../src/lib/burst.ts";
+import {
+  advanceFlight, burst, flight, flightTime, markerFrames, pose, STEP, vibration, WINDUP,
+} from "../src/lib/burst.ts";
+import { liftFrames, turnFrames } from "../src/scripts/reveal.ts";
 import { releaseFiles } from "../../scripts/release-files.mjs";
 import { assetPath, checkDownloads, checkProseSpacing, checkSitemap, requestUrl } from "./verify-site.mjs";
 
@@ -59,6 +62,75 @@ test("WEB-58: pieces accelerate smoothly from rest into real-time motion", () =>
   const xs = frames.slice(0, 4).map(frameX);
   assert.equal(xs[0], drop.x);
   assert.ok(xs[0] - xs[1] < 1 && xs[1] - xs[2] < xs[2] - xs[3]);
+});
+
+test("WEB-60: precomputed turns preserve the vibration and release at rest", () => {
+  for (const sign of [-1, 1]) {
+    const frames = markerFrames(sign);
+    assert.equal(frames.length, Math.round(WINDUP * 60) + 1);
+    for (const [i, { transform }] of frames.entries()) {
+      const [, angle, scale] = transform.match(/^rotate\((.+)deg\) scale\((.+)\)$/);
+      const wave = vibration(i / (frames.length - 1), Math.PI / 2);
+      assert.ok(Math.abs(Number(angle) - sign * 15 * wave) < 1e-7);
+      assert.ok(Math.abs(Number(scale) - 1 - 0.07 * wave) < 1e-7);
+    }
+  }
+});
+
+test("WEB-60: a delayed first paint cannot skip the launch ramp", () => {
+  assert.equal(advanceFlight(0, 0), 0);
+  const late = advanceFlight(0, 200);
+  assert.ok(late > 0 && flightTime(late) < STEP / 10);
+  for (const hz of [30, 60, 120, 144]) {
+    let age = 0;
+    for (let i = 0; i < hz; i++) age = advanceFlight(age, 1000 / hz);
+    assert.ok(Math.abs(age - 1000) < 1e-6);
+  }
+  assert.equal(advanceFlight(500, 1000) - 500, 3 * STEP);
+});
+
+test("WEB-60: marks grow in place on the same desktop and touch path", () => {
+  const [drop] = burst({ x: 125, y: 180, size: 18, mark: "star", tone: "cyan" }, 390);
+  const { frames } = flight(drop, 390, 770);
+  const first = pose(drop.x, drop.y, 0, drop.startScale, 0);
+  assert.equal(frames[0].transform, first);
+  const full = pose(drop.x, drop.y, 0, 1, 0);
+  assert.equal(first, full + ` scale(${drop.startScale})`);
+  const scales = frames.map(({ transform }) =>
+    Number(transform.match(/scale\(([^)]+)\)$/)?.[1] ?? 1));
+  assert.ok(scales[0] < 1 && scales.at(-1) === 1);
+  assert.ok(scales.every((s, i) => i === 0 || s >= scales[i - 1]));
+});
+
+test("WEB-60: the two typefaces share a turning point without animating font metrics", () => {
+  let prior = 0;
+  for (let i = 0; i < 4; i++) {
+    const { raw, clean } = turnFrames(-75, 0.8, 0.6, i);
+    assert.equal(raw[2].offset, clean[1].offset);
+    assert.ok(raw[2].offset > prior);
+    prior = raw[2].offset;
+    assert.equal(raw[2].rotate, "x 90deg");
+    assert.equal(clean[1].rotate, "x -90deg");
+    assert.equal(raw[0].transform, "translateX(-75px) scale(0.6)");
+    assert.equal(clean[0].transform, "translateX(-75px) scale(0.8, 0.6)");
+    assert.equal(clean.at(-1).transform, "none");
+    for (const frame of [...raw, ...clean])
+      assert.ok(Object.keys(frame).every((key) => ["transform", "rotate", "offset", "easing"].includes(key)));
+  }
+});
+
+test("WEB-61: a resize during wind-up preserves the on-screen pose at release", () => {
+  const { document } = parseHTML('<span class="word">page</span>');
+  const word = document.querySelector(".word");
+  Object.defineProperty(word, "clientHeight", { value: 100 });
+  assert.equal(liftFrames(word)[0].transform, "translateY(4px) scaleY(0.92)");
+  // The word was 66px tall when the compression started. Its final height
+  // cannot be used to recover how far it moved before the resize.
+  word.style.transform = "translate(0px, 2.64px) scale(1, 0.92)";
+  const frames = liftFrames(word);
+  assert.equal(frames[0].transform, word.style.transform);
+  assert.equal(frames.at(-1).transform, "none");
+  assert.equal(frames.at(-1).opacity, 1);
 });
 
 test("WEB-59: each piece gets one independent, bounded arc per visit", () => {
