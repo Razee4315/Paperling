@@ -72,7 +72,7 @@ import Icon from "./Icon.astro";
   import { createPile, prepareScatter } from "../scripts/pile";
   import { prepareReveal } from "../scripts/reveal";
   import { wake } from "../scripts/mascot";
-  import { burst, vibration, WINDUP, type Tone } from "../lib/burst";
+  import { burst, markerFrames, vibration, WINDUP, type Tone } from "../lib/burst";
   import type { MarkName } from "../lib/symbols";
 
   const root = document.documentElement;
@@ -102,7 +102,7 @@ import Icon from "./Icon.astro";
   }
 
   const inline = [...copy.querySelectorAll<SVGSVGElement>(".mark")];
-  const words = copy.querySelectorAll(".word, .phrase, .label");
+  const words = [...copy.querySelectorAll<HTMLElement>(".word, .phrase, .label")];
   const lines = copy.querySelectorAll("h1, p");
   const labels = copy.querySelectorAll(".label");
   const markers = copy.querySelectorAll(".m");
@@ -117,8 +117,10 @@ import Icon from "./Icon.astro";
     root.classList.add("clean");
     buddy.style.removeProperty("transform");
     buddy.removeAttribute("transform");
-    for (const layer of [host, ...lines])
+    for (const layer of [host, copy])
       for (const animation of layer.getAnimations({ subtree: true })) animation.cancel();
+    for (const pending of hero.querySelectorAll(".floor .mark:not(.piece), [data-ink]"))
+      pending.remove();
   }
 
   // WEB-55. Measure the whole line-up before changing the type or appending
@@ -168,7 +170,7 @@ import Icon from "./Icon.astro";
     const prepare = () => {
       const drops = measureDrops();
       const scatter = pile ? pile.prepare(drops) : prepareScatter(host, drops);
-      const reveal = prepareReveal(copy);
+      const reveal = prepareReveal(copy, words);
       return () => {
         root.classList.add("clean");
         scatter();
@@ -188,12 +190,21 @@ import Icon from "./Icon.astro";
     // through each turn. Only the labels move inside the two fixed links.
     const across = { duration: WINDUP, ease: vibration };
     const sway = { duration: WINDUP, ease: (t: number) => vibration(t, Math.PI / 2) };
+    // WEB-60. Sample the same vertical wave once for each direction.
+    // Rewriting every mark's scale in JS repaints the whole row on Chrome.
+    const turns = [markerFrames(-1), markerFrames(1)];
+    const rocking = [...markers].map((el, i) => {
+      const effect = new KeyframeEffect(el, turns[i % 2], WINDUP * 1000);
+      return new Animation(effect, document.timeline);
+    });
     intro
       .to(lines, { ...across, x: (i) => i ? 4.8 : 6.5 }, "charge")
       .to(lines, { ...sway, y: (i) => i ? 1.1 : 1.8 }, "charge")
       .to(labels, { ...across, x: -2.8 }, "charge")
       .to(labels, { ...sway, rotation: 1.1 }, "charge")
-      .to(markers, { ...sway, rotation: (i) => i % 2 ? 15 : -15, scale: 1.07 }, "charge")
+      .add(() => {
+        for (const turn of rocking) turn.play();
+      }, "charge")
       // Ease into the release pose while the marks are still attached.
       // Leave the phrases in their original pose so their stars line up
       // exactly with the foreground artwork on the first frame of flight.
@@ -210,36 +221,12 @@ import Icon from "./Icon.astro";
       )
       .add(() => {
         layout?.disconnect();
+        for (const turn of rocking) turn.cancel();
+        rocking.length = 0;
         const start = launch ?? prepare();
         launch = undefined;
         start();
-      }, "burst")
-      .to(
-        words,
-        {
-          y: 0,
-          yPercent: -2,
-          scaleY: 1.035,
-          opacity: 1,
-          duration: 0.42,
-          stagger: 0.026,
-          ease: "sine.inOut",
-        },
-        "burst",
-      )
-      .to(
-        words,
-        {
-          y: 0,
-          yPercent: 0,
-          scaleY: 1,
-          duration: 0.5,
-          stagger: 0.026,
-          ease: "sine.inOut",
-          clearProps: "transform,opacity",
-        },
-        "burst+=0.42",
-      );
+      }, "burst");
     if (!pal) return;
     // A transparent headline can still receive keyboard focus. Hiding it
     // with visibility would also remove both links from the tab order.
@@ -261,11 +248,6 @@ import Icon from "./Icon.astro";
   } else finishIntro();
 </script>
 <style>
-  @property --raw {
-    syntax: "<number>";
-    inherits: true;
-    initial-value: 0;
-  }
   .hero {
     --h: min(9.6vw, 17svh, 180px);
     --shrink: 0.34;
@@ -340,7 +322,21 @@ import Icon from "./Icon.astro";
   .word > span {
     display: block;
     contain: layout;
-    transform-origin: 0 0;
+    transform-origin: 0 50%;
+  }
+  .word {
+    position: relative;
+  }
+  .word > [data-ink] {
+    --raw: 1;
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: max-content;
+    pointer-events: none;
+  }
+  .word > [data-ink]::before {
+    content: attr(data-ink);
   }
   .phrase, .label {
     transform-origin: 50% 80%;
@@ -449,20 +445,14 @@ import Icon from "./Icon.astro";
     pointer-events: none;
     contain: strict;
   }
-  .floor :global(.piece) {
+  .floor :global(.mark) {
     position: absolute;
     top: 0;
     left: 0;
     will-change: transform;
   }
-  .floor :global(.piece .grow) {
-    transform-origin: center;
-    animation: grow 310ms cubic-bezier(0.42, 0, 0.25, 1);
-  }
-  @keyframes grow {
-    from {
-      transform: scale(var(--start-scale));
-    }
+  .floor :global(.mark:not(.piece)) {
+    visibility: hidden;
   }
   .floor :global(.piece[data-grab]) {
     pointer-events: auto;

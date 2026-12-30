@@ -37,15 +37,40 @@ export function vibration(t: number, phase = 0) {
   return amplitude * Math.sin(2 * Math.PI * t * (2.25 + 3.75 * t) + phase);
 }
 
+export function markerFrames(direction: -1 | 1) {
+  const steps = Math.round(WINDUP * 60);
+  return Array.from({ length: steps + 1 }, (_, i) => {
+    const wave = vibration(i / steps, Math.PI / 2);
+    return { transform: `rotate(${direction * 15 * wave}deg) scale(${1 + 0.07 * wave})` };
+  });
+}
+
 // Ease into the existing trajectories on both desktop and touch. Integrating
 // a smoothstep speed ramp gives zero initial speed and a seamless handoff
 // to normal gravity, without changing the arc or the mascot's landing spot.
 const LAUNCH_MS = 180;
+
+// WEB-60. A late first paint must not eat the acceleration ramp. Limit
+// elapsed time before easing, otherwise a single stall can advance a
+// mark three full-speed steps while it still looks attached to the word.
+export function advanceFlight(age: number, delta: number) {
+  return age + Math.min(Math.max(0, delta), STEP * (age < LAUNCH_MS ? 2 : 3));
+}
+
 export function flightTime(ms: number) {
   if (ms <= 0) return 0;
   if (ms >= LAUNCH_MS) return ms - LAUNCH_MS / 2;
   const t = ms / LAUNCH_MS;
   return LAUNCH_MS * t * t * t * (1 - t / 2);
+}
+
+// WEB-60. Scaling the whole SVG lets the compositor reuse its pixels.
+// Translate first so a growing bracket stays on its flight path.
+export function pose(x: number, y: number, angle: number, startScale: number, ms: number) {
+  const transform = `translate(${x}px, ${y}px) translate(-50%, -50%) rotate(${angle}rad)`;
+  if (startScale === 1 || ms >= 310) return transform;
+  const scale = startScale + (1 - startScale) * smoothstep(ms / 310);
+  return `${transform} scale(${scale})`;
 }
 
 // WEB-55. A burst has to read at both the headline and link scale. Send
@@ -130,7 +155,7 @@ export function flight(drop: Drop, width: number, height: number) {
     const top = y - lift * t + (pull * t * t) / 2;
     return {
       offset: ms / duration,
-      transform: `translate(${left}px, ${top}px) translate(-50%, -50%) rotate(${spin * t}rad)`,
+      transform: pose(left, top, spin * t, drop.startScale, ms),
       opacity: smoothstep((duration - ms) / 250),
     };
   }
