@@ -37,6 +37,16 @@ describe("splitMarkdownBlocks (PERF-02)", () => {
         expect(texts("para\n\n    code\n\nnext")).toEqual(["para\n\n    code", "next"]);
     });
 
+    it("keeps long blank runs within continuations and counts them in later offsets", () => {
+        const gap = " \t\n".repeat(1000);
+        for (const next of ["- item", "1. item", "    code", ": definition"]) {
+            const first = "intro\n" + gap + next;
+            const blocks = splitMarkdownBlocks(first + "\n\n## End", 0)!;
+            expect(blocks.map((b) => b.text)).toEqual([first, "## End"]);
+            expect(blocks[1].lineOffset).toBe(1003);
+        }
+    });
+
     it("gives unchanged blocks the same key when blocks above them change", () => {
         const before = splitMarkdownBlocks("intro\n\n## Keep\n\nbody", 0)!;
         const after = splitMarkdownBlocks("intro edited\nwith a new line\n\n## Keep\n\nbody", 0)!;
